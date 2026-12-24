@@ -14,6 +14,7 @@ export class ImpactShockwaves {
   private readonly shockwaves: Shockwave[] = [];
 
   constructor(scene: THREE.Scene) {
+    const ring = new THREE.RingGeometry(0.6, 1, 24);
     for (let i = 0; i < POOL_SIZE; i++) {
       const material = new THREE.MeshBasicMaterial({
         color: 0xffd68a,
@@ -21,7 +22,7 @@ export class ImpactShockwaves {
         opacity: 0,
         depthWrite: false,
       });
-      const mesh = new THREE.Mesh(new THREE.RingGeometry(0.6, 1, 24), material);
+      const mesh = new THREE.Mesh(ring, material);
       mesh.rotation.x = -Math.PI * 0.5;
       mesh.visible = false;
       scene.add(mesh);

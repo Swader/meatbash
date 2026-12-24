@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import * as THREE from 'three';
+import { ImpactShockwaves } from '../particles/impact-shockwaves';
 import { MeatChunks } from '../particles/meat-chunks';
 import { createScene } from './scene';
 
@@ -32,4 +33,18 @@ test('fragment shadows need a refresh on movement and the last removal', () => {
   expect(chunks.update(1 / 60)).toBe(true);
   expect(chunks.update(2)).toBe(true);
   expect(chunks.update(1 / 60)).toBe(false);
+});
+
+test('simultaneous shockwaves share vertices but fade independently', () => {
+  const scene = new THREE.Scene();
+  const waves = new ImpactShockwaves(scene);
+  waves.spawn({ x: 1, y: 1, z: 1 });
+  waves.update(0.1);
+  waves.spawn({ x: 2, y: 1, z: 1 });
+  waves.update(0.01);
+  const active = scene.children.filter((child) => child.visible && child instanceof THREE.Mesh);
+  expect(active).toHaveLength(2);
+  const [first, second] = active as THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>[];
+  expect(first.geometry).toBe(second.geometry);
+  expect(first.material.opacity).toBeLessThan(second.material.opacity);
 });
