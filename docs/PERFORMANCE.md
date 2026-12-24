@@ -22,3 +22,57 @@ Use Windows, Ryzen 7 9800X3D, RTX 3080 (ANGLE D3D11), Chrome 159, Bun 1.5.0, 128
 * Keep asynchronous sound startup. Replacing the media source cancels obsolete loads. A generation counter ignores stale play errors. The 3 s effect queue expires on teardown or init failure. A stalled stream can now interrupt music during a match. Track selection, analyser and controls remain active. Test manual audio continuity on target browsers before treating it as verified.
 * **Launch over a limited link.** At 20 Mbps and 40 ms, 7e5190b delivered all 3,137,499 bytes even to Brotli clients. The same bundle compressed to 950,762 bytes (−70%) with Brotli quality 5, versus 1,062,997 with gzip. Three cold samples to the first animation callback after initialization fell from 1,584/1,554/1,533 to 652/611/614 ms (median −940 ms, −60%). An immediate warm visit took 159 ms with zero JS transfer. Keep the extra 951 KB of release storage and one build-time compression. Only explicit br tokens use the variant. Range requests, missing or older variants and other encodings use the original bundle. Run `bun tools/check-delivery.ts` with the local production server to compare decoded bytes, budgets, ranges and encoding headers. The provisional compressed limit is 1 MB. Confirm cache variation at the live reverse proxy when reachable.
 * **Long fights.** At bfe83a6 two consecutive 180-second simulated fights ended with 77 then 85 outstanding buffers. Each newly used shockwave allocated four more buffers for an identical ring. This was bounded by the 12-slot pool. Matching the 288, 400, 600 and 600 byte allocations confirmed three copies in the first fight. Sharing the fixed ring reduced 12 ring buffers to four and held both exits at 69 buffers, 9 textures and 10 fixed bodies. Keep the shared geometry and separate opacity controls. Repeated J and K input, victory, R restart, Escape, lab and home passed. For the native media lifecycle test only, a silent output path and short local effect in place of each track exercised play and rotation without audible output.
+
+## Reproduction
+
+Run `bun install --frozen-lockfile`, `bun run typecheck`, `bun test ./src`, `bun run build`, then serve with `HOST=127.0.0.1 PORT=34910 bun run serve`. Use a fresh local origin and the default Chonkus. Run the following in browser-use from the repo, on a dedicated visible tab at that URL. Keep other builds and GPU tests off the machine. Reload after testing to restore normal audio, random selection and animation.
+
+```python
+from pathlib import Path
+import time
+assert current_tab()['url'].startswith('http://127.0.0.1:34910/')
+cdp('Network.enable')
+cdp('Network.setCacheDisabled', cacheDisabled=True)
+cdp('Emulation.setDeviceMetricsOverride', width=1280, height=720, deviceScaleFactor=1, mobile=False)
+hook = cdp('Page.addScriptToEvaluateOnNewDocument', source=Path('tools/performance.js').read_text(encoding='utf-8'))
+try:
+    cdp('Page.reload', ignoreCache=True)
+    time.sleep(0.5)
+    for _ in range(100):
+        if js('!!window.measureMeatbash && !!window.__physics'):
+            break
+        time.sleep(0.1)
+    result = cdp('Runtime.evaluate', expression='measureMeatbash()', userGesture=True,
+                 awaitPromise=True, returnByValue=True)['result']['value']
+    print(result)
+    assert result['ok']
+finally:
+    cdp('Page.removeScriptToEvaluateOnNewDocument', identifier=hook['identifier'])
+    cdp('Network.setCacheDisabled', cacheDisabled=False)
+    cdp('Emulation.clearDeviceMetricsOverride')
+    cdp('Page.reload')
+```
+
+The probe pins the matchup, counts 60 home steps, 120 countdown steps, 90 steps holding J and nine exits. It uses the existing manual-step hook. The provisional work limits apply only to this fixture. Compare the same probe against c9fce9d with the final assertion omitted for baseline collection. Use at least three cold repetitions and check for errors. For a warm pass, enable caching and revisit the same build URL. Keep timing gates off shared CI.
+
+For real-time profiling, omit the manual hook. Record a 720p Chrome Performance trace from navigation through the countdown and at least six seconds of combat. Use the Frames track to inspect presentation, the main thread for CPU work, and WebGL disjoint timer queries for GPU work where available. Repeat with 20 Mbps downstream, 8 Mbps upstream and 40 ms latency. Inspect both the first arena render and selected track readiness. Keep the shader, resolution, shadows and physics settings identical.
+
+## Integrated results and open questions
+
+The fixed Chonkus–Stomper probe uses a different first opponent from the initial rendering trials. Across the same fixed matchup, total median draws fell from 105 to 17 at home and 198 to 128 in the held attack. Post-exit counts stayed at 65 buffers, 9 textures and 10 bodies. No step or WebGL errors appeared.
+
+In a separate real-time pair at 20 Mbps and 40 ms, click to first arena CPU submission fell from 13,367 to 35 ms. The stream reached canplay at 869 ms. The simulated connection and loopback exclude internet routing and the production proxy.
+
+Two unthrottled runs per build captured about 950 callbacks per eight-second arena sample at 1280 × 720. CPU p95 was 1.8/1.8 ms before and 1.6/1.7 ms after. GPU p95 from EXT_disjoint_timer_query_webgl2 varied from 1.02 to 3.91 ms before and 1.01 to 1.32 ms after. In the throttled pair the direction reversed. No reliable GPU timing gain can be inferred. Animation callback gaps had p99 of 8.5 ms and no gaps over 33.3 ms in those arena samples. Presentation timing, power use and mobile thermal behavior remain unverified.
+
+### Multiplayer
+
+Use `HOST=127.0.0.1 PORT=34911 bun run relay` alongside the local production server. Create a room as Chonkus and join as Stomper. Hold J after countdown. Check guest input and host attack state in both directions. In the local replay, 245 host steps produced 122 snapshots. A 25-segment snapshot was 5,373 bytes. The guest sent 244 inputs over 244 steps and displayed HELD. Spaced replay deliveries varied from 4 to 22 ms. Withholding snapshots for 850 ms returned the guest to HOME. These checks cover roles, jitter and stall handling, not WAN latency.
+
+**Rejected relay change.** Replay a captured snapshot at 30 Hz and J inputs at 60 Hz in 24 isolated room pairs for six seconds. Schedule by absolute tick, count delivery through the receiver, validate roles, order and payload, and sample relay process CPU separately from the generator. Alternating three runs per build delivered all 12,960 messages each time. Keeping the original JSON encoding used 219–375 ms of CPU and 1.49–1.57 ms p99 from scheduled send to delivery. Forwarding validated text used 250–328 ms and 1.28–1.51 ms p99. The small overlapping differences do not justify changing wire handling. Keep existing validation and serialization.
+
+### Priorities
+
+1. Verify the served build ID, Brotli responses and WebSocket upgrade at the production proxy when host access is available. Check streaming on a constrained link and test autoplay policies with a real user gesture.
+2. Repeat a sustained fight on a lower-power device with presentation traces. Check damage effects, shadow updates after leaving combat, motion in the lab and long-session memory. Do not lower shadow resolution or change simulation frequency.
+3. Profile guest prediction only if device traces show deadline misses. Removing guest stepping changes the state used for jiggle and camera movement. Establish pose equivalence before attempting that change.
