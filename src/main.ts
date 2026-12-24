@@ -145,14 +145,12 @@ async function main() {
         home.setHomeStatus(`Room ${roomCode} ready, but the host beast is missing.`);
         return;
       }
-      void (async () => {
-        await startHostMatch(hostBeast, guestBeast, roomCode);
-        network.sendMatchStart(hostBeast, guestBeast);
-      })();
+      startHostMatch(hostBeast, guestBeast, roomCode);
+      network.sendMatchStart(hostBeast, guestBeast);
     },
     onMatchStart: (message) => {
       if (networkRole === 'guest') {
-        void startGuestMatch(message.guestBeast, message.hostBeast, message.roomCode);
+        startGuestMatch(message.guestBeast, message.hostBeast, message.roomCode);
       }
     },
     onSnapshot: (snapshot) => {
@@ -203,6 +201,7 @@ async function main() {
    * Safe to call at any time.
    */
   const teardownMatch = () => {
+    audio.clearPendingEffects();
     for (const b of [player, opponent]) {
       if (!b) continue;
       damage.unregister(b);
@@ -244,11 +243,6 @@ async function main() {
     await network.disconnect();
     networkRole = null;
     networkRoomCode = null;
-    try {
-      await audio.init();
-    } catch (err) {
-      console.warn('Audio init failed:', err);
-    }
     teardownMatch();
 
     const playerDef = resolveBeastDefinition(playerBeastId) || getPremade(DEFAULT_BEAST_ID)!;
@@ -316,16 +310,11 @@ async function main() {
     shell.transition('ARENA');
   };
 
-  const startHostMatch = async (
+  const startHostMatch = (
     hostBeast: BeastDefinition,
     guestBeast: BeastDefinition,
     roomCode: string
   ) => {
-    try {
-      await audio.init();
-    } catch (err) {
-      console.warn('Audio init failed:', err);
-    }
     teardownMatch();
     networkRole = 'host';
     networkRoomCode = roomCode;
@@ -356,16 +345,11 @@ async function main() {
     shell.transition('ARENA');
   };
 
-  const startGuestMatch = async (
+  const startGuestMatch = (
     guestBeast: BeastDefinition,
     hostBeast: BeastDefinition,
     roomCode: string
   ) => {
-    try {
-      await audio.init();
-    } catch (err) {
-      console.warn('Audio init failed:', err);
-    }
     teardownMatch();
     networkRole = 'guest';
     networkRoomCode = roomCode;
@@ -462,6 +446,9 @@ async function main() {
         to === 'LAB' ? 'lab' :
         'menu';
       audio.setMusicContext(musicContext);
+      if (to === 'ARENA') {
+        void audio.init().catch((err) => console.warn('Audio init failed:', err));
+      }
     },
   });
 
