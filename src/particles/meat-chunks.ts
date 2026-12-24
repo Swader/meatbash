@@ -102,8 +102,8 @@ export class MeatChunks {
     void color; // Phase 2 extra: per-beast tinting via setColorAt
   }
 
-  /** Advance all live chunks. Call from the variable-rate update. */
-  update(dt: number): void {
+  /** Return true when a shadow caster moved or expired. */
+  update(dt: number): boolean {
     let dirty = false;
     for (let i = 0; i < this.chunks.length; i++) {
       const c = this.chunks[i];
@@ -148,5 +148,6 @@ export class MeatChunks {
       dirty = true;
     }
     if (dirty) this.mesh.instanceMatrix.needsUpdate = true;
+    return dirty;
   }
 }

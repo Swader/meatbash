@@ -208,12 +208,14 @@ async function main() {
       damage.unregister(b);
       scene.remove(b.group);
       b.disposeVisuals();
+      renderer.shadowMap.needsUpdate = true;
       for (const body of b.skeleton.allBodies) {
         physics.world.removeRigidBody(body);
       }
     }
     player = null;
     opponent = null;
+    renderer.shadowMap.autoUpdate = false;
     botAI = null;
     remoteInput = null;
     match = null;
@@ -231,6 +233,7 @@ async function main() {
     const beasts = (loop as any).config.beasts as BeastInstance[];
     beasts.length = 0;
     beasts.push(...beastsToRegister);
+    renderer.shadowMap.autoUpdate = true;
   };
 
   /**
@@ -717,7 +720,8 @@ async function main() {
 
     onVariableUpdate: (dt) => {
       updateArena(dt);
-      meatChunks.update(dt);
+      // Fragments can keep moving after the player leaves the arena.
+      if (meatChunks.update(dt)) renderer.shadowMap.needsUpdate = true;
       impactShockwaves.update(dt);
       musicCredit.update(audio.getCurrentMusicInfo(), audio.getMusicWaveformBars());
       chargeShakeCooldown = Math.max(0, chargeShakeCooldown - dt);
