@@ -5,6 +5,7 @@
 
 import { mkdir, cp } from 'fs/promises';
 import { existsSync } from 'fs';
+import { brotliCompressSync, constants } from 'node:zlib';
 
 async function build() {
   console.log('🥩 Building MEATBASH for production...');
@@ -33,6 +34,12 @@ async function build() {
     }
     process.exit(1);
   }
+
+  // Compress once per release, before publishing the versioned entry point.
+  const bundle = await Bun.file('./dist/main.js').bytes();
+  await Bun.write('./dist/main.js.br', brotliCompressSync(bundle, {
+    params: { [constants.BROTLI_PARAM_QUALITY]: 5 },
+  }));
 
   // Generate production index.html
   const indexHtml = await Bun.file('./src/index.html').text();
