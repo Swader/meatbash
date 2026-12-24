@@ -312,6 +312,10 @@ function formatTimer(seconds: number): string {
   return `${mm.toString().padStart(2, '0')}:${ss.toString().padStart(2, '0')}`;
 }
 
+function setLabel(element: HTMLElement, value: string) {
+  if (element.textContent !== value) element.textContent = value;
+}
+
 export class MatchHud implements ScreenHandle {
   private root: HTMLDivElement;
   private callbacks: MatchHudCallbacks = {};
@@ -322,6 +326,8 @@ export class MatchHud implements ScreenHandle {
   private p2NameEl!: HTMLDivElement;
   private p1MassFill!: HTMLDivElement;
   private p2MassFill!: HTMLDivElement;
+  private p1MassLabel: HTMLSpanElement;
+  private p2MassLabel: HTMLSpanElement;
   private p1StamFill!: HTMLDivElement;
   private p2StamFill!: HTMLDivElement;
   private p1AttackStateEl!: HTMLDivElement;
@@ -373,6 +379,7 @@ export class MatchHud implements ScreenHandle {
     topRow.appendChild(p1.card);
     this.p1NameEl = p1.name;
     this.p1MassFill = p1.massFill;
+    this.p1MassLabel = p1.massLabel;
     this.p1StamFill = p1.stamFill;
     this.p1AttackStateEl = p1.attackState;
 
@@ -380,6 +387,7 @@ export class MatchHud implements ScreenHandle {
     topRow.appendChild(p2.card);
     this.p2NameEl = p2.name;
     this.p2MassFill = p2.massFill;
+    this.p2MassLabel = p2.massLabel;
     this.p2StamFill = p2.stamFill;
     this.p2AttackStateEl = p2.attackState;
 
@@ -436,11 +444,12 @@ export class MatchHud implements ScreenHandle {
 
     const label = document.createElement('div');
     label.className = 'mb-bar-label';
-    if (side === 'p1') {
-      label.innerHTML = '<span>MEAT</span><span>100%</span>';
-    } else {
-      label.innerHTML = '<span>100%</span><span>MEAT</span>';
-    }
+    const caption = document.createElement('span');
+    caption.textContent = 'MEAT';
+    const massLabel = document.createElement('span');
+    massLabel.textContent = '100%';
+    if (side === 'p1') label.append(caption, massLabel);
+    else label.append(massLabel, caption);
     card.appendChild(label);
 
     const meatBar = document.createElement('div');
@@ -464,7 +473,7 @@ export class MatchHud implements ScreenHandle {
     attackState.textContent = 'PRIMARY: IDLE';
     card.appendChild(attackState);
 
-    return { card, name, massFill, stamFill, massLabel: label, attackState };
+    return { card, name, massFill, stamFill, massLabel, attackState };
   }
 
   // ---------- Public API ----------
@@ -475,11 +484,11 @@ export class MatchHud implements ScreenHandle {
 
   setMatchState(state: MatchState) {
     // Names
-    if (state.p1Name) this.p1NameEl.textContent = state.p1Name;
-    if (state.p2Name) this.p2NameEl.textContent = state.p2Name;
+    if (state.p1Name) setLabel(this.p1NameEl, state.p1Name);
+    if (state.p2Name) setLabel(this.p2NameEl, state.p2Name);
 
     // Timer
-    this.timerValue.textContent = formatTimer(state.timer);
+    setLabel(this.timerValue, formatTimer(state.timer));
 
     // Bars — clamp to [0, 1].
     const p1m = Math.max(0, Math.min(1, state.p1Mass));
@@ -488,20 +497,10 @@ export class MatchHud implements ScreenHandle {
     this.p2MassFill.style.width = `${p2m * 100}%`;
     this.p1StamFill.style.width = `${Math.max(0, Math.min(1, state.p1Stamina)) * 100}%`;
     this.p2StamFill.style.width = `${Math.max(0, Math.min(1, state.p2Stamina)) * 100}%`;
-    this.p1AttackStateEl.textContent = `PRIMARY: ${state.p1AttackState ?? 'IDLE'}`;
-    this.p2AttackStateEl.textContent = `PRIMARY: ${state.p2AttackState ?? 'IDLE'}`;
-
-    // Update percent labels on the cards.
-    const p1Card = this.p1NameEl.parentElement;
-    const p2Card = this.p2NameEl.parentElement;
-    if (p1Card) {
-      const lbl = p1Card.querySelector('.mb-bar-label');
-      if (lbl) lbl.innerHTML = `<span>MEAT</span><span>${Math.round(p1m * 100)}%</span>`;
-    }
-    if (p2Card) {
-      const lbl = p2Card.querySelector('.mb-bar-label');
-      if (lbl) lbl.innerHTML = `<span>${Math.round(p2m * 100)}%</span><span>MEAT</span>`;
-    }
+    setLabel(this.p1AttackStateEl, `PRIMARY: ${state.p1AttackState ?? 'IDLE'}`);
+    setLabel(this.p2AttackStateEl, `PRIMARY: ${state.p2AttackState ?? 'IDLE'}`);
+    setLabel(this.p1MassLabel, `${Math.round(p1m * 100)}%`);
+    setLabel(this.p2MassLabel, `${Math.round(p2m * 100)}%`);
 
     // Status-dependent center overlay
     switch (state.status) {
@@ -586,6 +585,8 @@ export class MatchHud implements ScreenHandle {
     this.timerValue.textContent = '03:00';
     this.p1MassFill.style.width = '100%';
     this.p2MassFill.style.width = '100%';
+    setLabel(this.p1MassLabel, '100%');
+    setLabel(this.p2MassLabel, '100%');
     this.p1StamFill.style.width = '100%';
     this.p2StamFill.style.width = '100%';
     this.countdownEl.style.display = 'none';
