@@ -424,6 +424,21 @@ gl_FragColor.rgb += rimColor;
     }
   }
 
+  /** Meshes can share geometry and materials within this beast. Three owns sprite geometry. */
+  disposeVisuals() {
+    const resources = new Set<THREE.BufferGeometry | THREE.Material | THREE.Texture>();
+    this.group.traverse((object) => {
+      if (object instanceof THREE.Mesh) {
+        resources.add(object.geometry);
+        resources.add(object.material);
+      } else if (object instanceof THREE.Sprite) {
+        resources.add(object.material);
+        if (object.material.map) resources.add(object.material.map);
+      }
+    });
+    for (const resource of resources) resource.dispose();
+  }
+
   private createAttackIndicator() {
     if (this.attackIndicatorGroup) return;
     const group = new THREE.Group();

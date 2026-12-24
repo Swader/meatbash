@@ -207,6 +207,7 @@ async function main() {
       if (!b) continue;
       damage.unregister(b);
       scene.remove(b.group);
+      b.disposeVisuals();
       for (const body of b.skeleton.allBodies) {
         physics.world.removeRigidBody(body);
       }
