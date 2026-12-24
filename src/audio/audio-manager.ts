@@ -191,11 +191,10 @@ export class AudioManager {
   private volume = 1;
   private muted = false;
   private recentPlays: Array<{ name: string; at: number }> = [];
-  private pendingPlays: Array<{ name: string; x?: number; y?: number; z?: number; queuedAt: number }> = [];
+  private pendingPlays?: Array<{ name: string; x?: number; y?: number; z?: number; queuedAt: number }> = [];
   private desiredMusicContext: MusicContext = 'none';
-  private currentMusicContext: MusicContext = 'none';
   private currentTrack: MusicTrackInfo | null = null;
-  private musicSource?: AudioBufferSourceNode;
+  private music?: HTMLAudioElement;
   private musicGain?: GainNode;
   private musicAnalyser?: AnalyserNode;
   private musicAnalyserData?: Uint8Array<ArrayBuffer>;
@@ -208,7 +207,9 @@ export class AudioManager {
 
   async init() {
     if (this.initPromise) return this.initPromise;
-    this.initPromise = this.initInternal();
+    this.initPromise = this.initInternal().finally(() => {
+      this.pendingPlays = undefined;
+    });
     return this.initPromise;
   }
 
@@ -220,29 +221,50 @@ export class AudioManager {
     this.masterGain.connect(this.context.destination);
     await this.context.resume();
 
-    const files = Array.from(
-      new Set([
-        ...Object.values(SOUND_SPRITES).map((sprite) => sprite.file),
-        ...Object.values(MUSIC_TRACKS).flat().map((track) => track.file),
-      ])
-    );
+    // Stream one track through the same mixer and analyser. Only short effects
+    // need random access to decoded samples for sprite offsets and pitch.
+    this.music = new Audio();
+    this.musicGain = this.context.createGain();
+    this.musicAnalyser = this.context.createAnalyser();
+    this.musicAnalyser.fftSize = 64;
+    this.musicAnalyser.smoothingTimeConstant = 0.85;
+    this.context.createMediaElementSource(this.music).connect(this.musicGain);
+    this.musicGain.connect(this.musicAnalyser);
+    this.musicAnalyser.connect(this.masterGain);
+    this.music.onended = () => {
+      if (this.music?.ended && this.desiredMusicContext !== 'none') {
+        this.playRandomTrackForContext(this.desiredMusicContext);
+      }
+    };
+    this.music.onerror = () => {
+      // A stream can fail after play() has already resolved.
+      if (!this.music?.error || !this.currentTrack) return;
+      this.musicToken += 1;
+      this.currentTrack = null;
+      console.warn('Music stream failed:', this.music.error.message);
+    };
+
+    const files = [...new Set(Object.values(SOUND_SPRITES).map((sprite) => sprite.file))];
     await Promise.all(
       files.map(async (file) => {
         const response = await fetch(file);
         if (!response.ok) throw new Error(`Failed to load sound: ${file}`);
         const arrayBuffer = await response.arrayBuffer();
-        const buffer = await this.context!.decodeAudioData(arrayBuffer.slice(0));
+        const buffer = await this.context!.decodeAudioData(arrayBuffer);
         this.buffers.set(file, buffer);
       })
     );
     this.initialized = true;
-    const pending = this.pendingPlays.splice(0);
-    for (const play of pending) {
+    for (const play of this.pendingPlays ?? []) {
       if (performance.now() - play.queuedAt < 3000) {
         this.playSfx(play.name, play.x, play.y, play.z);
       }
     }
     this.syncDesiredMusicContext();
+  }
+
+  clearPendingEffects() {
+    if (this.pendingPlays) this.pendingPlays.length = 0;
   }
 
   /** Play a sound effect at a world position */
@@ -252,7 +274,12 @@ export class AudioManager {
     const sprite = SOUND_SPRITES[resolved];
     if (!sprite) return;
     if (!this.context || !this.masterGain || !this.initialized) {
-      this.pendingPlays.push({ name: resolved, x, y, z, queuedAt: performance.now() });
+      if (!this.pendingPlays) return;
+      const queuedAt = performance.now();
+      while (this.pendingPlays.length && queuedAt - this.pendingPlays[0].queuedAt >= 3000) {
+        this.pendingPlays.shift();
+      }
+      this.pendingPlays.push({ name: resolved, x, y, z, queuedAt });
       return;
     }
     if (this.context.state === 'suspended') {
@@ -328,10 +355,13 @@ export class AudioManager {
 
   stopMusic() {
     this.desiredMusicContext = 'none';
-    this.currentMusicContext = 'none';
     this.currentTrack = null;
     this.musicToken += 1;
-    this.stopCurrentMusicSource();
+    if (this.music?.hasAttribute('src')) {
+      this.music.pause();
+      this.music.removeAttribute('src');
+      this.music.load();
+    }
   }
 
   /** Play announcer voice clip */
@@ -392,13 +422,7 @@ export class AudioManager {
       this.stopMusic();
       return;
     }
-    if (
-      this.currentMusicContext === this.desiredMusicContext &&
-      this.currentTrack &&
-      this.musicSource
-    ) {
-      return;
-    }
+    if (this.currentTrack?.context === this.desiredMusicContext) return;
     this.playRandomTrackForContext(this.desiredMusicContext);
   }
 
@@ -415,58 +439,16 @@ export class AudioManager {
   }
 
   private startMusicTrack(track: MusicTrackInfo) {
-    if (!this.context || !this.masterGain || !this.initialized) return;
-    const buffer = this.buffers.get(track.file);
-    if (!buffer) return;
-
-    this.musicToken += 1;
-    const token = this.musicToken;
-    this.stopCurrentMusicSource();
-
-    const source = this.context.createBufferSource();
-    source.buffer = buffer;
-    const gain = this.context.createGain();
-    gain.gain.value = (this.muted ? 0 : 1) * track.volume * this.volume;
-    const analyser = this.context.createAnalyser();
-    analyser.fftSize = 64;
-    analyser.smoothingTimeConstant = 0.85;
-
-    source.connect(gain);
-    gain.connect(analyser);
-    analyser.connect(this.masterGain);
-    source.start(0);
-
-    source.onended = () => {
-      if (token !== this.musicToken) return;
-      this.musicSource = undefined;
-      this.musicGain = undefined;
-      this.musicAnalyser = undefined;
-      this.musicAnalyserData = undefined;
-      if (this.desiredMusicContext === track.context) {
-        this.playRandomTrackForContext(track.context);
-      }
-    };
-
-    this.musicSource = source;
-    this.musicGain = gain;
-    this.musicAnalyser = analyser;
-    this.musicAnalyserData = new Uint8Array(analyser.frequencyBinCount);
+    if (!this.music || !this.musicGain) return;
+    const token = ++this.musicToken;
     this.currentTrack = track;
-    this.currentMusicContext = track.context;
-  }
-
-  private stopCurrentMusicSource() {
-    const source = this.musicSource;
-    this.musicSource = undefined;
-    this.musicGain = undefined;
-    this.musicAnalyser = undefined;
-    this.musicAnalyserData = undefined;
-    if (!source) return;
-    try {
-      source.onended = null;
-      source.stop();
-    } catch {
-      // Source may already be stopped.
-    }
+    this.musicGain.gain.value = (this.muted ? 0 : 1) * track.volume * this.volume;
+    this.music.src = track.file;
+    void this.music.play().catch((err) => {
+      // Replacing a track interrupts its pending play promise.
+      if (token !== this.musicToken) return;
+      this.currentTrack = null;
+      console.warn('Music playback failed:', err);
+    });
   }
 }

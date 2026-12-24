@@ -39,7 +39,7 @@ function toSafePath(pathname: string): string | null {
   return candidate;
 }
 
-function buildHeaders(pathname: string): HeadersInit {
+function buildHeaders(pathname: string): Headers {
   const extension = extname(pathname);
   const headers = new Headers();
   headers.set('Content-Type', MIME_TYPES[extension] ?? 'application/octet-stream');
@@ -65,9 +65,19 @@ const server = Bun.serve({
 
     const file = Bun.file(safePath);
     if (await file.exists()) {
-      return new Response(file, {
-        headers: buildHeaders(safePath),
-      });
+      const headers = buildHeaders(safePath);
+      if (safePath === resolve(distDir, 'main.js')) {
+        headers.set('Vary', 'Accept-Encoding');
+        const encodings = req.headers.get('Accept-Encoding')?.toLowerCase().split(',');
+        if (!req.headers.has('Range') && encodings?.some(value => value.trim() === 'br')) {
+          const compressed = Bun.file(`${safePath}.br`);
+          if (await compressed.exists() && compressed.lastModified >= file.lastModified) {
+            headers.set('Content-Encoding', 'br');
+            return new Response(compressed, { headers });
+          }
+        }
+      }
+      return new Response(file, { headers });
     }
 
     // Single-page shell fallback for non-file routes.

@@ -311,8 +311,18 @@ export function createScene(): {
     metalness: 0.05,
   });
 
-  // Scatter small pebbles/debris around the arena
+  // Every pebble has the same deformation up to a uniform scale.
   const debrisCount = 30;
+  const pebbleGeo = new THREE.IcosahedronGeometry(1, 0);
+  const pp = pebbleGeo.getAttribute('position');
+  for (let j = 0; j < pp.count; j++) {
+    pp.setY(j, pp.getY(j) * 0.4);
+    pp.setX(j, pp.getX(j) * (0.8 + Math.sin(j * 2.1) * 0.3));
+  }
+  pebbleGeo.computeVertexNormals();
+  const debris = new THREE.InstancedMesh(pebbleGeo, debrisMat, debrisCount);
+  debris.castShadow = true;
+  const pebble = new THREE.Object3D();
   for (let i = 0; i < debrisCount; i++) {
     const angle = (i / debrisCount) * Math.PI * 2 + Math.sin(i * 7.3) * 0.5;
     const radius = 5 + Math.abs(Math.sin(i * 3.7)) * 25;
@@ -320,22 +330,13 @@ export function createScene(): {
     const dz = Math.sin(angle) * radius;
 
     const pebbleScale = 0.1 + Math.abs(Math.sin(i * 5.1)) * 0.25;
-    const pebbleGeo = new THREE.IcosahedronGeometry(pebbleScale, 0);
-
-    // Flatten and deform pebbles
-    const pp = pebbleGeo.getAttribute('position');
-    for (let j = 0; j < pp.count; j++) {
-      pp.setY(j, pp.getY(j) * 0.4);
-      pp.setX(j, pp.getX(j) * (0.8 + Math.sin(j * 2.1) * 0.3));
-    }
-    pebbleGeo.computeVertexNormals();
-
-    const pebble = new THREE.Mesh(pebbleGeo, debrisMat);
+    pebble.scale.setScalar(pebbleScale);
     pebble.position.set(dx, pebbleScale * 0.15, dz);
     pebble.rotation.y = i * 1.3;
-    pebble.castShadow = true;
-    scene.add(pebble);
+    pebble.updateMatrix();
+    debris.setMatrixAt(i, pebble.matrix);
   }
+  scene.add(debris);
 
   // === DUST PARTICLES ===
 
