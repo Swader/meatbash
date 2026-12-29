@@ -87,8 +87,12 @@ TOptional<V> FStreet::FlankVehicle(V From,V Target,double Radius) const
         // space, then return to the street frame for the feet. A
         // passing vehicle can supply most of the closing speed.
         const V Along=(Turns[i]-From)/Distance;
-        const V Drift=Flat(Hull->GetPhysicsLinearVelocityAtPoint(Turns[i]))/Rival.DriveSpeedLimit();
-        Course=(Along*FightingPace+Drift).GetClampedToMaxSize(1.);
+        // A loaded jaw already caps travel below the fighting pace.
+        // Match the bumper in cm/s before converting to stick input.
+        const double Limit=Rival.DriveSpeedLimit();
+        const double Pace=FMath::Min(Limit,FightingPace*Rival.RunSpeed());
+        const V Drift=Flat(Hull->GetPhysicsLinearVelocityAtPoint(Turns[i]));
+        Course=((Along*Pace+Drift)/Limit).GetClampedToMaxSize(1.);
     }
     return Course;
 }

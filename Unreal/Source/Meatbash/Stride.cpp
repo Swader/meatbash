@@ -383,7 +383,7 @@ void FCreature::Balance(float Dt)
     const double Error=LandingBend-Brace;
     // The leg accepts weight quickly. Lifting the torso back over
     // the planted foot takes a longer extension stroke.
-    const double Frequency=Brace>=LandingBend?25.:12.6;
+    const double Frequency=Brace>=LandingBend?25.:PadRecovery;
     const double Rate=LandingRate+Frequency*Error;
     const double Decay=FMath::Exp(-Frequency*Dt);
     LandingBend=Brace+(Error+Rate*Dt)*Decay;
@@ -1307,11 +1307,16 @@ struct FFootDetails {
 }
 
 namespace {
-// A falling rigid rail can miss every measured toe yet enter the
-// triangle between them. Only the original approach carries load.
-struct FRailBlow {
+// A moving surface can miss the toes but reach the outer skin.
+// Only the original approach carries load.
+struct FSkinBlow {
     V Contact=V::ZeroVector,Normal=V::ZeroVector;
     double Advance=0.;
+    void Offer(const FLimbMotion& Path,V Station,V Step,V Out) {
+        const V Point=Path.End.TransformPosition(Station);
+        const double Closing=(Point-Path.Start.TransformPosition(Station)-Step)|Out;
+        if(Closing>Advance) {Advance=Closing;Contact=Point;Normal=Out;}
+    }
     void Measure(const FShaftSweep& Sweep,const Chaos::FImplicitObject& Hull,
                  const int* Corners,const TArray<V>& Start,const TArray<V>& Unloaded,V Out) {
         V From[3],To[3],Station,Step;
@@ -1319,19 +1324,45 @@ struct FRailBlow {
             From[k]=Start[Corners[k]];
             To[k]=Unloaded[Corners[k]];
         }
-        if(!Sweep.MeetFace(From,To,true,Station,Step,&Hull)) return;
-        const V Point=Sweep.Path.End.TransformPosition(Station);
-        const double Closing=(Point-Sweep.Path.Start.TransformPosition(Station)-Step)|Out;
-        if(Closing>Advance) {Advance=Closing;Contact=Point;Normal=Out;}
+        if(Sweep.MeetFace(From,To,true,Station,Step,&Hull)) Offer(Sweep.Path,Station,Step,Out);
     }
-    void Apply(FCreature& Owner,UPrimitiveComponent* Rail,FStreet::FReceiverPose& Motion,uint8 Share) const {
-        if(Advance<=0.||!Owner.Body->IsSimulatingPhysics()||!Rail->IsSimulatingPhysics()) return;
+    // The leg can cross a loose cut and finish clear on the other side.
+    // Price only a real entry on the original stroke, never a displaced
+    // corner or a separating plane that extends past the convex edge.
+    void MeasureCut(const FLimbMotion& Path,FLimbMotion::FKnots& Knots,const Chaos::FImplicitObject& Hull,
+                    const FBox& Bounds,V A,V B,V From,V To) {
+        FBox Relative(ForceInit);
+        double RadiusSq=0.;
+        const double Bend=Path.ChordBend(MakeArrayView(&A,1),MakeArrayView(&B,1),Relative,RadiusSq,&Knots);
+        // Same 0.02 cm chord tolerance as the swept pressure planes.
+        const int Steps=FMath::Max(1,FMath::CeilToInt(FMath::Sqrt(Bend/.16)));
+        V Low=A;
+        for(int i=1;i<=Steps;++i) {
+            const double T=double(i)/Steps;
+            const V High=i==Steps?B:Knots.Get(T).InverseTransformPosition(FMath::Lerp(From,To,T));
+            if(Bounds.Intersect(FBox(Low.ComponentMin(High),Low.ComponentMax(High)))) {
+                const V Ray=High-Low;
+                const double Length=Ray.Size();
+                Chaos::FReal Entry;
+                Chaos::FVec3 Station,Axis;
+                int32 Face=INDEX_NONE;
+                if(Length>.0001&&Hull.Raycast(Low,Ray/Length,Length,0.,Entry,Station,Axis,Face)) {
+                    if(Entry<=0.||Entry>=Length) return;
+                    Offer(Path,Station,To-From,Path.End.TransformVectorNoScale(Axis));
+                    return;
+                }
+            }
+            Low=High;
+        }
+    }
+    void Apply(FCreature& Owner,UPrimitiveComponent* Receiver,FStreet::FReceiverPose& Motion,uint8 Share) const {
+        if(Advance<=0.||!Owner.Body->IsSimulatingPhysics()||!Receiver->IsSimulatingPhysics()) return;
         // A roll can already have been stopped by the ground. Spend
         // only remaining rigid approach, irrespective of skin stretch.
-        const V Relative=Rail->GetPhysicsLinearVelocityAtPoint(Contact)-Owner.Body->GetPhysicsLinearVelocityAtPoint(Contact);
+        const V Relative=Receiver->GetPhysicsLinearVelocityAtPoint(Contact)-Owner.Body->GetPhysicsLinearVelocityAtPoint(Contact);
         const double Speed=Relative|Normal;
         if(Speed<=0.) return;
-        FShaftSweep::Exchange(Owner,Rail,Contact,Normal,Speed);
+        FShaftSweep::Exchange(Owner,Receiver,Contact,Normal,Speed);
         Motion.ShaftPaid|=Share;
     }
 };
@@ -1742,9 +1773,12 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                 (Signal&&Street.Crossings[*Signal].Carries(Hit.Surface,Hit.Slot));
             const bool Wire=Cable||(Piece&&Piece->RoundShaft())||(Signal&&Hit.Motion&&RoundPost(Hit.Surface));
             const bool RollEdge=Piece&&Piece->Soffit();
-            FRailBlow RailBlow;
-            const bool IncomingRail=Pass==0&&MovingPart&&Wire&&!Cable&&Piece&&Piece->Kind==FPart::Loose&&
+            FSkinBlow SkinBlow;
+            const bool Unpaid=Pass==0&&MovingPart&&!Cable&&Piece&&
                 !(MovingPart->ShaftPaid&Street.ShaftShare(*this))&&Hit.Surface!=Street.Held&&Hit.Surface!=Grip.Get();
+            const bool IncomingRail=Unpaid&&Wire&&Piece->Kind==FPart::Loose;
+            const bool IncomingCut=Unpaid&&Piece->LooseCut()&&
+                !Plants.ContainsByPredicate([&](const auto& Seat){return Seat.Floor.Get()==Hit.Surface;});
             Receivers.Visit(Hit,*Rigid,[&](const auto& Hull,const FTransform& Frame,const FBox& Box,const FLimbMotion* TravelPose) {
                 // The first touch often happens before the line starts
                 // moving. The cable has the same limited purchase then
@@ -2071,7 +2105,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                            End[Faces[t+2]]==Unloaded[Faces[t+2]])
                             Rounding=TravelPose->LiftedLip(Box,A,B,Draw,Wall,CornerPush,Knots);
                         const V Out=Frame.TransformVectorNoScale(Wall.Normal);
-                        if(IncomingRail&&Shaft&&!Pierced) RailBlow.Measure(*Shaft,Hull,Faces.GetData()+t,Start,Unloaded,Out);
+                        if(IncomingRail&&Shaft&&!Pierced) SkinBlow.Measure(*Shaft,Hull,Faces.GetData()+t,Start,Unloaded,Out);
                         const bool SamePlane=TravelPose&&!Wire&&!Rounding&&Prior.GetScale3D()==V::OneVector&&
                             Prior.TransformVectorNoScale(Wall.Normal).Equals(Out,1.e-8)&&
                             FMath::Abs((NewOrigin-OldOrigin)|Out)<.001;
@@ -2112,6 +2146,8 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                             const double Push=Priced?CornerPush[j]:Wall.Height-(B[j]|Wall.Normal);
                             if(Push<.001) continue;
                             const int Id=Faces[t+j];
+                            if(IncomingCut&&End[Id]==Unloaded[Id])
+                                SkinBlow.MeasureCut(*TravelPose,Knots,Hull,Box,A[j],B[j],Start[Id],Unloaded[Id]);
                             V Slip=V::ZeroVector;
                             // A pinned fold can be left behind as the rest of the
                             // hide passes a finite rim. Use the same strain limit
@@ -2135,13 +2171,22 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                             // An extended tangent beyond the rim cannot hold it.
                             bool SharedSeat=SamePlane;
                             if(!SharedSeat&&TravelPose&&!Wire&&!Rounding&&Slip.IsZero()&&
-                               End[Id]!=Unloaded[Id]&&Box.IsInside(B[j])&&
+                               End[Id]!=Unloaded[Id]&&
                                ((Unloaded[Id]-End[Id])|Out)>=Push&&((Start[Id]-End[Id])|Out)>=Push&&
                                ((A[j]-B[j])|Wall.Normal)>=Push) {
-                                Chaos::FVec3 SupportAxis;
-                                const double Gap=Hull.PhiWithNormal(B[j],SupportAxis);
-                                SharedSeat=Gap<0.&&Push+Gap>=0.&&Push+Gap<=FSkinPlane::Clearance+.001&&
-                                    (V(SupportAxis)|Wall.Normal)>1.-1.e-8;
+                                // The second load can drive the corner right through
+                                // a thin sheet. Require material just inside the paid
+                                // face on that same normal, never the extended plane.
+                                const bool Through=((B[j]-Box.GetCenter())|Wall.Normal)<-(Box.GetExtent()|Wall.Normal.GetAbs());
+                                const double Used=Through?FMath::Max(0.,Push-1.5*FSkinPlane::Clearance):0.;
+                                const V CheckPoint=B[j]+Wall.Normal*Used;
+                                if(Box.IsInside(CheckPoint)) {
+                                    Chaos::FVec3 SupportAxis;
+                                    const double Gap=Hull.PhiWithNormal(CheckPoint,SupportAxis);
+                                    const double Room=Push-Used+Gap;
+                                    SharedSeat=Gap<0.&&Room>=0.&&Room<=FSkinPlane::Clearance+.001&&
+                                        (V(SupportAxis)|Wall.Normal)>1.-1.e-8;
+                                }
                             }
                             // A moving hem can press through the deployed fold between
                             // all three corners. Keep that support through the next rib
@@ -2225,8 +2270,24 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                         }
                                     }
                                 }
+                                // The next corner may still owe part of the same stop.
+                                // Test this stitch against that shared pressure when
+                                // both moves shorten the original stroke. Only this
+                                // corner can move here. Check every real edge below.
+                                V SeatedFace[3]={Current[0],Current[1],Current[2]};
+                                if(!Reach2.IsEmpty()&&!Supports&&Box.GetSize().GetMin()>LimitCm&&
+                                   V::DistSquared(Pulled,End[Id])<=LimitCm*LimitCm) {
+                                    for(int m=j+1;m<3;++m) {
+                                        const int Peer=Faces[t+m];
+                                        const double Step=Priced?CornerPush[m]:Wall.Height-(B[m]|Wall.Normal);
+                                        if(Step<.001||Step>LimitCm||Contacts.Contains(D.Fan[Peer].X)) continue;
+                                        const V Press=End[Peer]+Out*Step;
+                                        if(V::DistSquared(Press,Start[Peer])<V::DistSquared(End[Peer],Start[Peer]))
+                                            SeatedFace[m]=Frame.InverseTransformPosition(Press);
+                                    }
+                                }
                                 auto RefitPatch=[&](const auto& Receiver) {
-                                    return TravelPose->ReleasePatch(Receiver,Box,A,Current,j,
+                                    return TravelPose->ReleasePatch(Receiver,Box,A,SeatedFace,j,
                                         Frame.InverseTransformPosition(Bed),Frame.InverseTransformPosition(Pulled),LimitCm,&Knots,Reach2,Loaded,
                                         [&](auto Visit) {
                                             const bool Open=Tendon->IsVisible();
@@ -2309,7 +2370,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                     }
                 }
             });
-            if(IncomingRail) RailBlow.Apply(*this,Hit.Surface,*MovingPart,Street.ShaftShare(*this));
+            if(IncomingRail||IncomingCut) SkinBlow.Apply(*this,Hit.Surface,*MovingPart,Street.ShaftShare(*this));
         }
         // A fold still pinned on the far side of a plate can pull a
         // long spike out of one triangle. Pass the excess along its

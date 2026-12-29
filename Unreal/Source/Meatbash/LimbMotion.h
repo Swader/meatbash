@@ -1285,6 +1285,31 @@ struct FLimbMotion
             FSkinPlane CrossingFace;
             if(Hold(Hull,Bounds,Old,Pose,CrossingFace,{},{},0.,Knots)) Paid=PriorSeat;
         }
+        // A corner can travel from outside an end cap to above a
+        // girder. The common triangle stop may still pin it to the
+        // vertical end long after a shorter diagonal seat is possible.
+        // Turn from the arriving support toward the departing one,
+        // keeping the old point clear. Test the actual moving triangle
+        // before accepting any reduction of that stop.
+        if(V::DistSquared(Paid,Trial)>Draw*Draw) {
+            Chaos::FVec3 Entry,Exit;
+            const double Gap=Hull.PhiWithNormal(Old[Corner],Entry);
+            const double Away=Hull.PhiWithNormal(Trial,Exit);
+            if(Gap>FSkinPlane::Clearance&&Away>0.&&(Entry|Exit)>-.999&&(Entry|Exit)<.999) {
+                const FSkinPlane First{Entry,(Old[Corner]|Entry)-Gap+FSkinPlane::Clearance};
+                const FSkinPlane Last{Exit,(Trial|Exit)-Away+FSkinPlane::Clearance};
+                const auto Rim=First.RollToward(Last,Old[Corner]);
+                const double Push=Rim.Height-(Trial|Rim.Normal);
+                if(Push>0.&&Push*Push<V::DistSquared(Paid,Trial)) {
+                    const V Rolled=Trial+Rim.Normal*Push;
+                    if(V::DistSquared(End.TransformPosition(Rolled),Start.TransformPosition(Old[Corner]))<=Travel2) {
+                        FSkinPlane Check;
+                        Pose[Corner]=Rolled;
+                        if(!Hold(Hull,Bounds,Old,Pose,Check,{},{},0.,Knots)) Paid=Rolled;
+                    }
+                }
+            }
+        }
         return true;
     }
 
@@ -1325,6 +1350,24 @@ struct FLimbMotion
     {
         bool TautStop=false;
         const V Free=ReleaseFace(Hull,Bounds,Old,Aim,Corner,Bed,Pulled,Draw,Knots,Reach2,Loaded,TautStop,OtherEdges);
+        // A corner carried by an adjacent stitch can still need a
+        // short stroke to seat the whole triangle against a broad
+        // support. A free point alone can miss that support. Compare
+        // both sweeps before returning the adjacent stitch's pull.
+        if(!TautStop&&!Reach2.IsEmpty()&&Bounds.GetSize().GetMin()>Draw&&
+           V::DistSquared(Aim[Corner],Bed)>Draw*Draw&&V::DistSquared(Pulled,Aim[Corner])<=Draw*Draw&&
+           V::DistSquared(Pulled,Free)>Draw*Draw) {
+            const V Before=End.InverseTransformPosition(Start.TransformPosition(Old[Corner]));
+            if(V::DistSquared(Pulled,Before)<=V::DistSquared(Bed,Before)) {
+                V Face[3]={Aim[0],Aim[1],Aim[2]};
+                FSkinPlane Wall;
+                Face[Corner]=Free;
+                if(Hold(Hull,Bounds,Old,Face,Wall,{},{},0.,Knots)) {
+                    Face[Corner]=Pulled;
+                    TautStop=!Hold(Hull,Bounds,Old,Face,Wall,{},{},0.,Knots);
+                }
+            }
+        }
         // A thin chip can roll between two faces of a taut weld.
         if(!TautStop&&!Loaded.IsEmpty()&&!Reach2.IsEmpty()&&Bounds.GetSize().GetMin()<=Draw&&
            V::DistSquared(Aim[Corner],Bed)>Draw*Draw&&V::DistSquared(Pulled,Free)>Draw*Draw) {

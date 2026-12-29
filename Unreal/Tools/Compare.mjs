@@ -4,6 +4,16 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2250 • taxi impact","Living2232/Counter/Counter",.36,"Windows2250/Counter",.36,1.35,"Follow the shoulder and incoming wrist through the sidestep. The first catch lands at 0.71 s."],
+["Windows 2250 • shock front",1,4.08,"Windows2250/FailedEscape",4.87,3.54,"Follow the support, the fragments and the advancing dust. Watch how much of the failure stays in view."],
+["Windows 2250 • trapped leg","Windows2215/FailedEscape",12.19,"Windows2250/FailedEscape",11.43,2.38,"The two falls land differently. Compare the stretched rear leg on the left with the broad foreground shape on the right."],
+["Windows 2250 • blocked exit","Windows2174/Collapse",21.74,"Windows2250/FailedEscape",26.83,4.82,"Look for an opening under the slab when the crawl prompt appears. The right player remains trapped."],
+["Windows 2250 • breaking wave","Living2237/Surge/Surge",2.4,"Windows2250/Surge",2.4,1.55,"Follow the rim through the trough. At normal speed the release change is difficult to see."],
+["Windows 2250 • recovering the guard","Windows2119/Cover",8.65,"Windows2250/FailedPaw",8.65,3.18,"The impact stops at the shield. Watch the lens run into the striped awning as the player returns to the shop."],
+["Windows 2250 • picking up the bottle","Living2211/Breach/Breach",5.4,"Windows2250/Breach",5.4,2.82,"Track the loose stock as the cabinet swings, then look for the small bottle leaving the hand."],
+["Windows 2250 • bus sightline","Living2240/Counter/Counter",7.23,"Windows2250/Counter",7.23,4.64,"The opponent feeds behind the bus. Compare what you can see of the bite with the change in mass on the HUD."],
+["Windows 2250 • landing","Windows2187/Controls",9.15,"Windows2250/Controls",9.15,2.72,"Follow the heels as the membrane folds and weight returns to the street."],
+["Windows 2250 • running to the curb","Windows2187/Arrival",4.96,"Windows2250/Arrival",4.96,3.86,"Watch the boots and hips through the change in height, then the turn of the head."],
 ["Windows 2187 • releasing the case","Windows2174/UnverifiedThrow",3.03,"Windows2187/Breach",3.03,3.54,"The new shot frees the 167 kg case. Look for stock slipping off as the arm accelerates and the sudden camera change at 6.17 s."],
 ["Windows 2187 • taxi counter","Windows2174/Counter",0.44,"Windows2187/Counter",0.44,2.14,"Track the rear foot as the hip pulls the other creature across the street."],
 ["Windows 2187 • the landing","Windows2174/Controls",9.44,"Windows2187/Controls",9.44,2.5,"Watch the last ankle step and the shoulder silhouette as the membrane retracts."],
@@ -1408,7 +1418,7 @@ function link(title,...names) {
 }
 const menu=[
   link('Glide','Glide/Controls'),link('Duel','Counter','FailedPan'),
-  link('Guard','Cover','GuardCut','MissedBlock'),link('Local damage','Masonry'),
+  link('Guard','Cover','GuardCut','MissedBlock','FailedPaw'),link('Local damage','Masonry'),
   link('Flood','Surge'),link('Giant','Titan','MissedShoulder'),
   link('Collapse','Collapse','FailedEscape')
 ].join('')

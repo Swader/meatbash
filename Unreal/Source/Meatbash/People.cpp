@@ -261,9 +261,10 @@ struct FHemShade {
 
 // The back panel is held by the two shoulder blades. The share
 // already carried by a blade cannot also swing freely at the ribs.
+constexpr double BladeRoot=.02,BladeEdge=.066;
 static double BladeShare(double Width)
 {
-    return FMath::SmoothStep(.02,.066,Width);
+    return FMath::SmoothStep(BladeRoot,BladeEdge,Width);
 }
 
 // The same seam spans one sleeve radius about the humerus socket
@@ -465,7 +466,21 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
         FVector2D Yoke[2];
         for(int b=0;b<2;++b) {
             const V End(-.092,Joints[3+4*b].Y,.747);
-            Yoke[b]=FVector2D(CoatFrame.RotateVector(Pose[0].TransformPosition(End)));
+            // Match the sewn point at the top of the free panel.
+            // A collarbone can advance even when the ribs are still.
+            V Stitch=Pose[0].TransformPosition(End);
+            if(Detailed) {
+                // Each hanger drives a half-panel. Integrate the sewn
+                // share across its width, including the fixed centre.
+                // The mean of the smooth transition is one half.
+                const double Mean=1.-.5*(BladeRoot+BladeEdge)/FMath::Abs(End.Y);
+                // The shoulder draws the cloth at the socket. Rotating
+                // the entire back seam about the clavicle would add the
+                // jacket's depth to the lever and cancel torso swing.
+                const V Socket=Joints[3+4*b];
+                Stitch+=(Blade[b].TransformPosition(Socket)-Pose[0].TransformPosition(Socket))*(YokeShare(End)*Mean);
+            }
+            Yoke[b]=FVector2D(CoatFrame.RotateVector(Stitch));
         }
         if(Trail) {
             FrameTurn=CoatFrame.Inverse()*H.LastCoatFrame.GetValue();
@@ -4028,6 +4043,46 @@ bool FStreet::CheckSprint()
         UE_LOG(LogTemp,Display,TEXT("Street yoke sweep %.0f %d Hz rear %d lag %.4f fixed %.5f cm folds %d"),
             SweepHand,PanelHz,RearPoints,Behind,Seams,Inversions);
         OK&=RearPoints>=4&&Behind>.45&&Behind<2.64&&Seams<.001&&!Inversions;
+    }
+    // Isolate the last six degrees of a measured shoulder swing.
+    // The ribs and belt stay still. Compare both sides of the actual
+    // panel with the same final pose after its momentum has decayed.
+    for(int BladeHz:{24,60,120}) for(int LeadingSide:{-1,1}) {
+        const auto& Cloth=LoadScan(Runner.Id)[0];
+        FPedestrian Moving;
+        Moving.Id=Runner.Id;
+        Moving.Model=Runner.Model;
+        Moving.Speed=421.f;
+        FTransform Links[10];
+        for(auto& Link:Links) Link=FTransform::Identity;
+        for(int k=-2;k<=BladeHz/6;++k) {
+            const double T=double(k)/BladeHz;
+            const FQuat Swing(Up,FMath::DegreesToRadians(-LeadingSide*36.*FMath::Max(.0,T)));
+            for(int Arm:{3,7}) {
+                const V Pivot(0.,Joints[Arm].Y*42./177.,Joints[Arm].Z);
+                Links[Arm]=FTransform(Swing,Pivot-Swing.RotateVector(Pivot));
+                Links[Arm+1]=Links[Arm];
+            }
+            Deform(Moving,Cloth,Links,Lane->Time+T,Lane->Tune.Gravity);
+        }
+        const auto Panel=Moving.Deformed;
+        Deform(Moving,Cloth,Links,Lane->Time+1.,Lane->Tune.Gravity);
+        double Lag=0.,Seam=0.;
+        int Count=0;
+        for(int i=0;i<Cloth.P.Num();++i) {
+            const V X=Cloth.P[i];
+            if(X.X>=-.075||X.Z<=.531||X.Z>=.8) continue;
+            const V Shift=(Panel[i]-Moving.Deformed[i])*PedestrianHeight;
+            if(!LooseBack(X)) Seam=FMath::Max(Seam,Shift.Size());
+            if(X.X<-.092&&X.Z>.61&&X.Z<.70&&X.Y*LeadingSide>.066&&X.Y*LeadingSide<.10&&
+               Cloth.Bones[i].R==0&&Cloth.Weights[i].R==255) {
+                ++Count;
+                Lag-=Shift.X;
+            }
+        }
+        Lag/=FMath::Max(1,Count);
+        UE_LOG(LogTemp,Display,TEXT("Street blade lead %d rate %d rear %d lag %.4f fixed %.5f cm"),LeadingSide,BladeHz,Count,Lag,Seam);
+        OK&=Count>=4&&Lag>.05&&Lag<1.&&Seam<.001;
     }
     // Replay the measured belt reversal through a 32 degree turn.
     // Infer the geometric change directly from published triangles.

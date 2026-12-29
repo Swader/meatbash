@@ -1158,6 +1158,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
             if(Spreading) SupportSheet(A,B,Radius);
         };
         const bool Mobile=UsesPads()&&!Curl;
+        const bool Crushed=Squeeze>0.||Trapped;
         constexpr double SoleRelief=1.42,TreadGap=3.1;
         if(Mobile) for(int k=0;k<4;k++) if(!(Severed&(1<<k))) {
             auto& Toe=Toes[k];
@@ -1413,7 +1414,11 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                             const FQuat ToMember=BodyFrame.GetRotation().Inverse()*Frame.GetRotation();
                             EdgeIndex=HeelEdges.Add({FBox((Box.Min-Probe)/Scale,(Box.Max-Probe)/Scale),ToMember,Lip});
                         }
-                        if(Gap<=.58*Scale) {
+                        // A released print can lag a tucked ankle by a
+                        // full stride. Use the whole shin contact range
+                        // for that print, measured from the ankle. A ray
+                        // from the chest can cut behind a bent leg.
+                        if(Gap<=.58*Scale||(Crushed&&!Toe.Seated)) {
                             // The soft contact band must stay within
                             // the travel of the skin on a hard surface.
                             // The same relief applies when a moving face
@@ -1622,7 +1627,6 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         // Displace a loaded fold sideways around the bearing surface.
         // Store shear in material coordinates. A moving slab cannot move
         // the imprint around instantly or release the whole body at once.
-        const bool Crushed=Squeeze>0.||Trapped;
         ResidualPressure=Crushed?1.f:FMath::Max(0.f,ResidualPressure-Dt*1.72f);
         const bool Elastic=ResidualPressure>0.f;
         if(Elastic&&YieldOffset.Num()!=Pose.Num()) YieldOffset.Init(FVector3f::ZeroVector,Pose.Num());
@@ -2096,14 +2100,12 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         const V Step=*PriorSole+(Fitted-*PriorSole).GetClampedToMaxSize(ReleasedPadStroke);
                         Fitted=Step*FitAgainst(Step,Toe.Edges,FRefillThickness{0.});
                     }
-                    V Pad=Toe.Local+Fitted;
+                    const V Pad=Toe.Local+Fitted;
                     // A seated heel and the chest can be on opposite
                     // sides of a ledge. Blend their two contact solutions
                     // once along the whole shin. Multiplying two release
                     // curves concentrated the shear in one row of skin.
                     const bool BearingWeight=Crushed&&Toe.Seated;
-                    if(Crushed&&!Toe.Seated&&!Toe.Embedded)
-                        Pad=Center+(Pad-Center)*FitMantle(Pad-Center);
                     const double Bearing=D.PadInfluence(i,BearingWeight);
                     Point=FMath::Lerp(Point,Pad,Bearing);
                     // A point can be clear on both sides of a ledge,

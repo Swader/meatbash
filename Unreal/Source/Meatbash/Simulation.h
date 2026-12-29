@@ -786,6 +786,7 @@ struct FCreature
     static constexpr double PadRoll=-.071,PadPitch=.13;
     // The leg spring and the membrane share the same shoulder stroke.
     static constexpr double PadSettle=.191;
+    static constexpr double PadRecovery=12.6; // extension spring frequency in radians/s
     double PadSink(double Stroke) const {
         const double Travel=.24+.055*LandingBend;
         return Travel*FMath::Tanh(Stroke/Travel);

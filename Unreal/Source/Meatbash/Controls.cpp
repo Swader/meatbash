@@ -15,6 +15,79 @@ void StreetLens::IgnoreHeld(const FStreet& Street,FCollisionQueryParams& Query)
         if(Stock->MeshBody) Query.AddIgnoredComponent(Stock->MeshBody);
 }
 
+// A small load can be clear of the shoulder but hidden by the wrist.
+// Slice the posed sleeve through the eye and the load once per step.
+// Project its edges onto a lateral line at the eye. A few cm at the
+// wrist may take several camera steps to clear.
+struct FGripSight {
+    V Centre=V::ZeroVector,Back=V::ZeroVector,Side=V::ZeroVector;
+    double Low=0.,High=0.;
+    void Read(Skin& Arm,V At,V Eye,V Right) {
+        const auto* Sleeve=Arm.GetProcMeshSection(0);
+        if(!Sleeve||!Sleeve->bSectionVisible) return;
+        Centre=At;
+        const double Range=V::Distance(Eye,At);
+        if(Range<UE_SMALL_NUMBER) return;
+        Back=(Eye-At)/Range;
+        Side=V::VectorPlaneProject(Right,Back).GetSafeNormal();
+        if(Side.IsZero()) return;
+        const auto& Frame=Arm.GetComponentTransform();
+        const V From=Frame.InverseTransformPosition(At);
+        const V X=Frame.InverseTransformVectorNoScale(Back);
+        const V Y=Frame.InverseTransformVectorNoScale(Side);
+        const V N=X^Y;
+        const auto& Points=Sleeve->ProcVertexBuffer;
+        const auto& Id=Sleeve->ProcIndexBuffer;
+        TArray<FVector2D,TInlineAllocator<128>> Sections;
+        const double Depth=Range/Frame.GetScale3D().X;
+        for(int i=0;i+2<Id.Num();i+=3) {
+            V A=Points[Id[i+2]].Position-From;
+            double Ha=A|N;
+            FVector2D Edge[2];
+            int Count=0;
+            for(int j=0;j<3;++j) {
+                const V B=Points[Id[i+j]].Position-From;
+                const double Hb=B|N;
+                if((Ha<0.)!=(Hb<0.)) {
+                    const V P=FMath::Lerp(A,B,Ha/(Ha-Hb));
+                    Edge[Count++]=FVector2D(P|X,P|Y);
+                }
+                A=B;Ha=Hb;
+            }
+            if(Count!=2) continue;
+            // Keep the part of a crossing that lies between the load
+            // and the eye, even when one end turns behind the load.
+            if(Edge[0].X>Edge[1].X) Swap(Edge[0],Edge[1]);
+            auto& Near=Edge[0];
+            auto& Far=Edge[1];
+            if(Far.X<=UE_SMALL_NUMBER||Near.X>=Depth) continue;
+            if(Near.X<UE_SMALL_NUMBER)
+                Near=FMath::Lerp(Near,Far,(UE_SMALL_NUMBER-Near.X)/(Far.X-Near.X));
+            if(Far.X>Depth)
+                Far=FMath::Lerp(Near,Far,(Depth-Near.X)/(Far.X-Near.X));
+            const double L=Near.Y/Near.X,H=Far.Y/Far.X;
+            if(H!=L) Sections.Add(FVector2D(FMath::Min(L,H),FMath::Max(L,H)));
+        }
+        Sections.Sort([](const auto& A,const auto& B){return A.X<B.X;});
+        double Begin=DBL_MAX,End=-DBL_MAX;
+        for(const auto& Span:Sections) {
+            if(Span.X>End+UE_SMALL_NUMBER) {
+                if(End>=0.) break;
+                Begin=Span.X;
+            }
+            End=FMath::Max(End,Span.Y);
+        }
+        if(Begin<0.&&End>0.) { Low=Begin;High=End; }
+    }
+    double Loss(V Eye,double Radius) const {
+        if(High<=Low) return 0.;
+        const V Ray=Eye-Centre;
+        const double D=Ray|Back,Y=Ray|Side;
+        const double Step=FMath::Max(0.,FMath::Min(Y-Low*D,High*D-Y));
+        return Step/(Radius+Step);
+    }
+};
+
 // A grazing corner can block a wide boom without obscuring the
 // subject. Try one lens radius towards the open side. Both the
 // heading search and the eye must fit the whole camera there.
@@ -2057,6 +2130,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         const bool HandPan=Held&&!Targeting()&&!Passing&&!Departing&&!Recoiling;
         // A low shelf can cover the grip or the bottom corner while
         // the centre ray stays clear. Keep the same rim through the pan.
+        FGripSight GripSight;
         TOptional<V> DrawPatch,DrawBase;
         if(Tracking&&HandPan&&WallView<=0.&&ThrowTime<=0.f&&GripAge>=PalmCloseSeconds&&CameraLoad()==Held) {
             const V Patch=Held->GetComponentTransform().TransformPosition(GripPatch);
@@ -2064,6 +2138,8 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             if(Along.X>FMath::Abs(Along.Y)) {
                 DrawPatch=Patch;
                 RimAt(Held,Reachable,&DrawBase);
+                if(Held->Bounds.SphereRadius<R&&Player.Tendon&&Player.Tendon->IsVisible())
+                    GripSight.Read(*Player.Tendon,Held->Bounds.Origin,Reachable,Right);
             }
         }
         auto GuardMask=[&](V At,bool* BothHidden=nullptr) {
@@ -2078,7 +2154,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 const double Reach=StreetLens::CastLoss(At,Root,Pivot,*DrawPatch,R);
                 const double Bulk=StreetLens::CastLoss(At,Root,Pivot,Centre,R);
                 const double Low=DrawBase.IsSet()?StreetLens::CastLoss(At,Root,Pivot,*DrawBase,R):Bulk;
-                return (Hidden?.53:0.)+(Reach+.5*(Bulk+Low))/R;
+                return (Hidden?.53:0.)+(Reach+.5*(Bulk+Low))/R+GripSight.Loss(At,R);
             }
             if(!Guarding&&!BracedReturn) return 0.;
             const auto& Foe=WatchingScout()?Scout:Rival;
@@ -2365,7 +2441,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             auto InsideGate=[&](V D) {
                 return FMath::Abs(D.Y)<HalfGate(D)*D.X&&FMath::Abs(D.Z)<CentreSlope*D.X;
             };
-            bool RecoverCore=false;
+            bool RecoverCore=false,LostEye=false;
             bool HeelBlocked=false;
             // Near a traffic light the actor can pass from one side
             // of a narrow post to the other. The eye must clear it
@@ -2425,10 +2501,9 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                      PriorEye.Z-Probe.GetSphereRadius()>Hit.GetComponent()->Bounds.GetBox().Max.Z);
                 const V End=Hit.bBlockingHit&&!Crossing?Hit.Location:At;
                 const V Clear=End==Target?Reachable:SlideEye(End);
-                // A free boom recovering from a corner obeys the same
-                // travel budget as a lift. The stride margin cannot
-                // buy a jump after the lens clears the shoulder.
-                if(!RecoverCore&&V::DistSquared(Clear,StepOrigin)>FMath::Square(MaxSlew+.01)) return;
+                // The boom can shorten by metres after a bounded step.
+                // Limit the resolved eye whenever a clear step exists.
+                if(!LostEye&&V::DistSquared(Clear,StepOrigin)>FMath::Square(MaxSlew+.01)) return;
                 if(World->OverlapBlockingTestByChannel(Clear,FQuat::Identity,ECC_Camera,Probe,Query)) return;
                 const V D=Framing.UnrotateVector(Root-Clear);
                 if(D.X<=R||V::Dist(Pivot,Clear)<1.46*R||D.Size()<1.46*R) return;
@@ -3029,7 +3104,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 // An open local step can still miss the centre guide.
                 // Keep its travel budget when approaching either flank.
                 // Only an overtaken eye has to leave the local orbit.
-                const bool LostEye=Error==DBL_MAX||
+                LostEye=Error==DBL_MAX||
                     World->OverlapBlockingTestByChannel(PriorEye,FQuat::Identity,ECC_Camera,Probe,Query);
                 RecoverCore=true;
                 Error=DBL_MAX;

@@ -1768,7 +1768,8 @@ bool FStreet::BurialView(float Dt)
         RiseClearance=FMath::Lerp(FloorClearance,FMath::Min(FloorClearance,OnTread),Crossing);
     }
     int ViewWidth=0,ViewHeight=0;
-    if(Threat>0.) if(auto* PC=World->GetFirstPlayerController()) PC->GetViewportSize(ViewWidth,ViewHeight);
+    const bool LooseFlank=Pinch>0.&&Player.Severed&&Threat==0.;
+    if(Threat>0.||LooseFlank) if(auto* PC=World->GetFirstPlayerController()) PC->GetViewportSize(ViewWidth,ViewHeight);
     const double ViewRatio=ViewWidth>0&&ViewHeight>0?double(ViewWidth)/ViewHeight:16./9.;
     // Under load the kick is vertical in the image. Include every eye
     // position up to the permitted rise before deciding what can show.
@@ -1951,6 +1952,25 @@ bool FStreet::BurialView(float Dt)
         const double Steering=Opening.IsSet()?1.-FMath::Clamp(FMath::Max3(Punch,Pushing,Threat),0.,1.):0.;
         const double FrameShare=.34*Steering*double(SeesOpening);
         double Visibility=Body*(.66+.34*Open/Path.Num()+FrameShare);
+        // A low street can leave an entire detached leg in the foreground
+        // beside an otherwise clear shoulder. Only price a broad span of
+        // the same piece between the actual cut and the nearest skin.
+        if(LooseFlank&&Cut<Distance-Front&&Body>0.) for(double Sign:{-1.,1.}) {
+            auto AtFlank=[&](double Across) {
+                const V Ray=-Axis+HalfY*(Side*(Sign*ViewRatio*Across)-High/3.);
+                FHitResult Hit;
+                World->LineTraceSingleByChannel(Hit,Eye+Ray*Cut,Eye+Ray*(Distance-Front),ECC_Visibility,Query);
+                return Hit.GetComponent();
+            };
+            auto* Leg=AtFlank(.5);
+            if(!Leg||Leg==Player.Torn.Get()||Leg==Player.Grip.Get()) continue;
+            const auto* Piece=Parts.Find(Leg);
+            if(!Piece||!Piece->DetachedLeg()||AtFlank(.75)!=Leg) continue;
+            const double Gap=1.-.25*Pinch;
+            if(Measure) Measure->Coverage=FMath::Min(Measure->Coverage,Gap);
+            Visibility*=Gap;
+            break;
+        }
         if(TornSurface) {
             // Keep the near and far wound edges apart in projection.
             const double Together=FMath::Square(CutAxis|Axis);

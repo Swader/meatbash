@@ -4089,7 +4089,9 @@ void FFlood::AdvectFoam(float Dt)
         const int Seat=Mark.Seat;
         const float U=Qx[Seat]/H[Seat],W=Qy[Seat]/H[Seat];
         const float NewAir=Birth(Seat,U,W,U<0.f?1:-1,W<0.f?N:-N);
-        const float Carried=float(Mark.Area/WaterCellArea(Seat))*Survival(Seat);
+        const float Drain=Survival(Seat);
+        Mark.Lip->PrintSurvival*=Drain;
+        const float Carried=float(Mark.Area/WaterCellArea(Seat))*Drain;
         Mark.Lip->PrintAir=FMath::Clamp(NextFroth[Seat]-NewAir,0.f,Carried);
     }
     Swap(Froth,NextFroth);
@@ -4512,10 +4514,22 @@ void FFlood::PrintCrests(bool Breached)
         const int Left=MeshX.Sample[a-1],Right=MeshX.Sample[a+1];
         const int Bottom=MeshY.Sample[b-1],Top=MeshY.Sample[b+1];
         if(Left<MeshBounds.Min.X||Right>=MeshBounds.Max.X||Bottom<MeshBounds.Min.Y||Top>=MeshBounds.Max.Y) continue;
-        // Match the footprint of the original tent before rounding
-        // the crown. The transfer below balances the sampled areas.
-        const double Length=WaterCellArea(Seat)/(2.*Lip.HalfWidth);
-        const double Peak=255.*Lip.ReturnedAir(Seat);
+        // Only part of a moving return may have crossed this face.
+        // Narrow the tent to that share of the entrained air before
+        // balancing the sampled areas. Spreading a partial dose over
+        // the whole cell makes the crest blink at each crossing.
+        const double Density=Lip.ReturnedAir(Seat)*Lip.PrintSurvival;
+        if(Density<=0.||Patch.Credit<=0.) continue;
+        const double Span=WaterCellArea(Seat)/(2.*Lip.HalfWidth);
+        const double Footprint=Span*FMath::Min(1.,Patch.Credit/Density);
+        // A tent with fewer than two samples per flank changes
+        // brightness as the fine grid follows the player. Blend its
+        // variance with that of the source cell when unresolved.
+        const double MeanPitch=FMath::Abs(Run.X)*(X[Right].Position-X[Left].Position)/(Right-Left)+
+            FMath::Abs(Run.Y)*(Y[Top].Position-Y[Bottom].Position)/(Top-Bottom);
+        const double Unresolved=1.-FMath::SmoothStep(1.,2.,Footprint/MeanPitch);
+        const double Filtered=FMath::Sqrt(FMath::Lerp(Footprint*Footprint,Span*Span,.5*Unresolved));
+        const double Peak=255.*Density;
         // Return the entrained air up the face of the arriving sheet.
         // A parcel cannot rise by more than its incident head or the
         // depth of the water feeding it. Reuse its impact time even
@@ -4544,14 +4558,20 @@ void FFlood::PrintCrests(bool Breached)
             const double Gap=FMath::Abs(D|Run);
             const double Pitch=.5*(FMath::Abs(Run.X)*(X[x+1].Position-X[x-1].Position)+
                                     FMath::Abs(Run.Y)*(Y[y+1].Position-Y[y-1].Position));
-            const double Along=FMath::Min(1.,Gap/FMath::Min(Pitch,Length));
-            const double Want=FMath::FloorToDouble(Peak*Wing*FMath::Max(0.,1.-Gap*Along*(2.-Along)/Length));
-            if(Height>0.&&Want>0.) {
+            const double Length=FMath::Max(Pitch,Filtered);
+            auto Profile=[&](double Reach) {
+                const double Along=FMath::Min(1.,Gap/FMath::Min(Pitch,Reach));
+                return Wing*FMath::Max(0.,1.-Gap*Along*(2.-Along)/Reach);
+            };
+            const double Want=FMath::FloorToDouble(Peak*Profile(Length));
+            // The incident front sets the extent of the rise. The
+            // remaining dose has already set its height.
+            if(Height>0.&&Gap<Span) {
                 // Use the crest's own flank and transverse ribs. The
                 // two edges taper to zero before the next sheet.
                 const double Rib=Across/Lip.HalfWidth;
                 const double Envelope=FMath::Square(1.-Rib*Rib)*(.8+.2*FMath::Cos(9.*Rib+Lip.Phase));
-                const float Cap=float(Height*Envelope*FMath::Square(Want/Peak));
+                const float Cap=float(Height*Envelope*FMath::Square(Profile(Span)));
                 auto& Over=Caps.FindOrAdd(i,0.f);
                 Over=FMath::Max(Over,Cap);
             }

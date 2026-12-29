@@ -244,6 +244,9 @@ struct FFlood
         // This is a marker in Froth, never a second source of air.
         FVector2f PrintAt=FVector2f::ZeroVector;
         float PrintAir=0.f,FirstWet=0.f;
+        // Splitting at a cell face reduces the covered area. Drainage
+        // also reduces the density within that area.
+        float PrintSurvival=1.f;
         float PrintShare() const {
             if(PrintAir<=0.f) return 0.f;
             const double Feed=Pulse(Throw.Size());

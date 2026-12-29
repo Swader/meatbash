@@ -255,7 +255,10 @@ for(const file of files) {
     halfOrMore:shoves.filter(v=>v[2]>=.5).length}
   const openings=Array.from(log.matchAll(/Crawl sight (\d+) in ([01]) world ([01]) body (\S+) clear ([01]) ahead ([01]) turn ([01])/g))
   if(openings.length){
-    const tally={samples:openings.length,visible:0,offscreen:0,behindDebris:0,behindBody:0,headroom:0,visibleHeadroom:0,turns:0}
+    // A bend can lead to standing room beyond the point being
+    // observed. A clear first leg does not prove a direct exit.
+    const tally={samples:openings.length,visible:0,offscreen:0,behindDebris:0,behindBody:0,
+      headroom:0,visibleHeadroom:0,turns:0,directHeadroom:0,visibleDirectHeadroom:0}
     const seen=new Set()
     for(const [,frame,inside,block,skin,clear,ahead,turn] of openings){
       if(seen.has(frame)||Boolean(+clear)!==Boolean(+inside&&!Number(block)&&skin==='None'))
@@ -268,10 +271,14 @@ for(const file of files) {
       tally.headroom+=+ahead
       tally.visibleHeadroom+=clear*ahead
       tally.turns+=+turn
+      if(+ahead&&!+turn){
+        tally.directHeadroom++
+        tally.visibleDirectHeadroom+=+clear
+      }
     }
     summary.openings=tally
   }
-  summary.finalEdges=skinEdges(log)
+  summary.finalEdges=skinEdges(log,legs)
   console.log(JSON.stringify(summary))
   if(check) {
     checkSkinEdges(file,summary.finalEdges,768)

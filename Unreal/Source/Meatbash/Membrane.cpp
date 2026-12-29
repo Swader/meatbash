@@ -1091,7 +1091,16 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
         Web.RibDrop=G.FreeRadius()*G.PadSink(G.PadSettle*Bend*LoadedShare);
         // The socket can still be bent under load after the impact
         // pulse fades. Both describe the same compression.
-        const double Brace=FMath::Max(Bend,FMath::SmoothStep(.0,.37,double(G.LandingLoad)))/FMath::Max(1.,Support);
+        // A planted shoulder still carries the returning torso while
+        // the spring straightens. Convert its kinetic energy to the
+        // equivalent spring stroke (k/m = omega squared). Only the
+        // reel shares this work. Socket height follows displacement.
+        double ReelBend=Bend;
+        if(Bend>0.&&G.LandingRate<0.) {
+            const double Motion=G.BearingShare()*G.LandingRate/FCreature::PadRecovery;
+            ReelBend=FMath::Min(G.BearingShare(),FMath::Sqrt(Bend*Bend+Motion*Motion));
+        }
+        const double Brace=FMath::Max(ReelBend,FMath::SmoothStep(.0,.37,double(G.LandingLoad)))/FMath::Max(1.,Support);
         for(double& Reaction:Bearing) Reaction*=Brace;
     }
     // Air, collisions and tip inertia still run for the whole step.
