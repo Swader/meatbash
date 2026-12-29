@@ -77,4 +77,5 @@ public:
     void DrawTuning(const FStreet& S);
 private:
     StreetLens::FCrawlGuide CrawlGuide;
+    StreetLens::FGripPreview GripPreview;
 };

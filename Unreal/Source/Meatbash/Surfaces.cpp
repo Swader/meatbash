@@ -1167,10 +1167,10 @@ FHitResult FStreet::Trace(V A,V B,float Radius,UPrimitiveComponent* Ignore,UPrim
     return StreetSight(World,A,B,Radius,Q);
 }
 
-FHitResult FStreet::WitnessBarrier(V At,V To,float Width,const FPedestrian& Walker,UPrimitiveComponent* Skip) const
+FHitResult FStreet::WitnessBarrier(V At,V To,float Width,UPrimitiveComponent* SightBody,UPrimitiveComponent* Skip) const
 {
     FCollisionQueryParams Q;
-    if(Walker.Body) Q.AddIgnoredComponent(Walker.Body);
+    if(SightBody) Q.AddIgnoredComponent(SightBody);
     if(Skip) Q.AddIgnoredComponent(Skip);
     for(;;) {
         const auto Hit=StreetSight(World,At,To,Width,Q);

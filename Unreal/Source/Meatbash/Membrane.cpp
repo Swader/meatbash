@@ -868,17 +868,31 @@ void FStreet::FWeb::Spread(FCreature& G,const FScan& Scan) const
     // The fold wraps around an already posed shoulder. Measure its
     // resting flank in material coordinates so a bank or a rising chest
     // cannot turn the return stroke into a pull through the body.
+    const double SpineSeat=Basis.InverseTransformPosition(Root).Z;
+    // The free sleeve may already be above the shoulder. Only the
+    // resting back can support it. Follow the same loaded sockets as
+    // the ribs, taking up any sink already present in the body pose.
+    const double Sink=Basis.InverseTransformVector(Up*RibDrop).Z;
     struct FFoldPoint {
         int Id;
-        double Flank;
-        void Seat(V& At,double Side) const {
+        double Flank,Top;
+        void Seat(V& At,double Side,double Spine) const {
             if((At.Y-Flank)*Side<0.) At.Y=Flank;
+            // A short rib can retract inside the shoulder. Slide the
+            // sleeve over the tangent of its posed cross-section. The
+            // free hem can drape down while it still has lateral draw.
+            const double Height=Top-Spine;
+            if(Height>0.&&At.Z<Top) {
+                const double Draw=FMath::Max(0.,(At.Y-Flank)*Flank);
+                if(Draw<Height*(Top-At.Z)) At.Z=Top-Draw/Height;
+            }
         }
     };
     TArray<FFoldPoint> SleeveNodes;
     SleeveNodes.Reserve(Scan.P.Num()/4);
     for(int i=0;i<Scan.P.Num();++i)
-        if(Scan.P[i].Z>.91&&Scan.P[i].X<1.) SleeveNodes.Add({i,G.Pose[i].Y});
+        if(Scan.P[i].Z>.91&&Scan.P[i].X<1.)
+            SleeveNodes.Add({i,G.Pose[i].Y,FMath::Min(G.Pose[i].Z,Scan.P[i].Z-Sink)});
     ParallelFor(TEXT("DorsalSail"),SleeveNodes.Num(),512,[&](int n) {
         const int i=SleeveNodes[n].Id;
         const V Bind=Scan.P[i];
@@ -967,7 +981,7 @@ void FStreet::FWeb::Spread(FCreature& G,const FScan& Scan) const
         // above it and a returning rib below it share the same limit.
         Shift.Z=FMath::Clamp(Shift.Z,-.5*PaidLength,.5*PaidLength);
         P+=Basis.InverseTransformVector(Shift*Back);
-        SleeveNodes[n].Seat(P,Bind.Y);
+        SleeveNodes[n].Seat(P,Bind.Y,SpineSeat);
     });
     // Opening the ribs draws on the whole fold. A large change of
     // span over a short piece of flank cannot all be paid for by a
@@ -1005,7 +1019,7 @@ void FStreet::FWeb::Spread(FCreature& G,const FScan& Scan) const
             }
             const V Draw=Weight>0.?Sum*(.48/Weight):V::ZeroVector;
             Next[n]=P+Draw;
-            SleeveNodes[n].Seat(Next[n],Scan.P[Id].Y);
+            SleeveNodes[n].Seat(Next[n],Scan.P[Id].Y,SpineSeat);
             Worst=FMath::Max(Worst,V::DistSquared(P,Next[n]));
         }
         if(Worst<1.e-6) break;
@@ -1065,7 +1079,7 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
     // hold the whole fold open, or a wall contact masquerade as a tread.
     const double Bend=Strand.Grip>0.?0.:G.BearingShare()*FMath::Clamp(G.LandingBend,.0,1.);
     double Bearing[2]{};
-    double RibDrop=0.;
+    Web.RibDrop=0.;
     if(!Open&&OnGround&&G.UsesPads()&&(G.LandingLoad>0.f||Bend>0.)&&!G.Preload) {
         for(const auto& Leg:G.Plants) if(Leg.Index>=6&&Leg.Index<10)
             Bearing[Leg.Index&1]+=Leg.NormalForce*FMath::Max(.0,Leg.Normal.Z);
@@ -1074,7 +1088,7 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
         // spring can still be unwinding in flight. Crosswind below
         // can hold a rib open without compressing the shoulder.
         const double LoadedShare=(Bearing[0]+Bearing[1])/FMath::Max(1.,Support);
-        RibDrop=G.FreeRadius()*G.PadSink(G.PadSettle*Bend*LoadedShare);
+        Web.RibDrop=G.FreeRadius()*G.PadSink(G.PadSettle*Bend*LoadedShare);
         // The socket can still be bent under load after the impact
         // pulse fades. Both describe the same compression.
         const double Brace=FMath::Max(Bend,FMath::SmoothStep(.0,.37,double(G.LandingLoad)))/FMath::Max(1.,Support);
@@ -1429,7 +1443,7 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
                     // Equal reactions lower both roots even when they
                     // produce no pitch or roll. The free ends trail on
                     // their own springs. Sweep the new goals as usual.
-                    Goal[m].Z-=Mid*RibDrop;
+                    Goal[m].Z-=Mid*Web.RibDrop;
                 }
                 if(!j) Goal[m]-=Lateral*(Goal[m]|Lateral);
                 Tension[m]=331.+Vein*268.-111.*Furrow-74.*U*Reach;

@@ -3,16 +3,6 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "Physics/GenericPhysicsInterface.h"
 
-// Test the physical column at the load or leak. Water above a solid
-// deck, or behind a blocked cell, cannot touch that particular seat.
-static int VehicleWaterCell(const FFlood& Pool,V Site)
-{
-    const int i=Pool.CellAt(Site);
-    if(i<0||Pool.H[i]<=1.f||Pool.Bed[i]>=1499.f||Site.Z<Pool.Bed[i]||
-        Site.Z>=Pool.Bed[i]+Pool.H[i]||(!Pool.Aperture.IsEmpty()&&Pool.Aperture[i]<=0.f)) return INDEX_NONE;
-    return i;
-}
-
 // Only the flame base rides with the wreck. Detached hot gases inherit
 // the velocity of the crushed engine bay and rise into the street wind.
 void FStreet::Burn(UPrimitiveComponent* Hull,FCoachwork& Car,float Dt)
@@ -35,7 +25,7 @@ void FStreet::Burn(UPrimitiveComponent* Hull,FCoachwork& Car,float Dt)
         double Level=Site.Z;
         V Current=V::ZeroVector;
         for(const auto& Stream:Bursts) {
-            const int i=VehicleWaterCell(Stream,Site);
+            const int i=Stream.ContactCell(Site);
             if(i==INDEX_NONE) continue;
             const double WaterLevel=Stream.Bed[i]+Stream.H[i];
             if(WaterLevel<=Level) continue;
@@ -321,7 +311,7 @@ void FStreet::Ride(Skin* Hull,FCoachwork& Car,TOptional<double> Demand,float Dt)
             // traction limit as rain, without charging for the film twice.
             float Film=Wet;
             if(Film<1.f&&Support>0.) for(const auto& Pool:Bursts)
-                if(VehicleWaterCell(Pool,At)!=INDEX_NONE) {Film=1.f;break;}
+                if(Pool.ContactCell(At)!=INDEX_NONE) {Film=1.f;break;}
             const double Mu=FMath::Max(.08,1.-.46*Film*Tune.WetSlip);
             TotalLoad+=Supported*Support;
             if(Film>Wet) FloodLoad+=Supported*Support;

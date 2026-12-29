@@ -1091,6 +1091,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
     const FContact* CastTouch=nullptr;
     TOptional<V> CastBearing;
     bool ScreenedHit=false;
+    bool PassShoulder=false;
     UPrimitiveComponent* Departing=nullptr;
     UPrimitiveComponent* Recoiling=nullptr;
     auto RimAt=[&](UPrimitiveComponent* Piece,V From,TOptional<V>* Bottom=nullptr) {
@@ -1251,15 +1252,22 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 return Sweep(At).Equals(At,.01)&&!Trace(At,Centre,0.,Player.Body,Parcel).bBlockingHit;
             };
             const double Current=Loss(0.);
-            if(Returning&&Room>0.&&Current>0.) {
+            // The hand can close across the spine. If even the extended
+            // boom hides it on this side, test the other shoulder. The
+            // first few steps across the back may briefly lose clearance.
+            const bool Carrying=LoadedPalm&&!Driving;
+            const bool CrossGrip=Carrying&&Room>0.&&Current>0.&&
+                (Along.Y<0.||((Palm-Root)|Right)<0.)&&Loss(1.)>0.&&Loss(2.)>0.;
+            if((Returning||CrossGrip)&&Room>0.&&Current>0.) {
                 // Both the eye and the ordinary boom now lie on the
                 // other side. Avoid crossing the back to reach a worse
                 // tangent. Keep the original sweep if a rack bars it.
                 const double AcrossLoss=Loss(1.);
                 const V Original=Shift;
-                Shift-=Right*(2.*Room);
+                Shift-=Right*(CrossGrip?Room+LoadRoom(Subject.X)-Subject.Y:2.*Room);
                 Bank=-1.;
-                if(Loss(1.)>=FMath::Min(Current,AcrossLoss)||!Open(EyeAt(1.))) {
+                if(CrossGrip?(Loss(2.)>0.||!Open(EyeAt(1.))):
+                    (Loss(1.)>=FMath::Min(Current,AcrossLoss)||!Open(EyeAt(1.)))) {
                     Shift=Original;
                     Bank=1.;
                 }
@@ -1267,11 +1275,14 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             if(Room>0.&&Current>0.&&Loss(1.)<Current) {
                 // Stop at the near tangent. The search is purely
                 // geometric. Only sweep the chosen position.
-                const double Extra=Casting?1.:After;
+                const double Extra=Casting||Carrying?1.:After;
                 const double ReachSlide=Extra>0.&&Loss(1.+Extra)<Loss(1.)?1.+Extra:1.;
                 const double High=Bracket(0.,ReachSlide,6,[&](double Slide){return Loss(Slide)>0.;}).Value;
                 const V Wider=EyeAt(High);
-                if(Open(Wider)) Goal=Wider;
+                if(Open(Wider)) {
+                    Goal=Wider;
+                    PassShoulder=CrossGrip&&Bank<0.;
+                }
                 else if(Driving||!InHand||GripAge>=PalmCloseSeconds) {
                     // The seized face can clear the shoulder before
                     // the whole case does. Use the same free part of
@@ -1616,7 +1627,10 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         auto SlideEye=[&](V At) {
             if(AgainstBack) {
                 const V Out=(PriorEye-Root).GetSafeNormal(1.e-6,-Lens.Vector());
-                const V Step=At-PriorEye;
+                // Project the part of the pan we can actually travel.
+                // Projecting the far shoulder first pushes a short step
+                // out into the wall and floor, pinning the eye there.
+                const V Step=(At-PriorEye).GetClampedToMaxSize(MaxSlew);
                 // The wall and the floor can hold the eye at once.
                 // Keep the entire step in the exterior half-space of
                 // the core, using the room already between it and the
@@ -1711,7 +1725,6 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         // while the mouse pans past the load. Only cross an already
         // screened shoulder, and only for a clear, swept destination.
         // A live strike still owns the choice of tangent.
-        bool PassShoulder=false;
         auto* CrossingLoad=Recoiling?Recoiling:Departing;
         if(Tracking&&Restricted&&!Passing&&!CastTouch&&CrossingLoad&&(Recoiling||CrossingLoad==LaunchedDebris.Get())) {
             const V Mark=CrossingLoad->Bounds.Origin;
@@ -2038,7 +2051,8 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 // weight it supports, from the grip down to the rim.
                 const V Centre=Held->Bounds.Origin;
                 const bool Hidden=World->LineTraceTestByChannel(At,*DrawPatch,ECC_Camera,Query)||
-                    (DrawBase.IsSet()&&World->LineTraceTestByChannel(At,*DrawBase,ECC_Camera,Query));
+                    (DrawBase.IsSet()&&World->LineTraceTestByChannel(At,*DrawBase,ECC_Camera,Query))||
+                    World->LineTraceTestByChannel(At,Centre,ECC_Visibility,Query);
                 const double Reach=StreetLens::CastLoss(At,Root,Pivot,*DrawPatch,R);
                 const double Bulk=StreetLens::CastLoss(At,Root,Pivot,Centre,R);
                 const double Low=DrawBase.IsSet()?StreetLens::CastLoss(At,Root,Pivot,*DrawBase,R):Bulk;
@@ -2223,15 +2237,14 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             }
             return ParcelCost;
         };
-        // A prone shopper can fill the lower quarter while the eye and
-        // all the rays to the ribs are clear. Check the step we can take.
-        auto BodyInFront=[&](V At) {
-            if(At.Z>=Root.Z||Framing.Pitch<0.) return false;
-            auto* Obstacle=LowRay(At,Held).GetComponent();
-            return Obstacle&&Crowd.ContainsByPredicate([&](const auto& Human){return Human.Bones.Contains(Obstacle);});
+        // A curb, shelf or prone shopper can fill the lower quarter
+        // without touching the rays to the ribs. Look only through
+        // the near half of the boom, leaving the floor at the feet.
+        auto BlocksStance=[&](V At) {
+            return At.Z<Root.Z&&Framing.Pitch>=0.&&LowRay(At,Held).bBlockingHit;
         };
-        const bool OverBody=Tracking&&HandPan&&Restricted&&!Crowd.IsEmpty()&&
-            BodyInFront(PriorEye+(Reachable-PriorEye).GetClampedToMaxSize(MaxSlew));
+        const bool OverBody=Tracking&&HandPan&&
+            BlocksStance(PriorEye+(Reachable-PriorEye).GetClampedToMaxSize(MaxSlew));
         // A low shelf can already cross the belly while the centre
         // still clears it. Keep the same stride allowance on both sides
         // of that crossing. The measured pose still pays its full crop.
@@ -2390,10 +2403,10 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                      PriorEye.Z-Probe.GetSphereRadius()>Hit.GetComponent()->Bounds.GetBox().Max.Z);
                 const V End=Hit.bBlockingHit&&!Crossing?Hit.Location:At;
                 const V Clear=End==Target?Reachable:SlideEye(End);
-                // The camera must already respect the release speed
-                // while the hand is still lifting the same object.
-                if((Targeting()||Passing||Held||Departing||ShortRebound||!Panels.IsEmpty())&&!RecoverCore&&
-                    V::DistSquared(Clear,StepOrigin)>FMath::Square(MaxSlew+.01)) return;
+                // A free boom recovering from a corner obeys the same
+                // travel budget as a lift. The stride margin cannot
+                // buy a jump after the lens clears the shoulder.
+                if(!RecoverCore&&V::DistSquared(Clear,StepOrigin)>FMath::Square(MaxSlew+.01)) return;
                 if(World->OverlapBlockingTestByChannel(Clear,FQuat::Identity,ECC_Camera,Probe,Query)) return;
                 const V D=Framing.UnrotateVector(Root-Clear);
                 if(D.X<=R||V::Dist(Pivot,Clear)<1.46*R||D.Size()<1.46*R) return;
@@ -2467,7 +2480,9 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 // Fixed lintels and canvas can obscure the torso just
                 // as a falling panel can. Measure them even when the
                 // only moving object in this street is the player.
-                double Foreground=OverBody&&BodyInFront(Clear)?1.:0.;
+                // The desired lane may be clear even when a sideways
+                // step taken to expose the grip dips behind the curb.
+                double Foreground=HandPan&&BlocksStance(Clear)?1.:0.;
                 for(double Level:{-.4,.0,.4}) for(double Side:{-.55,.0,.55})
                     if(World->LineTraceTestByChannel(Clear,Root+(Up*Level+Right*Side)*R,ECC_Visibility,Query))
                         Foreground+=1.;

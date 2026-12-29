@@ -1345,8 +1345,23 @@ bool PadInWater(const FFlood& Flood,const FCreature& Animal)
         if(Animal.Severed&(1<<Leg)) continue;
         const V Sole=Animal.Feet[6+Leg];
         const int i=Flood.CellAt(Sole);
-        if(i<0||Flood.H[i]<3.f||Flood.Bed[i]>=1499.f) continue;
-        if(Sole.Z+Reach>=Flood.Bed[i]&&Sole.Z-Reach<=Flood.Bed[i]+Flood.H[i]) return true;
+        if(i<0||Flood.Bed[i]>=1499.f) continue;
+        auto Touches=[&](int k) {
+            return Flood.H[k]>=3.f&&Flood.Bed[k]<1499.f&&Sole.Z+Reach>=Flood.Bed[k]&&
+                Sole.Z-Reach<=Flood.Bed[k]+Flood.H[k];
+        };
+        if(Touches(i)) return true;
+        // A toe can enter the shallows before its centre. Admit the
+        // footprint here. WaterSections still tests the actual skin.
+        const V Local=Sole-Flood.Origin;
+        const int LeadX=Channel.Lane(Local.X+Reach),LeadY=Channel.Lane(Local.Y+Reach);
+        const int FirstX=FMath::Max(0,Channel.Lane(Local.X-Reach));
+        const int LastX=LeadX<0?FFlood::N-1:LeadX,LastY=LeadY<0?FFlood::N-1:LeadY;
+        for(int y=FMath::Max(0,Channel.Lane(Local.Y-Reach));y<=LastY;++y)
+            for(int x=FirstX;x<=LastX;++x) {
+                const int k=x+y*FFlood::N;
+                if(k!=i&&Touches(k)&&(Flood.Aperture.IsEmpty()||Flood.Aperture[k]>0.f)) return true;
+            }
     }
     return false;
 }
@@ -3782,13 +3797,16 @@ void FFlood::AdvectFoam(float Dt)
     // Each face transfers the same physical strip on both sides.
     // Count only velocity directed into the face. Water moving away
     // cannot pull a stationary patch forward, and opposing flows cancel.
+    auto FaceSpeed=[&](int Left,int Right,const TArray<float>& Flux) {
+        return FMath::Max(0.f,Flux[Left]/H[Left])+FMath::Min(0.f,Flux[Right]/H[Right]);
+    };
     auto ShiftFoam=[&](int Row,int Stride,const TArray<float>& Air,const TArray<float>& Flux,float* Flow) {
         int Low=N,High=-1;
         for(int p=2;p<N-1;++p) {
             const int Right=Row+Stride*p,Left=Right-Stride;
             if((Air[Left]<=0.f&&Air[Right]<=0.f)||!Open(Left)||!Open(Right)) continue;
             const float West=Channel.Scale[p-1],East=Channel.Scale[p];
-            const float Speed=FMath::Max(0.f,Flux[Left]/H[Left])+FMath::Min(0.f,Flux[Right]/H[Right]);
+            const float Speed=FaceSpeed(Left,Right,Flux);
             if(Speed==0.f) continue;
             const int Axis=Speed>0.f?Stride:-Stride;
             const int From=Speed>0.f?Left:Right,To=From+Axis;
@@ -3877,6 +3895,32 @@ void FFlood::AdvectFoam(float Dt)
         }
         return Breaking;
     };
+    auto Opening=[&](int k) {
+        return k>=0&&k<Cells&&k%N!=0&&k%N!=N-1&&k/N!=0&&k/N!=N-1?RunoutFraction(k):0.f;
+    };
+    // A crest leaves a narrow mark inside a wider foam patch. Carry
+    // that mark on the air which actually crosses each face. Net change
+    // in the destination can be zero even at full through-flow.
+    struct FMark {
+        FBreaker* Lip;
+        int From,Seat;
+        double Area;
+    };
+    TArray<FMark,TInlineAllocator<8>> Marks;
+    if(Dt>0.f) for(auto* Pool:{&FallingFilm,&SurfacePrints}) for(auto& Lip:*Pool) {
+        if(Lip.PrintAir<=0.f||Lip.Age<=Lip.ReturnedAt) continue;
+        const V Mark(Lip.PrintAt.X,Lip.PrintAt.Y,0.);
+        const int From=CellAt(Origin+Mark);
+        if(Opening(From)<=0.f) { Lip.PrintAir=0.f;continue; }
+        const V Drift=FWaterQuad(From,Mark).Line(*this,From).Current*Dt;
+        Lip.PrintAt+=FVector2f(float(Drift.X),float(Drift.Y));
+        const int Seat=CellAt(Origin+V(Lip.PrintAt.X,Lip.PrintAt.Y,0.));
+        if(Opening(Seat)<=0.f||FMath::Abs(Seat%N-From%N)>1||FMath::Abs(Seat/N-From/N)>1||
+            Opening(From/N*N+Seat%N)<=0.f||Opening(Seat/N*N+From%N)<=0.f) {
+            Lip.PrintAir=0.f;continue;
+        }
+        Marks.Add({&Lip,From,Seat,WaterCellArea(From)*FMath::Min(Froth[From],Lip.PrintAir)});
+    }
     for(int Pass=0;Pass<2;Pass++) for(int Lane=1;Lane<N-1;++Lane) {
         const auto& Air=Pass?AcrossAir:Froth;
         const int Row=Pass?Lane:Lane*N,Stride=Pass?N:1;
@@ -3912,6 +3956,19 @@ void FFlood::AdvectFoam(float Dt)
             if(Trail>Breaking) Trail*=Survival(i);
             NextFroth[i]=FMath::Max(Trail,Breaking);
         }
+        // Both directions of back pressure are now settled for this
+        // lane. Use the same signed face strips as the volume update.
+        for(auto& Mark:Marks) {
+            if(Mark.Area<=0.||Lane!=(Pass?Mark.Seat%N:Mark.From/N)) continue;
+            const int A=Pass?Mark.From/N:Mark.From%N;
+            const int B=Pass?Mark.Seat/N:Mark.Seat%N;
+            const int Donor=Row+Stride*A;
+            const double WidthAcross=Width*Channel.Scale[Lane];
+            const float Retained=Width*Channel.Scale[A]*Air[Donor]-
+                FMath::Max(0.f,-Flow[A])-FMath::Max(0.f,Flow[A+1]);
+            const float Carried=B>A?Flow[B]:B<A?-Flow[A]:Retained;
+            Mark.Area=FMath::Clamp(WidthAcross*Carried,0.,Mark.Area);
+        }
     }
     // The plunging strip holds part of its first bubble patch while
     // younger rows land. Return only air the faster current swept past
@@ -3924,22 +3981,6 @@ void FFlood::AdvectFoam(float Dt)
         const double Active=FMath::SmoothStep(.14,.55,1.-(Lip.Age-Hit-.5*Dt)/Feed);
         const V At=Lip.Foot+Lip.Flow*(Lip.Age-Dt)+(Lip.Throw-Up*(.5*Gravity*Hit))*Hit;
         const int Seat=CellAt(At);
-        auto Opening=[&](int k) {
-            return k>=0&&k<Cells&&k%N!=0&&k%N!=N-1&&k/N!=0&&k/N!=N-1?RunoutFraction(k):0.f;
-        };
-        if(Lip.PrintAir>0.f) {
-            const V Mark(Lip.PrintAt.X,Lip.PrintAt.Y,0.);
-            const int From=CellAt(Origin+Mark);
-            if(Opening(From)>0.f) {
-                const V Drift=FWaterQuad(From,Mark).Line(*this,From).Current*Dt;
-                const int To=CellAt(Origin+Mark+Drift);
-                if(Opening(To)>0.f&&FMath::Abs(To%N-From%N)<=1&&FMath::Abs(To/N-From/N)<=1&&
-                    Opening(From/N*N+To%N)>0.f&&Opening(To/N*N+From%N)>0.f) {
-                    Lip.PrintAt+=FVector2f(float(Drift.X),float(Drift.Y));
-                    Lip.PrintAir*=Survival(From);
-                } else Lip.PrintAir=0.f;
-            } else Lip.PrintAir=0.f;
-        }
         const float SeatOpen=Opening(Seat);
         if(SeatOpen<=0.f||Froth[Seat]<=NextFroth[Seat]||At.Z>SurfaceZ(At-Origin,Seat)) continue;
         const double Area=WaterCellArea(Seat);
@@ -4005,6 +4046,13 @@ void FFlood::AdvectFoam(float Dt)
             Centre-=Share;
         }
         NextFroth[Seat]+=float(Centre/Area);
+    }
+    for(const auto& Mark:Marks) {
+        const int Seat=Mark.Seat;
+        const float U=Qx[Seat]/H[Seat],W=Qy[Seat]/H[Seat];
+        const float NewAir=Birth(Seat,U,W,U<0.f?1:-1,W<0.f?N:-N);
+        const float Carried=float(Mark.Area/WaterCellArea(Seat))*Survival(Seat);
+        Mark.Lip->PrintAir=FMath::Clamp(NextFroth[Seat]-NewAir,0.f,Carried);
     }
     Swap(Froth,NextFroth);
     AdvanceSwell(Dt);
@@ -4331,7 +4379,7 @@ static float FoamReach(const FFlood& Pool,int k,float Level)
 // at the next water step, so repeated draws cannot add an impulse.
 void FFlood::PrintCrests(bool Breached)
 {
-    if(Froth.Num()!=Cells||(Breakers.IsEmpty()&&FallingFilm.IsEmpty())) return;
+    if(Froth.Num()!=Cells||(Breakers.IsEmpty()&&FallingFilm.IsEmpty()&&SurfacePrints.IsEmpty())) return;
     struct FStrip {const FBreaker* Lip;V Centre;float Credit;double Elapsed;};
     TMap<int,FStrip,TInlineSetAllocator<8>> Strips;
     TMap<int,FVector4f,TInlineSetAllocator<16>> Extra;
@@ -4381,20 +4429,29 @@ void FFlood::PrintCrests(bool Breached)
         }
     }
     // A one-cell dose is a tent centred on a solver knot. Re-form only
-    // its contribution into a ridge at the actual entry, while the
-    // falling sheet is still feeding it. Transfer equal covered area
-    // between opaque water vertices. The flow grid stays untouched.
-    for(const auto& Lip:FallingFilm) if(Lip.PrintAir>0.f) {
+    // its contribution into a ridge at the actual entry. When the pool
+    // overtakes the tail the bubbles keep moving but can no longer rise.
+    auto Gather=[&](const FBreaker& Lip,double Elapsed) {
+        const float Active=Lip.PrintShare();
+        if(Active<=0.f) return;
         const V Centre(Lip.PrintAt.X,Lip.PrintAt.Y,0.);
         const int Seat=CellAt(Origin+Centre);
-        if(RunoutFraction(Seat)<=0.f||Froth[Seat]<=0.f) continue;
-        const double Feed=Lip.Pulse(Lip.Throw.Size());
-        if(Feed<=0.) continue;
-        const float Active=float(FMath::SmoothStep(.14,.55,1.-(Lip.Age-Lip.ReturnedAt)/Feed));
-        if(Active>0.f&&!Strips.Contains(Seat))
-            Strips.Add(Seat,FStrip{&Lip,Centre,FMath::Min(Froth[Seat],Lip.PrintAir)*Active,
-                Lip.Age-Lip.ReturnedAt+Lip.FirstWet});
-    }
+        if(RunoutFraction(Seat)<=0.f||Froth[Seat]<=0.f) return;
+        auto* Existing=Strips.Find(Seat);
+        if(!Existing) {
+            Strips.Add(Seat,FStrip{&Lip,Centre,FMath::Min(Froth[Seat],Lip.PrintAir)*Active,Elapsed});
+            return;
+        }
+        // Display the full first return on one real footprint. Keep an
+        // older carrier or a pending impact separate from this landing.
+        const auto& Prior=*Existing->Lip;
+        if(Lip.Age!=Lip.ReturnedAt||Prior.ReturnedAt<=0.f||Prior.Age!=Prior.ReturnedAt) return;
+        Existing->Credit=FMath::Min(Froth[Seat],Existing->Credit+Lip.PrintAir*Active);
+        if(Lip.PrintAir>Prior.PrintAir||(Lip.PrintAir==Prior.PrintAir&&Elapsed>Existing->Elapsed))
+            *Existing=FStrip{&Lip,Centre,Existing->Credit,Elapsed};
+    };
+    for(const auto& Lip:FallingFilm) Gather(Lip,Lip.Age-Lip.ReturnedAt+Lip.FirstWet);
+    for(const auto& Lip:SurfacePrints) Gather(Lip,0.);
     struct FDebit {int Slot;double Change,Area;};
     TArray<FDebit,TInlineAllocator<128>> Moves;
     TMap<int,float,TInlineSetAllocator<128>> Caps;
@@ -4803,8 +4860,15 @@ void FFlood::Draw(FStreet& S)
         }
         if(!Shortened) RippleCeiling.Reset();
     }
+    // A loose course can seal an opening as completely as a
+    // standing wall. Residual water below the dry threshold is
+    // not an exposed bed into which the adjacent column can fall.
+    auto Wall=[this](int k) {
+        return H[k]<.04f&&(Bed[k]>=1499.f||(!Aperture.IsEmpty()&&Aperture[k]<=0.f));
+    };
+    static constexpr double BareSheet=-3.;
     static constexpr float FilmCode=.127f;
-    ParallelFor(TEXT("Waterline"),Count,512,[this,Row,Across,&Patches,&Tracks,&ContactLoads,&WakeLift,&RippleCeiling,&SwellEnergy,SwellK,Omega,ClockSin,ClockCos,Breached,FilledHead,Absorption=S.Tune.BloodAbsorption](int i) {
+    ParallelFor(TEXT("Waterline"),Count,512,[this,Row,Across,&Wall,&Patches,&Tracks,&ContactLoads,&WakeLift,&RippleCeiling,&SwellEnergy,SwellK,Omega,ClockSin,ClockCos,Breached,FilledHead,Absorption=S.Tune.BloodAbsorption](int i) {
         const auto& X=MeshX.Detail[MeshBounds.Min.X+i%Row];
         const auto& Y=MeshY.Detail[MeshBounds.Min.Y+i/Row];
         if(FilledHead>0.) {
@@ -4840,15 +4904,9 @@ void FFlood::Draw(FStreet& S)
         }
         Pigment[i]=FVector2D(1.f-FMath::Exp(-Absorption*Column),0.);
         const float Water=Mix([&](int k){return H[k];});
-        // A loose course can seal an opening as completely as a
-        // standing wall. Residual water below the dry threshold is
-        // not an exposed bed into which the adjacent column can fall.
-        auto Wall=[&](int k) {
-            return H[k]<.04f&&(Bed[k]>=1499.f||(!Aperture.IsEmpty()&&Aperture[k]<=0.f));
-        };
         const float Solid=Mix([&](int k){return Wall(k)?1.f:0.f;});
         constexpr double SheetOffset=.79;
-        V At(X.Position,Y.Position,-3.);
+        V At(X.Position,Y.Position,BareSheet);
         if(Water<.04f) {
             // A transparent endpoint still fixes the height of the wet
             // triangle. Continue a pool to a raised bank without lifting
@@ -5480,9 +5538,28 @@ void FFlood::Draw(FStreet& S)
     }
     // Each slope worker owns the same vertex in the film. On the shared
     // row it writes both copies, keeping the tangent frame continuous.
-    ParallelFor(TEXT("WaterSlope"),Count,1024,[this,Row,Count,Seam,Split,Breached,&Tangents,&Bands,&WakeLift,&WakeChannels](int i) {
-        if(!Colors[i].A) Normals[i]=Up;
-        else {
+    ParallelFor(TEXT("WaterSlope"),Count,1024,[this,Row,Count,Seam,Split,Breached,&Wall,&Tangents,&Bands,&WakeLift,&WakeChannels](int i) {
+        if(!Colors[i].A) {
+            Normals[i]=Up;
+            // A sealed corner can borrow height from a different pool.
+            // Keep its fade within the range of wet vertices sharing a
+            // triangle here. Only this worker writes its dry Z. Shore
+            // below reads dry X and Y and takes Z from wet knots only.
+            const int Owner=P[i].Z==BareSheet?INDEX_NONE:CellAt(Origin+P[i]);
+            if(Owner>=0&&Wall(Owner)) {
+                const int x=i%Row,y=i/Row;
+                double Low=DBL_MAX,High=-DBL_MAX;
+                // Both triangles use the even corners for their diagonal.
+                for(int dy=-1;dy<=1;++dy) for(int dx=-1;dx<=1;++dx) {
+                    if((dx&&dy&&((x+y)&1))||x+dx<0||x+dx>=Row) continue;
+                    const int j=i+dy*Row+dx;
+                    if(j<0||j>=Count||!Colors[j].A) continue;
+                    Low=FMath::Min(Low,P[j].Z);
+                    High=FMath::Max(High,P[j].Z);
+                }
+                if(Low<=High) P[i].Z=FMath::Clamp(P[i].Z,Low,High);
+            }
+        } else {
             // A dry knot may sit below the road. Continue the last wet
             // tangent to the bank without adding curvature or wet area.
             auto Shore=[&](int k,int Opposite) -> V {
@@ -6423,7 +6500,7 @@ void FFlood::Update(FStreet& S,float Dt)
         return Animal.Body&&(ImmersionDepth(Animal.Pos(),Animal.Radius())>0.||PadInWater(*this,Animal));
     };
     // Test before advancing. Removing a spent wave changes the mesh too.
-    const bool Falling=!Rings.IsEmpty()||!Breakers.IsEmpty()||!FallingFilm.IsEmpty()||!Heave.IsEmpty()||!DropWaves.IsEmpty()||
+    const bool Falling=!Rings.IsEmpty()||!Breakers.IsEmpty()||!FallingFilm.IsEmpty()||!SurfacePrints.IsEmpty()||!Heave.IsEmpty()||!DropWaves.IsEmpty()||
         !Sprays.IsEmpty()||!Landings.IsEmpty();
     // A newly published surface can meet a still-falling tip at the
     // end of the last interval. Its return travels with this step too.
@@ -6466,9 +6543,22 @@ void FFlood::Update(FStreet& S,float Dt)
     // Advect only the older air over the whole step.
     // Step can have filled a new receiver since Curl measured it.
     // Never reshape more than the fresh gain at publication.
-    if(!AfterFlow.IsEmpty()) for(auto& Lip:FallingFilm) if(Lip.PrintAir>0.f&&Lip.Age==Lip.ReturnedAt) {
-        const int Seat=CellAt(Origin+V(Lip.PrintAt.X,Lip.PrintAt.Y,0.));
-        Lip.PrintAir=RunoutFraction(Seat)>0.f?FMath::Clamp(Lip.ReturnedAir(Seat)-Froth[Seat],0.f,Lip.PrintAir):0.f;
+    if(!AfterFlow.IsEmpty()) {
+        // Several tips can share the maximum below. Apportion just that
+        // new air before the current carries their marks to different cells.
+        struct FShare {double Sum=0.;float Peak=0.f;TArray<FBreaker*,TInlineAllocator<2>> Tips;};
+        TMap<int,FShare,TInlineSetAllocator<8>> Fresh;
+        for(auto* Pool:{&FallingFilm,&SurfacePrints}) for(auto& Lip:*Pool) if(Lip.PrintAir>0.f&&Lip.Age==Lip.ReturnedAt) {
+            const int Seat=CellAt(Origin+V(Lip.PrintAt.X,Lip.PrintAt.Y,0.));
+            Lip.PrintAir=RunoutFraction(Seat)>0.f?FMath::Clamp(Lip.ReturnedAir(Seat)-Froth[Seat],0.f,Lip.PrintAir):0.f;
+            if(AfterFlow.Num()==1||Lip.PrintAir<=0.f) continue;
+            auto& Claim=Fresh.FindOrAdd(Seat);
+            Claim.Sum+=Lip.PrintAir;
+            Claim.Peak=FMath::Max(Claim.Peak,Lip.PrintAir);
+            Claim.Tips.Add(&Lip);
+        }
+        for(const auto& Pair:Fresh) if(Pair.Value.Tips.Num()>1)
+            for(auto* Lip:Pair.Value.Tips) Lip->PrintAir*=float(Pair.Value.Peak/Pair.Value.Sum);
     }
     for(const auto& [Cell,Fraction]:AfterFlow) if(H[Cell]>1.f&&Bed[Cell]<450.f&&
         (Aperture.IsEmpty()||Aperture[Cell]>0.f)) Froth[Cell]=FMath::Max(Fraction,Froth[Cell]);

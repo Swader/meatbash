@@ -25,6 +25,7 @@
 #include "PhysicsEngine/PhysicsSettings.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "Components/PointLightComponent.h"
+#include "Components/DirectionalLightComponent.h"
 #include "Components/RectLightComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Misc/CommandLine.h"
@@ -5600,6 +5601,53 @@ void FStreet::Verify(bool Write)
             }
         }
         PaverFilm.Sheet->DestroyComponent();
+        // A high column south of a wall cannot lift a thin diagonal
+        // film on its north side through a zero-alpha mesh vertex.
+        for(int QuaySign:{-1,1}) {
+            FFlood Quay;
+            Quay.Origin=PaverFilm.Origin;
+            Quay.Bed.Init(1500.f,FFlood::Cells);
+            Quay.H.Init(0.f,FFlood::Cells);
+            Quay.Qx=Quay.Qy=Quay.H;
+            const int BackPool=FFlood::Source+21*QuaySign+8*FFlood::N;
+            const int NearPool=BackPool+QuaySign+2*FFlood::N;
+            Quay.Bed[BackPool]=0.f;
+            Quay.Bed[NearPool]=11.71f;Quay.H[NearPool]=1.94f;
+            for(float BackHeight:{14.44f,203.71f}) {
+                Quay.H[BackPool]=BackHeight;
+                const auto KnownDepth=Quay.H;
+                Quay.Draw(*this);
+                const auto* QuaySection=Quay.Sheet->GetProcMeshSection(0);
+                const int QuayRow=Quay.MeshBounds.Width();
+                const int WallPoint=Quay.MeshX.Sample[FFlood::N/2+21*QuaySign]-Quay.MeshBounds.Min.X+
+                    (Quay.MeshY.Sample[FFlood::N/2+9]+1-Quay.MeshBounds.Min.Y)*QuayRow;
+                const int LitPoint=WallPoint+QuaySign+QuayRow;
+                const int HighPoint=Quay.MeshX.Sample[FFlood::N/2+21*QuaySign]-Quay.MeshBounds.Min.X+
+                    (Quay.MeshY.Sample[FFlood::N/2+8]-Quay.MeshBounds.Min.Y)*QuayRow;
+                bool QuayOk=QuaySection&&QuaySection->ProcVertexBuffer.IsValidIndex(WallPoint)&&
+                    QuaySection->ProcVertexBuffer.IsValidIndex(LitPoint)&&QuaySection->ProcVertexBuffer.IsValidIndex(HighPoint);
+                if(QuayOk) {
+                    const auto& Vertices=QuaySection->ProcVertexBuffer;
+                    const auto& FadeEnd=Vertices[WallPoint];
+                    const auto& LitEnd=Vertices[LitPoint];
+                    const auto& FarEnd=Vertices[HighPoint];
+                    const auto& Links=QuaySection->ProcIndexBuffer;
+                    int SharedEdges=0;
+                    for(int j=0;j<Links.Num();j+=3) {
+                        auto Touches=[&](int Point) {return int(Links[j])==Point||int(Links[j+1])==Point||int(Links[j+2])==Point;};
+                        if(Touches(WallPoint)&&Touches(LitPoint)) ++SharedEdges;
+                    }
+                    const double QuayMid=.5*(LitEnd.Position.Z+FadeEnd.Position.Z);
+                    UE_LOG(LogTemp,Display,TEXT("Water quay %d back %.2f links %d fade %.3f wet %.3f midpoint %.3f alpha %d %d"),
+                        QuaySign,BackHeight,SharedEdges,FadeEnd.Position.Z,LitEnd.Position.Z,QuayMid,int(FadeEnd.Color.A),int(LitEnd.Color.A));
+                    QuayOk=SharedEdges==2&&!FadeEnd.Color.A&&LitEnd.Color.A>64&&FarEnd.Color.A==255&&
+                        FMath::Abs(LitEnd.Position.Z-14.44)<.02&&FMath::Abs(QuayMid-14.44)<.02&&
+                        FMath::Abs(FarEnd.Position.Z-BackHeight-.79)<.02&&Quay.H==KnownDepth;
+                }
+                Require(QuayOk,TEXT("A fading bank triangle stays with its wet corner across a sealed wall from a higher pool"));
+            }
+            Quay.Sheet->DestroyComponent();
+        }
     }
     // The dry cell next to the deep surge retained 0.01 cm after a
     // detached course sealed it. Hold the pressure still here so the
@@ -7410,6 +7458,107 @@ void FStreet::Verify(bool Write)
                 const V SeamFoot=V(-40.*CatchSide,-26.,120.-.644*24.*CatchDt);
                 EdgeLip.Foot=SeamPool->Origin+SeamFoot-
                     (EdgeLip.Flow+EdgeLip.Throw-Up*(.5*CatchGravity*SeamAge))*SeamAge;
+                // Two real strips enter opposite ends of one knot in
+                // Update. Their air combines by maximum. After one
+                // crosses the face the old foam cannot fund both marks.
+                {
+                    auto SplitKnot=MakeUnique<FFlood>(*SeamPool);
+                    SplitKnot->Seconds=36.f;
+                    SplitKnot->H.Init(120.f,FFlood::Cells);
+                    SplitKnot->Qx=SplitKnot->Qy;
+                    SplitKnot->Froth.Init(.57f,FFlood::Cells);
+                    SplitKnot->Breakers[0].Age-=CatchDt;
+                    auto SecondStripe=SplitKnot->Breakers[0];
+                    SecondStripe.Foot+=V(85.25*CatchSide,26.,0.);
+                    SplitKnot->Breakers.Add(SecondStripe);
+                    SplitKnot->Update(*PacketRig,CatchDt);
+                    const int SharedCell=FFlood::Source;
+                    const float SharedGain=SplitKnot->Froth[SharedCell]-.57f;
+                    int SameLandings=0,SplitLandings=0;
+                    for(const auto& LandedMark:SplitKnot->FallingFilm) {
+                        const V LandedPoint=SplitKnot->Origin+V(LandedMark.PrintAt.X,LandedMark.PrintAt.Y,0.);
+                        SameLandings+=int(SplitKnot->CellAt(LandedPoint)==SharedCell);
+                        SplitLandings+=int(SplitKnot->CellAt(LandedPoint+CatchAxis*(SeamSpeed*CatchDt))==SharedCell+CatchSide);
+                    }
+                    SplitKnot->Qx.Init(float(120.*SeamSpeed*CatchSide),FFlood::Cells);
+                    SplitKnot->Curl(CatchDt);
+                    SplitKnot->AdvectFoam(CatchDt);
+                    float FirstStripe=0.f,NextStripe=0.f;
+                    for(const auto* TailSet:{&SplitKnot->FallingFilm,&SplitKnot->SurfacePrints})
+                        for(const auto& LandedMark:*TailSet) {
+                            const int CoveredKnot=SplitKnot->CellAt(SplitKnot->Origin+V(LandedMark.PrintAt.X,LandedMark.PrintAt.Y,0.));
+                            float& PeakShare=CoveredKnot==SharedCell?FirstStripe:NextStripe;
+                            PeakShare=FMath::Max(PeakShare,LandedMark.PrintAir*LandedMark.PrintShare());
+                        }
+                    const double SingleDose=SharedGain*FMath::Exp(-1.76*CatchDt);
+                    UE_LOG(LogTemp,Display,TEXT("Shared streak %d Hz side %d landed %d split %d dose %.6f resident %.6f passed %.6f"),
+                        CatchHz,CatchSide,SameLandings,SplitLandings,SingleDose,FirstStripe,NextStripe);
+                    Require(SameLandings==2&&SplitLandings==1&&SharedGain>.29f&&SharedGain<.31f&&
+                        FirstStripe+NextStripe>0.f&&FirstStripe+NextStripe<=SingleDose+.00001,
+                        TEXT("Two coincident returns cannot reuse old air when their streaks reach different knots"));
+                }
+                // A faster patch lies beside the true entry. The mixed
+                // point velocity crosses their common edge, but the
+                // original knot sends exactly zero air through that face.
+                for(float ReceiverLevel:{120.f,150.f}) {
+                    constexpr int EntryKnot=FFlood::Source;
+                    const int FasterKnot=EntryKnot+CatchSide;
+                    auto StillLip=MakeUnique<FFlood>(*SeamPool);
+                    StillLip->Breakers[0].Foot+=V(85.25*CatchSide,26.,0.);
+                    StillLip->Qx[EntryKnot]=0.f;
+                    StillLip->Froth[FasterKnot]=.57f;
+                    StillLip->CatchCrests();
+                    bool Isolated=StillLip->FallingFilm.Num()==1;
+                    double Inside=0.,Beyond=0.;
+                    if(Isolated) {
+                        Inside=CatchSide*StillLip->FallingFilm[0].PrintAt.X;
+                        Beyond=Inside*(1.+SeamSpeed*CatchDt/FFlood::Width);
+                        Isolated=Inside<.5*FFlood::Width&&Beyond>.5*FFlood::Width&&
+                            StillLip->Froth[EntryKnot]>.86f;
+                        for(int k=0;k<FFlood::Cells;++k) if(StillLip->H[k]>0.f) {
+                            StillLip->H[k]=ReceiverLevel;StillLip->Qx[k]*=ReceiverLevel/120.f;
+                        }
+                        // Equal air in and out leaves the same coverage
+                        // on the next knot. Follow the actual strip crossing
+                        // the face even when the net change there is zero.
+                        auto Through=MakeUnique<FFlood>(*StillLip);
+                        Through->Qx[EntryKnot]=float(ReceiverLevel*SeamSpeed*CatchSide);
+                        for(int k=0;k<FFlood::Cells;++k) if(Through->H[k]>0.f) Through->Froth[k]=.57f;
+                        Through->Curl(CatchDt);
+                        Through->AdvectFoam(CatchDt);
+                        const auto& MovingFilm=Through->SurfacePrints.IsEmpty()?Through->FallingFilm:Through->SurfacePrints;
+                        const float Delivered=.57f*float(SeamSpeed)*CatchDt/FFlood::Width;
+                        const double MarkAir=MovingFilm.Num()==1?MovingFilm[0].PrintAir:-1.;
+                        const double Transported=Delivered*FMath::Exp(-1.76*CatchDt);
+                        UE_LOG(LogTemp,Display,TEXT("Passing lip %d Hz side %d stage %.0f transported %.6f imprint %.6f"),
+                            CatchHz,CatchSide,ReceiverLevel,Transported,MarkAir);
+                        Require(MovingFilm.Num()==1&&Through->CellAt(Through->Origin+
+                            V(MovingFilm[0].PrintAt.X,MovingFilm[0].PrintAt.Y,0.))==FasterKnot&&
+                            FMath::Abs(MarkAir-Transported)<.00001,
+                            TEXT("A returning streak across uniform foam can use exactly the air delivered through its face"));
+                        auto NoPrint=MakeUnique<FFlood>(*StillLip);
+                        NoPrint->FallingFilm[0].PrintAir=0.f;
+                        for(auto* Pool:{StillLip.Get(),NoPrint.Get()}) {
+                            Pool->Curl(CatchDt);Pool->AdvectFoam(CatchDt);Pool->Draw(*PacketRig);
+                            Pool->Sheet->DestroyComponent();
+                        }
+                        Isolated&=StillLip->FallingFilm.Num()==(ReceiverLevel==120.f?1:0)&&StillLip->Froth[FasterKnot]>.4f&&
+                            StillLip->Froth==NoPrint->Froth&&StillLip->P==NoPrint->P;
+                        // The slower patch may keep its own filament. Check
+                        // only samples outside its interpolation support.
+                        const auto& TintBox=StillLip->MeshBounds;
+                        for(int x=12;x<=23;++x) for(int y=-11;y<=11;++y) {
+                            const int u=StillLip->MeshX.Sample[FFlood::N/2]+x*CatchSide-TintBox.Min.X;
+                            const int v=StillLip->MeshY.Sample[FFlood::N/2]+y-TintBox.Min.Y;
+                            const int Node=v*TintBox.Width()+u;
+                            Isolated&=StillLip->Colors.IsValidIndex(Node)&&NoPrint->Colors.IsValidIndex(Node)&&
+                                StillLip->Colors[Node]==NoPrint->Colors[Node];
+                        }
+                    }
+                    UE_LOG(LogTemp,Display,TEXT("Still lip %d Hz side %d from %.4f mixed %.4f resident %.5f isolated %d level %.1f"),
+                        CatchHz,CatchSide,Inside,Beyond,StillLip->Froth[FasterKnot],int(Isolated),ReceiverLevel);
+                    Require(Isolated,TEXT("A returning sheet cannot draw a stripe from a separate downstream patch across a zero-flow face"));
+                }
                 SeamPool->CatchCrests();
                 // Raise the receiver above even the youngest parcel. Both pools
                 // retain the same paid air. Only one knows where the tip landed.
@@ -8192,6 +8341,39 @@ void FStreet::Verify(bool Write)
             UE_LOG(LogTemp,Display,TEXT("Stream roll toe %.3f narrow %.3f broad %.3f cm"),ToeX,NarrowFace,UniformFace);
             Require(UniformFace>ToeX&&FMath::Abs(NarrowFace-UniformFace)<.01&&Pond.Volume()==JumpVolume,
                 TEXT("A moving lane overtakes its toe equally far between still and co-moving neighbours"));
+        }
+        // Flow parallel to a planar toe has zero incident head even where
+        // the street grid widens. Inspect the published strip at that toe.
+        for(int PitchStep:{0,1,-1,FFlood::N,-FFlood::N}) for(bool AlongGrade:{false,true}) {
+            FFlood WideLane;
+            WideLane.Origin=Pond.Origin+Up*23000.;
+            WideLane.Sheet=Pond.Sheet;
+            WideLane.Bed.Init(0.f,FFlood::Cells);
+            WideLane.H=WideLane.Qx=WideLane.Qy=WideLane.Bed;
+            const V MetricFoot=WideLane.AtCell(FFlood::Source+36*PitchStep);
+            const V BroadAxis=FMath::Abs(PitchStep)==FFlood::N?V::RightVector:V::ForwardVector;
+            const V SideGrade=Up^BroadAxis;
+            const V LongGrade=PitchStep<0?-BroadAxis:BroadAxis;
+            const V MetricGrade=LongGrade+SideGrade;
+            const V FrontFlow=(AlongGrade?MetricGrade:LongGrade-SideGrade).GetSafeNormal()*720.;
+            for(int j=0;j<FFlood::Cells;++j) {
+                const double Above=(WideLane.AtCell(j)-MetricFoot)|MetricGrade;
+                WideLane.H[j]=float(FMath::Clamp(ToeDepth+.3-.012*Above,2.,61.));
+                WideLane.Qx[j]=float(WideLane.H[j]*FrontFlow.X);
+                WideLane.Qy[j]=float(WideLane.H[j]*FrontFlow.Y);
+            }
+            const auto FrontX=WideLane.Qx,FrontY=WideLane.Qy;
+            const double MetricVolume=WideLane.Volume();
+            WideLane.DrawFront(*this);
+            const auto* ReachMesh=WideLane.Sheet->GetProcMeshSection(3);
+            double FrontRise=0.;
+            if(WideLane.FrontActive&&ReachMesh&&ReachMesh->bSectionVisible)
+                for(const auto& Node:ReachMesh->ProcVertexBuffer)
+                    if(Node.Color.A>=32&&V::DistSquared2D(Node.Position,MetricFoot-WideLane.Origin)<FMath::Square(2.*FFlood::Width))
+                        FrontRise=FMath::Max(FrontRise,double(Node.Position.Z)-ToeDepth);
+            UE_LOG(LogTemp,Display,TEXT("Street pitch %d normal %d rise %.3f cm"),PitchStep,int(AlongGrade),FrontRise);
+            Require((AlongGrade?FrontRise>8.:FrontRise==0.)&&WideLane.Volume()==MetricVolume&&WideLane.Qx==FrontX&&WideLane.Qy==FrontY,
+                TEXT("Across the widened street only flow into the depth contour raises a hydraulic jump"));
         }
         // Replay the shallow approach of the tank front. A strong current
         // folds across the toe before it falls. A nearly level shoulder
@@ -10246,11 +10428,12 @@ void FStreet::Verify(bool Write)
         const int32 DiningId=Sites.IndexOfByPredicate([](const FSite& B){return B.Center.Equals(V(1710,-1710,9));});
         if(!Sites.IsValidIndex(DiningId)) {Require(false,TEXT("A second store has two light panels"));return;}
         auto& ShopLights=Sites[DiningId].Fixtures;
-        auto** LocatedLight=ShopLights.FindByPredicate([](const ULocalLightComponent* Bulb) {
-            return Bulb->GetComponentLocation().Equals(V(2058.,-2058.,318.),.1);
-        });
-        if(!LocatedLight) {Require(false,TEXT("A stockroom source supplies both light panels"));return;}
-        auto* StoreSource=*LocatedLight;
+        auto* StoreSource=Sites[DiningId].StockLight;
+        if(!StoreSource||!ShopLights.Contains(StoreSource)) {Require(false,TEXT("A stockroom source supplies both light panels"));return;}
+        if(StrikeLens||OriginalPair)
+            Require(StoreSource->GetComponentLocation().Equals(V(2058.,-2058.,318.),.1)&&
+                StoreSource->SourceRadius==109.f&&StoreSource->SourceLength==0.f&&StoreSource->Intensity==3430.f,
+                TEXT("The intact stockroom pair shares its full source at the midpoint"));
         const V LeftTube(1806.,-2058.,374.),RightTube(2310.,-2058.,374.);
         auto TubeAt=[&](V Target){return Trace(Target-Up*23.,Target+Up*24.);};
         const auto LiveTube=TubeAt(RightTube);
@@ -10413,6 +10596,15 @@ void FStreet::Verify(bool Write)
             FMath::Abs(Housing.ImpactPoint.Z-376.)<.1&&FMath::Abs(Sister.ImpactPoint.Z-371.)<.1&&
             Sister.Item==LiveTube.Item&&StoreSource->IsVisible()&&StoreSource->Intensity==1715.f,
             TEXT("One broken lens leaves solid backing, the other lit and half the point light on both sides of a save"));
+        const V StockGap=Sister.ImpactPoint-StoreSource->GetComponentLocation();
+        const double StockReach=StoreSource->SourceLength+2.*StoreSource->SourceRadius;
+        UE_LOG(LogTemp,Display,TEXT("Stock light seat fresh %d horizontal %.2f gap %.2f span %.2f"),
+            int(StrikeLens),StockGap.Size2D(),StockGap.Z-StoreSource->SourceRadius,StockReach);
+        Require(StockGap.Size2D()<.1&&FMath::Abs(StockGap.Z-StoreSource->SourceRadius-1.)<.1&&
+            FMath::Abs(StoreSource->GetUpVector()|V::RightVector)>.9999&&
+            FMath::Abs(StockReach-214.)<.1&&FMath::Abs(StoreSource->SourceRadius*2.-49.)<.1&&
+            StoreSource->AttenuationRadius==990.f&&StoreSource->CastShadows,
+            TEXT("The remaining source spans the surviving stockroom lens and clears its underside"));
     };
     auto CheckGripAfter=[&](const FHitResult& Pin,const TCHAR* Claim,auto Fracture) {
         auto* Original=Pin.GetComponent();
@@ -16083,6 +16275,42 @@ void FStreet::Verify(bool Write)
                     FMath::Abs(StandingKg-HeavyWalker.Mass-27.6)<.01&&!HeavyWalker.Severed&&
                     Wound&&Wound->Leg<0&&FMath::Abs(Wound->Food-20.7f)<.01,
                     TEXT("A heavy wound costs the giant real flesh and preserves a leg heavier than the wound"));
+                if(Wound) {
+                    // Recover the loose cut beside the surface after the stun.
+                    // The entire piece and the shutter fit outside the body.
+                    auto* FallenMeal=HeavyWalker.Torn.Get();
+                    const V LipAxis=V::ForwardVector;
+                    const double BiteHull=HeavyWalker.Radius();
+                    const V LipAt=HeavyWalker.Pos()+LipAxis*BiteHull;
+                    const float BeforeMeal=HeavyWalker.Mass,OffcutStart=Wound->Food;
+                    HeavyWalker.Facing=LipAxis;
+                    HeavyWalker.Stun=0.f;
+                    HeavyWalker.Feeding=true;
+                    HeavyWalker.Feed=1.f;
+                    auto TryMeal=[&](double GapCm) {
+                        FallenMeal->SetWorldLocationAndRotation(LipAt+LipAxis*GapCm,Rot::ZeroRotator,false,nullptr,ETeleportType::TeleportPhysics);
+                        Eat(HeavyWalker,Rival,1.f/24);
+                        return HeavyWalker.Grip.Get()==FallenMeal;
+                    };
+                    const bool FarMeal=TryMeal(.5*BiteHull);
+                    auto* LipStop=PrepareShape(TEXT("Cube"),TEXT("iron"),LipAt+LipAxis*9.,
+                        V(4.,120.,120.),Rot::ZeroRotator);
+                    Solid(LipStop,false);
+                    const bool ThroughStop=TryMeal(56.);
+                    const bool MealCovered=Trace(HeavyWalker.Pos(),FallenMeal->GetComponentLocation(),0.,HeavyWalker.Body).GetComponent()==LipStop;
+                    LipStop->DestroyComponent();
+                    const bool CutExterior=FallenMeal->Bounds.GetBox().Min.X>LipAt.X+11.;
+                    const bool VisibleCut=Trace(HeavyWalker.Pos(),FallenMeal->GetComponentLocation(),0.,HeavyWalker.Body).GetComponent()==FallenMeal;
+                    const bool MealIntact=HeavyWalker.Mass==BeforeMeal&&Wound->Food==OffcutStart;
+                    for(int i=0;i<9&&HeavyWalker.Mass==BeforeMeal;i++) Eat(HeavyWalker,Rival,1.f/24);
+                    const double IntakeKg=HeavyWalker.Mass-BeforeMeal;
+                    UE_LOG(LogTemp,Display,TEXT("Large bite %.0f kg radius %.2f outside %d clear %d sealed %d far %d blocked %d ate %.4f kg"),
+                        StandingKg,BiteHull,int(CutExterior),int(VisibleCut),int(MealCovered),int(FarMeal),int(ThroughStop),IntakeKg);
+                    Require(CutExterior&&VisibleCut&&MealCovered&&!FarMeal&&!ThroughStop&&MealIntact,
+                        TEXT("The Colossus cannot draw a distant cut or take it through iron"));
+                    Require(HeavyWalker.Grip.Get()==FallenMeal&&IntakeKg>0.&&FMath::Abs(IntakeKg-(OffcutStart-Wound->Food))<.005,
+                        TEXT("A Colossus can grip and eat a loose cut outside its own collision sphere"));
+                }
                 if(Wound) Remove(HeavyWalker.Torn.Get());
                 for(auto* Member:{HeavyWalker.Hide,HeavyWalker.Legs,HeavyWalker.Ribbons,HeavyWalker.Tendon,HeavyWalker.Fibres})
                     Member->DestroyComponent();
@@ -19097,13 +19325,14 @@ void FStreet::Verify(bool Write)
             // Four bites leave an edible cut heavy enough to bear a
             // juvenile. Roll the outside of that same piece into a free
             // rear pad beside the tread rays. Test release and an upward catch.
-            for(int CutPass:{-1,1,2,3,4}) {
+            for(int CutPass:{-1,1,2,3,4,-2}) {
                 const int TreadSlice=FMath::Min(CutPass,2);
+                const bool CrossedMeal=CutPass==-2;
                 const float CutSpin=CutPass==3?4.f:CutPass==4?.25f:Tune.SpinInertia;
                 TGuardValue<float> CutInertia(Tune.SpinInertia,CutSpin);
                 TGuardValue<int> MorselStep(Frame,FMath::Max(2,Frame));
                 FCreature MealHeel;
-                MealHeel.Mass=11.968f;
+                MealHeel.Mass=CrossedMeal?100.f:11.968f;
                 MealHeel.Facing=V::ForwardVector;
                 Spawn(MealHeel,DeckTop+Up*MealHeel.FreeRadius(),0);
                 Animate(MealHeel,1.f/24.f);
@@ -19125,6 +19354,19 @@ void FStreet::Verify(bool Write)
                     if(At.Y<ScrapTouch.Y) ScrapTouch=At;
                 V EndMorsel=ScrapToe-ScrapTouch*TreadCut.Size*V(.64,.49,.5)-V::RightVector*2.35;
                 TreadCut.Center=EndMorsel-V::RightVector*(8.*TreadSlice);
+                // An adult rear paw overtakes an unsupported human offcut.
+                // Keep the measured forward stroke, roll and travel magnitudes.
+                // Sweep across the outside toe before the heel bears weight.
+                const V MealSkid=CrossedMeal?V::ForwardVector*45.36:V::ZeroVector;
+                if(CrossedMeal) {
+                    TreadCut.Food=18.f;
+                    TreadCut.Size=V(52.,42.,38.);
+                    EndMorsel=ScrapToe+MealSkid-ScrapTouch*TreadCut.MorselScale()-V::RightVector*2.35;
+                    for(const V& At:LoadScan(TEXT("morsel"))[0].P)
+                        EndMorsel.Z=FMath::Max(EndMorsel.Z,DeckTop.Z-At.Z*TreadCut.MorselScale().Z);
+                    TreadCut.Center=EndMorsel+V::RightVector*4.347;
+                    TreadCut.Angle=(FQuat(Up,.0519)*FQuat(V::ForwardVector,.1838)).Rotator();
+                }
                 // Sweep the rolling underside across a returning heel.
                 // Keep the relative horizontal motion of the juvenile
                 // step, on a level bearing at the same measured height.
@@ -19143,19 +19385,16 @@ void FStreet::Verify(bool Write)
                         ScrapTrack.ReadLocked(ScrapBody->BodyInstance,AtStep);
                     });
                 };
-                RecordScrap(Frame-1);
-                if(TreadSlice==2)
-                    ScrapBody->SetWorldLocationAndRotation(EndMorsel,Rot(-18.50,-19.22,57.06),false,nullptr,ETeleportType::TeleportPhysics);
-                else ScrapBody->SetWorldLocation(EndMorsel,false,nullptr,ETeleportType::TeleportPhysics);
-                RecordScrap(Frame);
                 auto SliceForce=[](UPrimitiveComponent* Body) {
                     return V(Body->BodyInstance.GetPhysicsActor()->GetGameThreadAPI().Acceleration())*Body->GetMass();
                 };
-                auto SliceGap=[&]() {
+                auto SliceGap=[&](V PrintTravel=V::ZeroVector) {
                     double Least=DBL_MAX;
                     const auto* Printed=MealHeel.Hide->GetProcMeshSection(0);
                     if(Printed) VisitContactHulls(ScrapBody->BodyInstance,[&](const auto& Hull,const FTransform& Basis,const FBox&) {
-                        const auto ToCut=MealPad.GetRelativeTransform(Basis);
+                        FTransform MealPrint=MealPad;
+                        MealPrint.AddToTranslation(PrintTravel);
+                        const auto ToCut=MealPrint.GetRelativeTransform(Basis);
                         for(int Face:SnackScan.LimbFaces[3]) if(Face+2<Printed->ProcIndexBuffer.Num()) {
                             V Q[3],Touch;
                             for(int k=0;k<3;++k) Q[k]=ToCut.TransformPosition(
@@ -19166,11 +19405,22 @@ void FStreet::Verify(bool Write)
                     });
                     return Least;
                 };
+                RecordScrap(Frame-1);
+                const double BeforeRollGap=CrossedMeal?SliceGap():0.;
+                if(CrossedMeal) {
+                    MealHeel.Body->AddWorldOffset(MealSkid,false,nullptr,ETeleportType::TeleportPhysics);
+                    for(auto& Sole:MealHeel.Pads) Sole.Support.Reset();
+                    ScrapBody->SetWorldLocationAndRotation(EndMorsel,Rot::ZeroRotator,false,nullptr,ETeleportType::TeleportPhysics);
+                } else if(TreadSlice==2)
+                    ScrapBody->SetWorldLocationAndRotation(EndMorsel,Rot(-18.50,-19.22,57.06),false,nullptr,ETeleportType::TeleportPhysics);
+                else ScrapBody->SetWorldLocation(EndMorsel,false,nullptr,ETeleportType::TeleportPhysics);
+                RecordScrap(Frame);
+                const V CutSpinStart(ScrapBody->BodyInstance.GetPhysicsActor()->GetGameThreadAPI().AngularAcceleration());
                 const auto& HeelActor=MealHeel.Body->BodyInstance.GetPhysicsActor()->GetGameThreadAPI();
                 const V HeelSpinStart(HeelActor.AngularAcceleration());
                 const auto HeelBasis=MealHeel.Body->BodyInstance.GetMassSpaceToWorldSpace();
                 const V CutStart=SliceForce(ScrapBody),HeelStart=SliceForce(MealHeel.Body);
-                const double StartGap=SliceGap();
+                const double StartGap=SliceGap(MealSkid);
                 MealHeel.Pads[3].Support.Reset();
                 Animate(MealHeel,1.f/24.f);
                 const V PaidCut=SliceForce(ScrapBody)-CutStart,ReturnHeel=SliceForce(MealHeel.Body)-HeelStart;
@@ -19227,11 +19477,29 @@ void FStreet::Verify(bool Write)
                             TEXT("A rolling cut flexes only the free ankle and only with the impulse not taken by the body"));
                     }
                 } else if(TreadSlice<0) {
-                    Require(SeatedCut,TEXT("A heavy morsel catches a passing heel at the outside toe"));
+                    if(CrossedMeal) {
+                        // Equal and opposite loads applied at a single point
+                        // have zero net moment about the core, even off axis.
+                        auto SliceMoment=[](UPrimitiveComponent* Body,V EarlierSpin) {
+                            const auto Axes=Body->BodyInstance.GetMassSpaceToWorldSpace();
+                            const V DeltaSpin=V(Body->BodyInstance.GetPhysicsActor()->GetGameThreadAPI().AngularAcceleration())-EarlierSpin;
+                            return Axes.TransformVectorNoScale(Body->BodyInstance.GetBodyInertiaTensor()*Axes.InverseTransformVectorNoScale(DeltaSpin));
+                        };
+                        const V CutArm=ScrapBody->BodyInstance.GetMassSpaceToWorldSpace().GetLocation()-HeelBasis.GetLocation();
+                        const V RolledMoment=((CutArm^PaidCut)+SliceMoment(ScrapBody,CutSpinStart)+SliceMoment(MealHeel.Body,HeelSpinStart))/24.;
+                        UE_LOG(LogTemp,Display,TEXT("Light heel gap %.4f offered %.4f final %.4f kg %.3f load %s N moment %.5f"),
+                            BeforeRollGap,StartGap,FinalGap,ScrapBody->GetMass(),*(PaidCut*.01).ToCompactString(),RolledMoment.Size());
+                        Require(ScrapTrack.Continuous&&BeforeRollGap>0.&&BeforeRollGap<DBL_MAX&&StartGap<-.25&&FinalGap>=-.25&&FinalGap<DBL_MAX&&
+                            !Parts.FindChecked(ScrapBody).BearsPad(MealHeel)&&MealHeel.Pads[3].Support.Get()!=ScrapBody,
+                            TEXT("A crossing heel clears the turning light cut without standing on it"));
+                        Require(PaidCut.Y>1.&&(PaidCut+ReturnHeel).Size()<.1&&RolledMoment.Size()<.05,
+                            TEXT("The off-centre cut and the free heel exchange opposite loads at the same contact"));
+                    } else Require(SeatedCut,TEXT("A heavy morsel catches a passing heel at the outside toe"));
                     // Withdraw from the printed seat, before any other
                     // part of the cut reaches the far side of the foot.
                     ++Frame;
-                    ScrapBody->SetWorldLocation(TreadCut.Center,false,nullptr,ETeleportType::TeleportPhysics);
+                    if(CrossedMeal) ScrapBody->SetWorldLocationAndRotation(TreadCut.Center,TreadCut.Angle,false,nullptr,ETeleportType::TeleportPhysics);
+                    else ScrapBody->SetWorldLocation(TreadCut.Center,false,nullptr,ETeleportType::TeleportPhysics);
                     RecordScrap(Frame);
                     const V PriorCut=SliceForce(ScrapBody),PriorHeel=SliceForce(MealHeel.Body);
                     Animate(MealHeel,1.f/24.f);
@@ -20381,7 +20649,7 @@ void FStreet::Verify(bool Write)
             Require(G.Tendon->IsVisible()&&G.Tendon->IsMeshSectionVisible(2)&&StartingMass>0.&&
                     G.ArmVolume>StartingMass&&G.RetractFrom.Size()>1.4*G.Radius()&&!GuardFold.X,
                 TEXT("A parry raises a connected hand before a catch"));
-            auto CheckIntercept=[&](int Slices) {
+            auto CheckIntercept=[&](int Slices,int CatchBearing=0,int CatchSample=0) {
                 // Sweep the same pad past the same posed hand twice.
                 // Both paths threaten the original stance and enter the
                 // catch radius. Only the second touches an open finger.
@@ -20413,7 +20681,8 @@ void FStreet::Verify(bool Write)
                     V From=Line+Holder.Facing*(2.43*Scale);
                     for(int i=1;i<=Slices;++i) {
                         const V To=Line+Holder.Facing*((2.43-.81*i/Slices)*Scale);
-                        if(CatchRig->TryCatch(From,To,Scale*Striker.PadScale(Striker.Power),FHitResult()))
+                        if(CatchRig->TryCatch(From,To,Scale*Striker.PadScale(Striker.Power),FHitResult(),0.f,
+                                              CatchSample>=3?1.f/24:0.f))
                             return true;
                         From=To;
                     }
@@ -20421,9 +20690,34 @@ void FStreet::Verify(bool Write)
                 };
                 Require(!SweepPad(1.10)&&!CatchRig->Counter.Turning()&&Holder.Energy==100.f,
                     TEXT("A passing wrist cannot bind across clear air inside the parry window"));
+                if(CatchBearing) {
+                    // Recorded chest-line yaw rates at the lane and taxi catches.
+                    // Repeat the lane view with the same step already arrested.
+                    // The last three samples use both bodies and the eye at
+                    // entry to Attack, before the catch frame's physics step.
+                    constexpr double SpeedDeg[]={0.,170.57,198.24,193.30,194.32,224.56};
+                    constexpr double YawDeg[]={152.22,152.22,123.60,144.72,117.14,106.30};
+                    const V MidpointAtCatch=Holder.Pos()+Holder.Facing*(1.73*Scale);
+                    CatchRig->Camera=MidpointAtCatch+Holder.Facing.RotateAngleAxis(-CatchBearing*YawDeg[CatchSample],Up)*(6.*Scale)+Up*(2.*Scale);
+                    CatchRig->Counter.DodgeOrigin=Holder.Pos()+Sidestep*(CatchBearing*.55*Scale);
+                    CatchRig->Solid(Holder.Body,true,Holder.PhysicalMass());
+                    Holder.Body->SetPhysicsLinearVelocity(-Sidestep*(CatchBearing*FMath::DegreesToRadians(SpeedDeg[CatchSample])*3.46*Scale));
+                }
                 Require(SweepPad(0.)&&CatchRig->Counter.Turning()&&Holder.Energy==92.f,
                     TEXT("Contact with a raised finger binds a timed catch and spends its cost once"));
                 const V ContactAt=CatchRig->CounterWrist();
+                if(CatchBearing) {
+                    // The lane turns through the lens bearing. The taxi and
+                    // stationary pair stay on the original side of the eye.
+                    const int NearSide=(CatchSample==1||CatchSample==3)?CatchBearing:-CatchBearing;
+                    UE_LOG(LogTemp,Display,TEXT("Catch profile %d step %d flank %d expected %d"),
+                        CatchSample,CatchRig->Counter.Side,CatchRig->Counter.ViewSign,NearSide);
+                    Require(CatchRig->Counter.Side==CatchBearing&&CatchRig->Counter.ViewSign==NearSide,
+                        TEXT("The wrist latches on the nearest flank when the pair comes into profile"));
+                    Striker.Body->DestroyComponent();
+                    Holder.Body->DestroyComponent();
+                    return ContactAt;
+                }
                 if(Slices==1) {
                     // Recover the clock at the measured finger crossing.
                     // Move the same charged stroke across expiry at each rate.
@@ -20580,6 +20874,7 @@ void FStreet::Verify(bool Write)
             if(&G==&Player) {
                 const V Whole=CheckIntercept(1),Split=CheckIntercept(5);
                 Require(V::Dist(Whole,Split)<.02,TEXT("The first wrist contact survives a five-way split of the stroke"));
+                for(int CatchHand:{-1,1}) for(int CrossingCase:{0,1,2,3,4,5}) CheckIntercept(1,CatchHand,CrossingCase);
             }
             G.Parry=0.f;
             int32 ClosingFolds=0;
@@ -20721,7 +21016,7 @@ void FStreet::Verify(bool Write)
                     int ForwardSamples=0,Outside=0,Inward=0;
                     double PeakReach=0.,VolumeGap=0.;
                     double GaugeSpan=0.,GaugeUpper=0.,GaugeHinge=0.,GaugeLower=0.,GaugeWrist=0.;
-                    double PadBaseArea=0.,KnuckleArea=0.,PadEndArea=0.;
+                    double PadBaseArea=0.,KnuckleArea=0.,PadEndArea=0.,PadHeelArea=0.,PadFaceArea=0.;
                     do {
                         CastArm->Swing-=CastArm->AdvanceStroke(CastDt);
                         Animate(*CastArm,CastDt);
@@ -20776,6 +21071,9 @@ void FStreet::Verify(bool Write)
                                     Sum+=(Ring[j].Position-Ring[0].Position)^(Ring[j+1].Position-Ring[0].Position);
                                 return .5*FMath::Abs(Sum|PadAxis);
                             };
+                            constexpr int PadQuarter=(FSkinStrip::ArmRows-1-FSkinStrip::Forearm)/4;
+                            PadHeelArea=RingArea(FSkinStrip::Forearm+PadQuarter);
+                            PadFaceArea=RingArea(FSkinStrip::ArmRows-1-PadQuarter);
                             PadBaseArea=RingArea(FSkinStrip::Forearm);
                             KnuckleArea=RingArea((FSkinStrip::Forearm+FSkinStrip::ArmRows-1)/2);
                             PadEndArea=RingArea(FSkinStrip::ArmRows-1);
@@ -20803,6 +21101,9 @@ void FStreet::Verify(bool Write)
                         CastHz,PadBaseArea,KnuckleArea,PadEndArea);
                     Require(KnuckleArea>PadBaseArea&&PadBaseArea>PadEndArea&&PadEndArea>=0.,
                         TEXT("The outstretched closed fist carries its broad section ahead of the wrist and closes over the knuckles"));
+                    UE_LOG(LogTemp,Display,TEXT("Fist face %d Hz heel %.4f face %.4f cm2"),CastHz,PadHeelArea,PadFaceArea);
+                    Require(PadHeelArea>0.&&PadFaceArea>PadHeelArea&&PadFaceArea>PadBaseArea,
+                        TEXT("The free fist carries more section near the striking face than at the heel without extending its reach"));
                 }
                 // A long stopped fist is still braced for the first two
                 // fifths of this step. Compare the paid return with the
@@ -22704,13 +23005,38 @@ void FStreet::Verify(bool Write)
                 // Isolate one immersed foreleg with a stationary torso.
                 // Reverse its stroke, then plant it on a moving timber.
                 // Read the same impulses sent to Chaos and the fluid grid.
-                for(int StrokeCase=0;StrokeCase<8;++StrokeCase) {
+                for(int StrokeCase=0;StrokeCase<11;++StrokeCase) {
                     const bool OnLog=StrokeCase==3,DryPad=StrokeCase==4;
                     FFlood StrokePool;
                     StrokePool.Origin=ShinPool.Origin;
                     StrokePool.Bed=ShinPool.Bed;StrokePool.H=ShinPool.H;
                     if(DryPad) StrokePool.H.Init(0.f,FFlood::Cells);
-                    const bool CrossStroke=StrokeCase>=6;
+                    const bool ShoreStroke=StrokeCase>=8;
+                    const bool CrossStroke=StrokeCase>=6&&!ShoreStroke;
+                    int DippingVertices=0;
+                    if(ShoreStroke) {
+                        // Only the leading part of the forepaw crosses the
+                        // waterline. Leave the torso and pad centres dry.
+                        const V ToeAt=Player.Feet[7],FootRun=ToeAt-Player.Pos();
+                        const int OuterLane=FMath::Abs(FootRun.X)>FMath::Abs(FootRun.Y)?0:1;
+                        const V ShoreAxis=(OuterLane?V::RightVector:V::ForwardVector)*FMath::Sign(FootRun[OuterLane]);
+                        StrokePool.Origin=Flat(ToeAt)-ShoreAxis*(.5*FFlood::Width-.01*Player.Radius());
+                        StrokePool.Bed.Init(float(Sole(1).Z-(StrokeCase==10?2.03:.03)*Player.Radius()),FFlood::Cells);
+                        for(int y=-4;y<=4;++y) for(int x=-4;x<=4;++x) {
+                            const int Node=FFlood::Source+y*FFlood::N+x;
+                            StrokePool.H[Node]=x*ShoreAxis.X+y*ShoreAxis.Y>0.?float(.23*Player.Radius()):0.f;
+                        }
+                        Require(StrokePool.CellAt(ToeAt)==FFlood::Source&&
+                            StrokePool.CellAt(Player.Pos())>=0&&!StrokePool.H[FFlood::Source]&&!StrokePool.H[StrokePool.CellAt(Player.Pos())],
+                            TEXT("The outer toe reaches the stream ahead of both support centres"));
+                        for(int m=0;m<Data.P.Num();m+=3) {
+                            if(Data.Bones[m].R<4||Data.Bones[m].R>6||Data.Weights[m].A>=144) continue;
+                            const V Point=Player.Hide->GetComponentTransform().TransformPosition(Player.Pose[m]);
+                            const int Column=StrokePool.CellAt(Point);
+                            if(Column>=0&&Point.Z>StrokePool.Bed[Column]&&Point.Z<StrokePool.Bed[Column]+StrokePool.H[Column])
+                                ++DippingVertices;
+                        }
+                    }
                     if(CrossStroke) {
                         // Set both wet boundaries inside the same leg.
                         // At uniform velocity the reaction acts halfway
@@ -22745,7 +23071,8 @@ void FStreet::Verify(bool Write)
                         Paddler.Wading=1.f;
                         Paddler.WadeCourse=-SweepRate;
                         SwingPad.WaterStroke=Paddler.StrokeTravel(V::ZeroVector,1.);
-                    } else if(StrokeCase) SwingPad.WaterStroke=(StrokeCase==2||OnLog)?-SweepRate:SweepRate;
+                    } else if(ShoreStroke) SwingPad.WaterStroke=StrokeCase==9?-SweepRate:SweepRate;
+                    else if(StrokeCase) SwingPad.WaterStroke=(StrokeCase==2||OnLog)?-SweepRate:SweepRate;
                     UPrimitiveComponent* Roller=nullptr;
                     if(OnLog) {
                         Roller=PrepareShape(TEXT("Cylinder"),TEXT("log"),Sole(1)-Up*26.5,
@@ -22771,7 +23098,16 @@ void FStreet::Verify(bool Write)
                         StrokeCase,ToBody.X,ToLog.X,FluxImpulse.X,Imbalance);
                     Require(Imbalance<.1&&FMath::Abs(StrokePool.Volume()*.001-StartLitres)<.01,
                         TEXT("The moving ankle, timber and water conserve horizontal momentum and volume"));
-                    if(!StrokeCase||DryPad) Require(ToBody.IsNearlyZero()&&FluxImpulse.IsNearlyZero(),
+                    if(ShoreStroke) {
+                        UE_LOG(LogTemp,Display,TEXT("Shore toe %d points %d body %.3f water %.3f residual %.6f"),
+                            StrokeCase,DippingVertices,ToBody.X,FluxImpulse.X,Imbalance);
+                        if(StrokeCase==10) Require(!DippingVertices&&ToBody.IsNearlyZero()&&FluxImpulse.IsNearlyZero(),
+                            TEXT("A stream below the free toe cannot pull it down or along"));
+                        else Require(DippingVertices>=2&&(SwingPad.WaterStroke|ToBody)<-1.&&
+                            (ToBody|FluxImpulse)<0.,
+                            TEXT("A partly immersed toe feels the current before its pad centre reaches the water"));
+                    }
+                    else if(!StrokeCase||DryPad) Require(ToBody.IsNearlyZero()&&FluxImpulse.IsNearlyZero(),
                         TEXT("A still or dry free ankle delivers no drag impulse"));
                     else if(CrossStroke) {
                         const double ShinInertia=Paddler.PhysicalMass()*FMath::Square(Paddler.FreeRadius())*
@@ -29166,6 +29502,66 @@ void FStreet::Verify(bool Write)
                     TEXT("Holding Shift rolls without another dodge impulse"));
                 Dodger.Body->DestroyComponent();
             }
+            // J is already wound. Release in the Shift batch, one tick
+            // after it, or one tick later. Only the first order spends
+            // the stored strike before the step debits the same reserve.
+            for(int DebitHz:{24,60,120}) for(float DebitStart:{18.f,40.f,58.f}) for(int LetGoAt:{0,1,2}) {
+                const float DebitDt=1.f/DebitHz;
+                auto DebitRig=MakeUnique<FStreet>(Pawn);
+                DebitRig->Tune=Tune;
+                DebitRig->Directed=true;
+                DebitRig->Invasion=Invasion;
+                auto& Boxer=DebitRig->Player;
+                Boxer.Body=Component<USphereComponent>();
+                Boxer.Body->SetSphereRadius(Boxer.FreeRadius());
+                Boxer.Body->SetWorldLocation(StepBase+Up*(Boxer.Radius()+1.));
+                Solid(Boxer.Body,true,Boxer.PhysicalMass());
+                Boxer.Hide=Player.Hide;
+                Boxer.Feet.Init(Boxer.Pos(),10);
+                Boxer.Energy=DebitStart;
+                Boxer.Charge=Boxer.ChargeLimit();
+                const float WoundPower=Boxer.Charge;
+                auto* DebitKeys=NewObject<UPlayerInput>(Pawn);
+                auto DebitKey=[&](FKey Key,EInputEvent Action) {
+                    DebitKeys->InputKey(FInputKeyEventArgs::CreateSimulated(Key,Action,Action==IE_Pressed?1.f:0.f));
+                };
+                DebitKey(EKeys::J,IE_Pressed);
+                DebitKeys->ProcessInputStack({},DebitDt,false);
+                DebitKey(EKeys::D,IE_Pressed);
+                DebitKey(EKeys::LeftShift,IE_Pressed);
+                DebitKey(EKeys::LeftShift,IE_Released);
+                DebitKey(EKeys::D,IE_Released);
+                bool NoEarlySwing=true,Debited=true;
+                float DebitCap=WoundPower,AfterStep=0.f;
+                for(int DebitTick=0;DebitTick<=LetGoAt;++DebitTick) {
+                    if(DebitTick==LetGoAt) DebitKey(EKeys::J,IE_Released);
+                    DebitKeys->ProcessInputStack({},DebitDt,false);
+                    FInputFrame DebitIntent;
+                    DebitIntent.ReadStep(*DebitKeys,V::ForwardVector);
+                    DebitRig->ReadCombat(DebitIntent,*DebitKeys,DebitDt);
+                    DebitRig->Move(Boxer,DebitIntent,DebitDt);
+                    if(!DebitTick) {
+                        AfterStep=Boxer.Charge;
+                        if(LetGoAt) {
+                            Debited=Boxer.Energy==DebitStart-FCreature::DodgeCost;
+                            DebitCap=Boxer.Energy>=10.f?Boxer.ChargeLimit():0.f;
+                        }
+                    }
+                    if(DebitTick<LetGoAt) NoEarlySwing&=Boxer.Swing==0.f;
+                }
+                const auto DebitBody=Boxer.Body->BodyInstance.GetPhysicsActor();
+                const double StepY=DebitBody?V(DebitBody->GetGameThreadAPI().LinearImpulseVelocity()).Y:0.;
+                const bool StepPaid=LetGoAt>0||DebitStart>=58.f;
+                const bool StrikePaid=DebitCap>0.f?Boxer.Swing==FCreature::SwingDuration&&
+                    FMath::IsNearlyEqual(Boxer.Power,DebitCap,.0001f):Boxer.Swing==0.f;
+                UE_LOG(LogTemp,Display,TEXT("Step reserve %d Hz start %.0f release %d step %.2f stored %.4f cap %.4f fired %.4f early %d"),
+                    DebitHz,DebitStart,LetGoAt,StepY,AfterStep,DebitCap,Boxer.Swing>0.f?Boxer.Power:0.f,int(!NoEarlySwing));
+                Require(FMath::Abs(StepY-(StepPaid?Tune.Dodge:0.f))<.01&&Debited&&NoEarlySwing&&StrikePaid&&
+                    (!LetGoAt||FMath::IsNearlyEqual(AfterStep,DebitCap,.0001f))&&Boxer.Charge==0.f,
+                    TEXT("A paid step cannot also power an unaffordable punch or release it while J is held"));
+                RigidReceivers.Remove(Boxer.Body);
+                Boxer.Body->DestroyComponent();
+            }
             // Read a real input batch, including a key held from the
             // previous frame and a finished tap just before Shift.
             for(int Hz:{24,60,120}) for(int Sequence=0;Sequence<4;++Sequence) {
@@ -30152,6 +30548,9 @@ void FStreet::Verify(bool Write)
                 int OverDrawnId=INDEX_NONE;
                 double TuckIn[2]{},DrawOut[2]{};
                 int TuckSamples[2]{};
+                int Reseated[2]{};
+                double Hollow[2]{},Risen[2]{};
+                const double BackAxis=Player.Hide->GetComponentTransform().InverseTransformPosition(Player.Pos()).Z;
                 double FoldKnuckle[2]{},FoldEnd[2]{},FoldVolume[2]{};
                 for(int Step=1;Step<=10;++Step) {
                     for(int PartStep=0;PartStep<SubTicks;++PartStep) Membrane(FInputFrame{},SliceTime,false);
@@ -30191,6 +30590,16 @@ void FStreet::Verify(bool Write)
                                 TuckIn[BankId]=FMath::Max(TuckIn[BankId],-Outward);
                                 DrawOut[BankId]=FMath::Max(DrawOut[BankId],Outward);
                                 ++TuckSamples[BankId];
+                            }
+                            // A returning sleeve already against its lateral seat
+                            // cannot wind through the resting shoulder. Count
+                            // only reseated points on the exposed upper back.
+                            if(Step>=7&&Step<=9&&Rest.Z>BackAxis&&FMath::Abs(Rest.Y)>.1&&
+                                FMath::Abs(Distal.Y)*Player.Radius()<.001) {
+                                const int SideId=Rest.Y>0.?1:0;
+                                Hollow[SideId]=FMath::Max(Hollow[SideId],-Distal.Z*Player.Radius());
+                                Risen[SideId]=FMath::Max(Risen[SideId],Distal.Z*Player.Radius());
+                                ++Reseated[SideId];
                             }
                             FoldTip=FMath::Max(FoldTip,Distal.Size());
                             FoldMean+=Distal.Size();
@@ -30232,6 +30641,10 @@ void FStreet::Verify(bool Write)
                         ReturnHz,w,TuckSamples[w],DrawOut[w],TuckIn[w]);
                     Require(TuckSamples[w]>0&&DrawOut[w]>0.&&TuckIn[w]<.25,
                         TEXT("The outer sleeve releases its lateral pull at the resting flank during free return"));
+                    UE_LOG(LogTemp,Display,TEXT("Sail seating %d Hz side %d back %.4f samples %d rise %.4f hollow %.4f cm"),
+                        ReturnHz,w,BackAxis,Reseated[w],Risen[w],Hollow[w]);
+                    Require(Reseated[w]>0&&Hollow[w]<.01,
+                        TEXT("The unloaded dorsal sleeve seats on the resting shoulder without pulling through it and rebounding"));
                 }
                 Require(LastFold.Num()==ClosedCount&&ReelTravel[0]>0.&&ReelTravel[3]>0.&&
                     FMath::Max(FMath::Max(ReelTravel[0],ReelTravel[1]),FMath::Max(ReelTravel[2],ReelTravel[3]))*24.<=12.,
@@ -31709,6 +32122,63 @@ void FStreet::Verify(bool Write)
                 FMath::IsNearlyEqual(DayPost.LocalExposureHighlightContrastScale,Tune.DayHighlights)&&
                 FMath::IsNearlyEqual(DayPost.AutoExposureSpeedUp,Tune.DayIris)&&!DayPost.bOverride_AutoExposureSpeedDown,
                 TEXT("Clear daylight weights the local silhouette above the blurred background without changing iris or contrast"));
+            // Isolate only the angular iris term. Use the same eye and
+            // bearing with and without the source at each weather setting.
+            TGuardValue<V> ShadeCamera(Camera,V(0.,0.,32100.));
+            TGuardValue<float> ShadeNoise(Shake,0.f),ShadeFilm(LensDepth,0.f);
+            TGuardValue<UDirectionalLightComponent*> ShadeSky(Sun,NewObject<UDirectionalLightComponent>(Pawn));
+            Sun->SetWorldRotation(Rot(-46.,180.,0.));
+            Sun->SetLightSourceAngle(1.f);
+            const V ShadeAxis=-Sun->GetForwardVector();
+            TGuardValue<Rot> ShadeLens(Lens,ShadeAxis.Rotation());
+            auto SunDeduction=[&]() {
+                FMinimalViewInfo LitSky,BareSky;
+                Pawn->CalcCamera(1.f/24,LitSky);
+                TGuardValue<UDirectionalLightComponent*> OmitSun(Sun,nullptr);
+                Pawn->CalcCamera(1.f/24,BareSky);
+                return BareSky.PostProcessSettings.AutoExposureBias-LitSky.PostProcessSettings.AutoExposureBias;
+            };
+            const float MoonLoss=SunDeduction();
+            Hour=9.16f;Rainfall=1.f;
+            const float RainLoss=SunDeduction();
+            Rainfall=0.f;
+            const V ShadeEnd=Camera+ShadeAxis*1200.;
+            const bool ClearSun=!Trace(Camera,ShadeEnd).bBlockingHit;
+            const float SkyLoss=SunDeduction();
+            FPart ShadePane;
+            ShadePane.Kind=FPart::Wall;ShadePane.Finish=TEXT("market_pane");
+            ShadePane.Center=Camera+ShadeAxis*188.;ShadePane.Size=V(5.,637.,286.);
+            ShadePane.UV=FLinearColor(637.f/1736.f,286.f/410.f,0.f,124.f/410.f);
+            auto* PaneScreen=Add(ShadePane);
+            const bool OnGlass=Trace(Camera,ShadeEnd).GetComponent()==PaneScreen;
+            const float PaneLoss=SunDeduction();
+            FPart ShadeRoof;
+            ShadeRoof.Kind=FPart::Wall;ShadeRoof.Finish=TEXT("cement");
+            ShadeRoof.Center=Camera+ShadeAxis*438.;ShadeRoof.Size=V(424.,385.,29.);
+            auto* IrisRoof=Add(ShadeRoof);
+            const float BackedLoss=SunDeduction();
+            Remove(PaneScreen);
+            const bool OnRoof=Trace(Camera,ShadeEnd).GetComponent()==IrisRoof;
+            const float RoofLoss=SunDeduction();
+            Remove(IrisRoof);
+            const float RestoredSun=SunDeduction();
+            // The centre ray and the vertical pair see the rail. The
+            // sides of the actual light disc clear it on both flanks.
+            auto* Slat=PrepareShape(TEXT("Cube"),TEXT("iron"),Camera+ShadeAxis*1000.,
+                V(16.,6.,112.),ShadeAxis.Rotation());
+            Solid(Slat,false);
+            const float PartialSun=SunDeduction();
+            Slat->DestroyComponent();
+            Sun->DestroyComponent();
+            UE_LOG(LogTemp,Display,TEXT("Sun rail partial %.4f EV"),PartialSun);
+            Require(PartialSun>0.f&&PartialSun<RestoredSun,
+                TEXT("A rail across the centre of the solar disc shades only the covered part"));
+            UE_LOG(LogTemp,Display,TEXT("Sun iris open %.4f pane %.4f backed %.4f slab %.4f restored %.4f rain %.4f night %.4f geometry %d %d %d"),
+                SkyLoss,PaneLoss,BackedLoss,RoofLoss,RestoredSun,RainLoss,MoonLoss,int(ClearSun),int(OnGlass),int(OnRoof));
+            Require(ClearSun&&OnGlass&&OnRoof&&FMath::IsNearlyEqual(SkyLoss,.24f,1.e-5f)&&
+                FMath::IsNearlyEqual(PaneLoss,SkyLoss,1.e-5f)&&FMath::IsNearlyEqual(RestoredSun,SkyLoss,1.e-5f)&&
+                FMath::IsNearlyZero(BackedLoss)&&FMath::IsNearlyZero(RoofLoss)&&FMath::IsNearlyZero(RainLoss)&&FMath::IsNearlyZero(MoonLoss),
+                TEXT("Only visible sunlight closes the iris, including through clear shop glass"));
         }
         FPart Roof;
         Roof.Kind=FPart::Loose; Roof.Finish=TEXT("cement"); Roof.Center=Player.Pos()+Up*126;
@@ -37550,6 +38020,19 @@ void FStreet::Verify(bool Write)
                 RearOffer.Contains(TEXT("BEHIND"))&&RearOffer.Contains(TEXT("GLASS"))&&
                 RearOffer.Contains(TEXT("2.4 KG"))&&FloorOffer==TEXT("F    GLASS    2.4 KG"),
                 TEXT("A reachable load behind the player is distinguished from the bolted cabinet and glass at the feet"));
+            for(int Rate:{24,60,120}) {
+                StreetLens::FGripPreview Preview;
+                const int Stable=FMath::CeilToInt(PalmCloseSeconds*Rate);
+                bool Readable=true;
+                for(int Step=0;Step<=Stable;++Step)
+                    Readable&=Preview.Ready(OtherGrip,Step,double(Step)/Rate)==(Step==Stable);
+                const double Changed=double(Stable+1)/Rate;
+                Require(Readable&&!Preview.Ready(FixedRack,Stable+1,Changed)&&
+                    !Preview.Ready(OtherGrip,Stable+2,Changed+1./Rate)&&
+                    !Preview.Ready(OtherGrip,2*Stable+3,Changed+1.)&&
+                    !Preview.Ready(nullptr,2*Stable+4,Changed+2.),
+                    TEXT("A grip offer requires the same reachable item through one palm closure and drops on a missed frame"));
+            }
             const bool EmptyBeforePress=!AimRig->Held&&!AimRig->WasLift&&!AimRig->LiftConsumed&&
                 OfferedGrip.Item==OtherGrip&&OfferedGrip.Mount==FixedRack;
             const FString WithGlass=TryMount();
@@ -37596,6 +38079,29 @@ void FStreet::Verify(bool Write)
                 AimRig->Held==OtherGrip&&WithGlass==TEXT("GLASS    2.4 KG")&&OnCase(BesideGlass,TEXT("BOLTED CABINET    /    K  DROP FIRST"))&&
                 FreedGrip==TEXT("GLASS    2.4 KG")&&LockedGrip==FreedGrip&&TurnedGrip==FreedGrip,
                 TEXT("Only a sighted, still bolted cabinet explains a missed lift alongside the actual load or empty hand"));
+            {
+                auto* Vial=Offer(V(65.,66.,-92.),V(8.,8.,27.),.6f);
+                auto& StockItem=AimRig->Parts.FindChecked(Vial);
+                StockItem.Finish=TEXT("stock2");StockItem.UV.B=1.f;
+                {
+                    TGuardValue<UPrimitiveComponent*> BottleInHand(AimRig->Held,Vial);
+                    const auto OtherLoad=StreetLens::CabinetMark(*AimRig);
+                    const FString BottleWeight=AimRig->GripLine();
+                    TGuardValue<float> CastingItem(AimRig->ThrowTime,1.f/24.f);
+                    const auto AlreadyThrown=StreetLens::CabinetMark(*AimRig);
+                    UE_LOG(LogTemp,Display,TEXT("Cabinet choice glass [%s] bottle [%s] casting [%s] hand [%s]"),
+                        AfterBreak.IsSet()?*AfterBreak->Caption():TEXT(""),OtherLoad.IsSet()?*OtherLoad->Caption():TEXT(""),
+                        AlreadyThrown.IsSet()?*AlreadyThrown->Caption():TEXT(""),*BottleWeight);
+                    Require(EmptyMark.IsSet()&&EmptyMark->Caption()==MountLabel&&BesideGlass.IsSet()&&
+                        BesideGlass->Caption()==TEXT("BOLTED CABINET    /    K  DROP FIRST")&&
+                        AfterBreak.IsSet()&&AfterBreak->Caption()==TEXT("LOOSE CABINET  /  K DROP GLASS FIRST")&&
+                        OnCase(OtherLoad,TEXT("LOOSE CABINET"))&&OtherLoad->Caption()==TEXT("LOOSE CABINET  /  K DROP BOTTLE FIRST")&&
+                        BottleWeight==TEXT("BOTTLE    0.6 KG")&&OnCase(AlreadyThrown,TEXT("LOOSE CABINET"))&&
+                        AlreadyThrown->Caption()==TEXT("LOOSE CABINET"),
+                        TEXT("The loose rack names the item to drop only while the player can still release it"));
+                }
+                AimRig->Remove(Vial);
+            }
             AimRig->Camera=OtherGrip->Bounds.Origin+V(0.,-210.,0.);
             const auto GripOnGlass=StreetLens::GripPoint(*AimRig);
             Require(!CoveredMount.IsSet()&&!CoveredPress.IsSet()&&OnCase(BoltedHint,MountLabel)&&
@@ -38361,6 +38867,59 @@ void FStreet::Verify(bool Write)
                     TEXT("A raised lock recovers sight of the withdrawing palm without changing aim or tracking an empty shoulder"));
             }
             Threat.Body->DestroyComponent();
+            Lifter.Body->DestroyComponent();
+        }
+        // A small loose pane can ride beside one shoulder. A narrow
+        // opening or a load beyond one arm must keep the original line.
+        // Measure the actual force on Chaos, then release from that side.
+        for(int LiftHz:{24,60,120}) for(int HandSide:{-1,1}) for(int Restraint:{0,1,2}) {
+            auto OneArm=MakeUnique<FStreet>(Pawn);
+            OneArm->WasLift=OneArm->LiftConsumed=true;
+            OneArm->LiftSide=HandSide;
+            OneArm->GripAge=.8f;
+            const V LiftBase(320.,-220.,23500.);
+            auto& Lifter=OneArm->Player;
+            Lifter.Facing=V::ForwardVector;
+            Lifter.Body=Component<USphereComponent>();
+            Lifter.Body->SetSphereRadius(88.);
+            Lifter.Body->SetWorldLocation(LiftBase);
+            OneArm->Solid(Lifter.Body,true,100.f);
+            OneArm->View=OneArm->Lens=Rot::ZeroRotator;
+            OneArm->Camera=LiftBase+V(-536.,91.52*HandSide,65.);
+            const V PaneGauge(.9,47.,52.);
+            const V InGrip=LiftBase+V(174.,0.,75.);
+            auto* PaneLoad=PrepareShape(TEXT("Cube"),TEXT("market_pane"),InGrip,PaneGauge,Rot::ZeroRotator);
+            OneArm->Solid(PaneLoad,true,Restraint==2?132.f:5.2f);
+            auto& SheetPart=OneArm->Parts.Add(PaneLoad);
+            SheetPart.Kind=FPart::Loose;
+            SheetPart.Size=PaneGauge;
+            OneArm->Held=PaneLoad;
+            auto* RailStop=PrepareShape(TEXT("Cube"),TEXT("iron"),InGrip+V(0.,HandSide*(Restraint==1?47.:217.),0.),
+                V(140.,18.,240.),Rot::ZeroRotator);
+            OneArm->Solid(RailStop,false);
+            FInputFrame Lifting;
+            Lifting.Lift=true;
+            OneArm->HandleDebris(Lifting,1.f/LiftHz);
+            const V FlankPull(PaneLoad->BodyInstance.GetPhysicsActor()->GetGameThreadAPI().Acceleration());
+            const bool Supported=OneArm->Held==PaneLoad&&FlankPull.Z>0.&&
+                (Restraint==0?HandSide*FlankPull.Y>0.:FMath::Abs(FlankPull.Y)<.01);
+            UE_LOG(LogTemp,Display,TEXT("Single carry %d Hz side %d restraint %d force %s"),
+                LiftHz,HandSide,Restraint,*FlankPull.ToCompactString());
+            Require(Supported,TEXT("A light pane leaves the chest line on either shoulder unless a fixed rail bars the lift or the weight needs both sides"));
+            if(!Restraint) {
+                const V LaunchAt=InGrip+V(-10.,HandSide*54.,0.);
+                PaneLoad->SetWorldLocation(LaunchAt,false,nullptr,ETeleportType::TeleportPhysics);
+                auto* Backstop=PrepareShape(TEXT("Cube"),TEXT("cement"),LiftBase+V(1290.,0.,62.),V(30.,440.,460.),Rot::ZeroRotator);
+                OneArm->Solid(Backstop,false);
+                const V AimPoint=LiftBase+V(1275.,HandSide*91.52,65.);
+                Lifting.Lift=false;
+                OneArm->HandleDebris(Lifting,1.f/LiftHz);
+                Require(OneArm->ThrowTime>0.f&&OneArm->ThrowAim.Equals((AimPoint-LaunchAt).GetSafeNormal(),.001),
+                    TEXT("The first throw step converges from the carried side onto the surface under the mouse"));
+                Backstop->DestroyComponent();
+            }
+            RailStop->DestroyComponent();
+            PaneLoad->DestroyComponent();
             Lifter.Body->DestroyComponent();
         }
         // Turn a broad plate while its elbow is still drawing it in.
@@ -40211,6 +40770,40 @@ void FStreet::Verify(bool Write)
                 BayPost->DestroyComponent();
                 SightRig->Camera=EmptyEye;
             }
+            // A narrow post can hide the middle of a small load while
+            // the seized face and lower corner both pass beside it.
+            {
+                const V BottleAt=SightAnchor+V(161.,146.,53.);
+                auto* BottleBody=PrepareShape(TEXT("Cube"),TEXT("iron"),BottleAt,V(10.,14.,30.),Rot::ZeroRotator);
+                SightRig->Solid(BottleBody,true,.64f);
+                SightRig->Held=BottleBody;
+                const V BottleGrip=BottleAt+V(-5.,-6.,0.);
+                TGuardValue<V> BottlePatch(SightRig->GripPatch,BottleBody->GetComponentTransform().InverseTransformPosition(BottleGrip));
+                TGuardValue<float> BottleAge(SightRig->GripAge,.36f);
+                auto* BottlePost=PrepareShape(TEXT("Cube"),TEXT("iron"),FMath::Lerp(EmptyEye,BottleAt,.46),V(3.,3.,100.),Rot::ZeroRotator);
+                SightRig->Solid(BottlePost,false);
+                auto BesideBottle=[&](V At,V Mark) {
+                    return !Trace(At,Mark,0.,SightRig->Player.Body,BottleBody).bBlockingHit;
+                };
+                const V BottleLane=EmptyEye-V::RightVector*9.;
+                const V BottlePivot=StreetLens::Shoulder(SightAnchor,88.);
+                const bool BottleFits=!BesideBottle(EmptyEye,BottleAt)&&BesideBottle(EmptyEye,BottleGrip)&&
+                    BesideBottle(EmptyEye,BottleAt+V(-5.,-7.,-15.))&&BesideBottle(EmptyEye,BottleAt+V(-5.,7.,-15.))&&
+                    BesideBottle(BottleLane,BottleAt)&&BesideBottle(BottleLane,BottleGrip)&&
+                    !Trace(BottlePivot,BottleLane,StreetLens::ProbeRadius(88.),SightRig->Player.Body,BottleBody).bBlockingHit;
+                SightRig->OrbitCamera(SightTick,536.,V::ZeroVector);
+                const V BottleEye=SightRig->Camera;
+                const bool BottleSeen=BesideBottle(BottleEye,BottleAt)&&BesideBottle(BottleEye,BottleGrip);
+                UE_LOG(LogTemp,Display,TEXT("Bottle lane %d Hz fits %d open %d step %.3f"),SightHz,int(BottleFits),int(BottleSeen),V::Dist(BottleEye,EmptyEye));
+                Require(BottleFits&&BottleSeen&&V::Dist(BottleEye,EmptyEye)<=StreetLens::OrbitStep(88.,SightTick)+.01&&
+                    SightRig->Held==BottleBody&&SightRig->ThrowTime==0.f&&SightRig->Lens.Equals(SightInput,.0001)&&SightRig->View.Equals(SightInput,.0001),
+                    TEXT("A closed carry clears the centre of a small load without turning the mouse bearing"));
+                SightRig->Held=nullptr;
+                SightRig->RigidReceivers.Remove(BottleBody);
+                BottleBody->DestroyComponent();
+                BottlePost->DestroyComponent();
+                SightRig->Camera=EmptyEye;
+            }
             // While drawing a plate the pickup sight can be the only
             // ray an upright masks. The arm and the player still fit.
             for(double DrawSide:{-1.,1.}) {
@@ -40479,6 +41072,40 @@ void FStreet::Verify(bool Write)
                         FMath::Abs(AtEye.Y)+1.55*88.<.733*AtEye.X+.01;
                 }
             };
+            // The arm in the second shop pickup crosses the centre line.
+            // A clear ray to the bottle can pass through the carrier's back.
+            // There is room for the wrist on the near flank at full boom.
+            for(double BottleSide:{-1.,1.}) {
+                const V BottleMark=SightAnchor+SightInput.RotateVector(V(180.,12.6*BottleSide,56.7));
+                const V BottleNear=SightAnchor+SightInput.RotateVector(V(-570.,276.*BottleSide,88.));
+                auto* GlassBottle=PrepareShape(TEXT("Cube"),TEXT("iron"),BottleMark,V(7.,7.,22.),SightInput);
+                SightRig->Solid(GlassBottle,true,.6f);
+                TGuardValue<V> BeforeBottle(SightRig->Camera,EmptyEye);
+                TGuardValue<double> BeforeBoom(SightRig->ArmFraction,1.);
+                TGuardValue<float> CloseBottle(SightRig->GripAge,.42f);
+                TGuardValue<V> BottleGrip(SightRig->GripPatch,V::ZeroVector);
+                SightRig->Held=GlassBottle;
+                auto BottleGap=[&](V At){return StreetLens::CastGap(At,SightAnchor,SightPivot,BottleMark).Size();};
+                double BottlePan=0.;
+                bool FramedBottle=true;
+                for(int Beat=0;Beat<SightHz/2;++Beat) {
+                    const V PriorBottle=SightRig->Camera;
+                    SightRig->OrbitCamera(SightTick,536.,V::ZeroVector);
+                    const V LocalBottle=SightInput.UnrotateVector(SightAnchor-SightRig->Camera);
+                    BottlePan=FMath::Max(BottlePan,V::Dist(PriorBottle,SightRig->Camera));
+                    FramedBottle&=SightRig->View.Equals(SightInput,.0001)&&SightRig->Lens.Equals(SightInput,.0001)&&
+                        FMath::Abs(LocalBottle.Y)+1.55*88.<=.733*LocalBottle.X+.01;
+                }
+                UE_LOG(LogTemp,Display,TEXT("Bottle lane %d Hz side %.0f empty %.3f clear %.3f final %.3f step %.3f framed %d"),
+                    SightHz,BottleSide,BottleGap(EmptyEye),BottleGap(BottleNear),BottleGap(SightRig->Camera),BottlePan,int(FramedBottle));
+                Require(BottleGap(EmptyEye)<.82*88.&&BottleGap(BottleNear)>=.82*88.&&
+                    !Trace(BottleNear,BottleMark,0.,SightRig->Player.Body,GlassBottle).bBlockingHit&&
+                    BottleGap(SightRig->Camera)>=.82*88.-.01&&BottlePan<=StreetLens::OrbitStep(88.,SightTick)+.01&&FramedBottle,
+                    TEXT("A loaded hand clears its carrier on either flank without redirecting the mouse or jumping the boom"));
+                SightRig->Held=nullptr;
+                SightRig->RigidReceivers.Remove(GlassBottle);
+                GlassBottle->DestroyComponent();
+            }
             auto* SightCargo=PrepareShape(TEXT("Cube"),TEXT("cement"),SightAnchor+V(220.,0.,92.),V(62,23,48),Rot::ZeroRotator);
             SightRig->Solid(SightCargo,true,8.f);
             SightRig->Held=SightCargo;
@@ -44269,6 +44896,66 @@ void FStreet::Verify(bool Write)
             }
             TruckRig->Parts.Remove(Supper);
             Supper->DestroyComponent();
+            // After both fighters lose mass, a clear core can be outside
+            // capture even inside the distance used to stop for food.
+            {
+                TruckRig->Counter={};
+                Diner.Stun=Diner.Cool=Diner.Swing=Diner.Charge=0.f;
+                Diner.Grip=nullptr;
+                Diner.Body->SetPhysicsAngularVelocityInRadians(V::ZeroVector);
+                auto& BaitCore=TruckRig->Player;
+                BaitCore.Mass=15.08f;
+                BaitCore.Body->SetSphereRadius(BaitCore.FreeRadius());
+                BaitCore.Body->SetMassOverrideInKg(NAME_None,BaitCore.PhysicalMass(),true);
+                BaitCore.Anatomy=TEXT("brute");
+                BaitCore.Hide=Component<Skin>();
+                BaitCore.Hide->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                const auto& BaitScan=TruckRig->LoadScan(BaitCore.Anatomy)[0];
+                BaitCore.Pose=BaitScan.P;
+                auto SetQuarry=[&](double GapCm) {
+                    BaitCore.Body->SetWorldLocation(BaitJaw+JawAxis*GapCm,false,nullptr,ETeleportType::TeleportPhysics);
+                    BaitCore.Hide->SetWorldTransform(FTransform(FQuat::Identity,BaitCore.Pos()-Up*(.97*BaitCore.Radius()),V(BaitCore.Radius())));
+                };
+                for(int CoreHz:{24,60,120}) for(float HunterKg:{41.24f,800.f}) {
+                    const float HuntDt=1.f/CoreHz;
+                    Diner.Mass=HunterKg;
+                    Diner.Body->SetSphereRadius(Diner.FreeRadius());
+                    Diner.Body->SetMassOverrideInKg(NAME_None,Diner.PhysicalMass(),true);
+                    Diner.Facing=JawAxis;
+                    Diner.Capture=0.f;Diner.Feed=1.f;Diner.LastMouthful=V::ZeroVector;
+                    auto TryJaw=[&]() {
+                        const auto Order=TruckRig->RivalIntent(BaitCore.Pos(),Diner.Pos(),HuntDt);
+                        Diner.Feeding=Order.Feed&&Diner.ReadyToAct()&&!Order.Strike;
+                        TruckRig->Eat(Diner,BaitCore,HuntDt);
+                        return Order;
+                    };
+                    const double LimitCm=Diner.Radius()+BaitCore.Radius()+85.;
+                    SetQuarry(LimitCm+6.);
+                    const auto BeyondJaw=TryJaw();
+                    const bool Seeking=(BeyondJaw.Move|JawAxis)>.99&&Diner.Capture==0.f&&Diner.Ingest.IsZero();
+                    SetQuarry(LimitCm-6.);
+                    const auto InsideJaw=TryJaw();
+                    for(int TickJaw=0;TickJaw<CoreHz&&!Diner.Capture;++TickJaw) TryJaw();
+                    const V HeartAt=BaitCore.CorePosition(BaitScan);
+                    const bool Seized=InsideJaw.Move.IsZero()&&InsideJaw.Feed&&Diner.Capture==HuntDt&&Diner.Ingest.Equals(HeartAt,.001);
+                    auto* HeartStop=PrepareShape(TEXT("Cube"),TEXT("iron"),FMath::Lerp(BaitJaw,HeartAt,.74),V(6.),Rot::ZeroRotator);
+                    TruckRig->Solid(HeartStop,false);
+                    const auto& QuarryMotion=BaitCore.Body->BodyInstance.GetPhysicsActor()->GetGameThreadAPI();
+                    const V BeforeBlock=QuarryMotion.Acceleration();
+                    TryJaw();
+                    const bool Shielded=TruckRig->Trace(BaitJaw,BaitCore.Pos(),0.,Diner.Body).GetComponent()==BaitCore.Body&&
+                        TruckRig->Trace(BaitJaw,HeartAt,0.,Diner.Body,BaitCore.Body).GetComponent()==HeartStop&&
+                        Diner.Capture==0.f&&Diner.Ingest.IsZero()&&V(QuarryMotion.Acceleration()).Equals(BeforeBlock,.001);
+                    HeartStop->DestroyComponent();
+                    TryJaw();
+                    const bool Resumed=Diner.Capture==HuntDt&&V::Dist(BeforeBlock,V(QuarryMotion.Acceleration()))>1.;
+                    UE_LOG(LogTemp,Display,TEXT("Core pursuit %d kg %.2f reach %.2f seeking %d caught %d blocked %d resumed %d"),
+                        CoreHz,HunterKg,LimitCm,int(Seeking),int(Seized),int(Shielded),int(Resumed));
+                    Require(Seeking&&Seized&&Shielded&&Resumed,
+                        TEXT("The rival closes to the live capture span and restarts the hold only after the heart clears"));
+                }
+                BaitCore.Hide->DestroyComponent();
+            }
             Diner.Body->DestroyComponent();
             VanPanel->DestroyComponent();
             TruckRig->Player.Body->DestroyComponent();

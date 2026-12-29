@@ -159,7 +159,10 @@ FInputFrame FStreet::RivalIntent(V P,V R,float Dt)
         Rival.Facing=FMath::RInterpConstantTo(Rival.Facing.Rotation(),Look,Dt,Turn).Vector();
     }
     if(!Aim.Equals(P)||(Rival.Engaged&&Player.Open())) {
-        AI.Feed=V::Dist(Aim,R)<210;
+        // Stop for a living core only when the two current bodies
+        // are within jaw reach. Eat still checks the path to the heart.
+        const double FeedSpan=Player.Open()?Rival.CaptureReach(Player):210.;
+        AI.Feed=V::Dist(Aim,R)<FeedSpan;
         AI.Move=AI.Feed?V::ZeroVector:Dir(Aim-R);
         // A vehicle between the two jaws blocks the player's
         // stroke. Round it while carrying the meal, even when the

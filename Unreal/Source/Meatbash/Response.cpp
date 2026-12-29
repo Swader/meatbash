@@ -100,7 +100,7 @@ V FStreet::EscapeRoute(FPedestrian& H,V P,bool Evacuating)
     // time contributes no turn, just as in the actual traction step.
     const double Duty=FMath::Min(1.,H.Soles[0].Release+H.Soles[1].Release);
     const double Arc=H.HasPose&&Duty<1.&&H.Speed>0.f?
-        H.LoadedTurnRate(PedestrianGrip())*Duty*FTraffic::Stride():0.;
+        H.LoadedTurnRate(PedestrianGrip(H))*Duty*FTraffic::Stride():0.;
     double Best=-DBL_MAX;
     bool HasStride=false;
     V Course=H.Heading;
@@ -140,7 +140,7 @@ V FStreet::EscapeRoute(FPedestrian& H,V P,bool Evacuating)
         const double Braking=H.Speed*(.23+H.Speed/1210.);
         if(Free<Braking+104.) Merit-=FMath::SmoothStep(.0,122.,Braking+104.-Free);
         if(!Evacuating&&V::Dist2D(Eye,Waypoint)>519.) {
-            auto Sight=WitnessBarrier(Waypoint,Eye,4,H,Player.Body);
+            auto Sight=WitnessBarrier(Waypoint,Eye,4,H.Body,Player.Body);
             if(Sight.bBlockingHit&&!Cast<UCapsuleComponent>(Sight.GetComponent())&&Sight.GetComponent()!=Rival.Body&&Sight.Distance+72<V::Dist(Waypoint,Eye)) Merit+=1.38;
         }
         // Once the speed and landing are known, prefer a lane with
@@ -180,7 +180,7 @@ void FStreet::Evade(FPedestrian& H,V P,bool Watching,float Dt,bool Flooded)
     if(!Evacuating&&V::Dist2D(P,H.Danger)>830) {
         const V HalfWidth=(Up^Dir(P-H.Danger))*27.;
         auto Covered=[&](V At) {
-            const auto Obstacle=WitnessBarrier(At,H.Danger,5,H,Player.Body);
+            const auto Obstacle=WitnessBarrier(At,H.Danger,5,H.Body,Player.Body);
             return Obstacle.bBlockingHit&&!Cast<UCapsuleComponent>(Obstacle.GetComponent())&&Obstacle.Distance<511&&
                 Obstacle.GetComponent()!=Rival.Body&&Obstacle.Distance+90<V::Dist(At,H.Danger);
         };

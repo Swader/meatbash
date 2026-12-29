@@ -11,6 +11,7 @@ struct FCollisionQueryParams;
 // Under a roof, the renderer holds the vertical field of view of this
 // gate. Use the same bottom ray when evaluating a possible camera orbit.
 namespace StreetLens {
+    inline constexpr double WristBlend=.109, WristLead=.091;
     void IgnoreHeld(const FStreet& Street,FCollisionQueryParams& Query);
     TOptional<FVector> ClearRim(UWorld& World,FVector Pivot,FVector Eye,double Radius,
         const FHitResult& Stop,const FCollisionQueryParams& Query);
@@ -21,8 +22,21 @@ namespace StreetLens {
     TOptional<FVector> GripPoint(const FStreet& Street);
     const TCHAR* HeldAction(const FStreet& Street);
     FString GripOffer(const FStreet& Street,UPrimitiveComponent* Item);
+    struct FGripPreview {
+        TWeakObjectPtr<UPrimitiveComponent> Item;
+        int LastFrame=INDEX_NONE;
+        double Since=0.;
+        bool Ready(UPrimitiveComponent* Pick,int Frame,double Time);
+    };
     TOptional<FVector> FallPoint(const FStreet& Street);
-    struct FCabinetMark {FVector Point; const TCHAR* Label;};
+    struct FCabinetMark {
+        FVector Point;
+        const TCHAR* Label;
+        const TCHAR* DropFirst=nullptr;
+        FString Caption() const {
+            return DropFirst?FString::Printf(TEXT("%s  /  K DROP %s FIRST"),Label,DropFirst):FString(Label);
+        }
+    };
     TOptional<FCabinetMark> CabinetMark(const FStreet& Street);
     bool CrawlLedge(const FStreet& Street,FVector From,FVector To,double Sweep);
     TOptional<FVector> CrawlPoint(const FStreet& Street,FString* Reason=nullptr);

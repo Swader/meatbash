@@ -241,6 +241,11 @@ struct FFlood
         // This is a marker in Froth, never a second source of air.
         FVector2f PrintAt=FVector2f::ZeroVector;
         float PrintAir=0.f,FirstWet=0.f;
+        float PrintShare() const {
+            if(PrintAir<=0.f) return 0.f;
+            const double Feed=Pulse(Throw.Size());
+            return Feed>0.?float(FMath::SmoothStep(.14,.55,1.-(Age-ReturnedAt)/Feed)):0.f;
+        }
         float ReturnedAir(int Cell) const {
             // Centre spacing averages two widths at the edge of town.
             return float(.87*FMath::Min(1.,PI*HalfWidth*HalfWidth/FFlood::WaterCellArea(Cell)));
@@ -253,6 +258,10 @@ struct FFlood
     // Once the leading edge lands the remaining water can only fall.
     // It no longer blocks a launch or delivers momentum to the pool.
     TArray<FBreaker> FallingFilm;
+    // The pool can overtake a strip before its paid air mixes away.
+    // These carry only the surface footprint, never a falling mesh.
+    TArray<FBreaker> SurfacePrints;
+    void KeepPrint(FBreaker& A);
     void BreakSurface(FVector Foot,FVector Flow,FVector Launch,float Radius,float HalfHeight=0.f);
     double PeelRise(FVector Top,double DepthCm) const;
     void PeelCrests();
@@ -291,6 +300,15 @@ struct FFlood
     void Paddle(FCreature& Animal,double Radius,FVector Command,FVector Drive,float Dt);
     float Depth(FVector At) const;
     int CellAt(FVector At) const;
+    // Test the physical column at the load or leak. Water above a solid
+    // deck, or behind a blocked cell, cannot touch that particular seat.
+    int ContactCell(FVector Site) const
+    {
+        const int i=CellAt(Site);
+        if(i<0||H[i]<=1.f||Bed[i]>=1499.f||Site.Z<Bed[i]||
+            Site.Z>=Bed[i]+H[i]||(!Aperture.IsEmpty()&&Aperture[i]<=0.f)) return INDEX_NONE;
+        return i;
+    }
     FVector AtCell(int I) const;
     float RunoutFraction(int Cell) const;
     static double WaterCellArea(int Cell);

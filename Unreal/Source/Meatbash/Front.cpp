@@ -235,7 +235,10 @@ void FFlood::DrawFront(FStreet& S)
         auto Slope=[&](int i) {
             const int X0=i%N>0?i-1:i,X1=i%N<N-1?i+1:i;
             const int Y0=i>=N?i-N:i,Y1=i<Cells-N?i+N:i;
-            return V(H[X0]-H[X1],H[Y0]-H[Y1],0.);
+            // The outer streets stretch each axis independently. Keep the
+            // gradient in world space before interpolating to the toe.
+            const V Reach=AtCell(X1+Y1-i)-AtCell(X0+Y0-i);
+            return V((H[X0]-H[X1])*(2.*Width/Reach.X),(H[Y0]-H[Y1])*(2.*Width/Reach.Y),0.);
         };
         const V Normal=Dir(FMath::Lerp(Slope(a),Slope(b),T));
         const V Flow=FMath::Lerp(V(Qx[a],Qy[a],0),V(Qx[b],Qy[b],0),T)/Level;

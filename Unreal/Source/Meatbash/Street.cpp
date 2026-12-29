@@ -255,6 +255,18 @@ void AStreetPawn::BeginPlay()
     else if(S.PlaySlot==4) S.Announce(TEXT("BARRICADE     /     J   BREAK WALL      HOLD F   LIFT      TAB   AIM"));
     else S.Announce(TEXT("BELL STREET     /     J   STRIKE      K   PARRY      E   FEED"));
     // Collection can finish before the driver compiles the last pass.
+#if WITH_EDITOR
+    // A freshly changed pane may still be compiling after the city loads.
+    // The editor disables PSO precaching. Finish just this shader map
+    // before the first strike can switch the facade to loose glass.
+    if(FApp::CanEverRender()) {
+        const bool PendingGlass=!SplitPane->IsComplete();
+        const double GlassStart=FPlatformTime::Seconds();
+        if(PendingGlass) SplitPane->EnsureIsComplete();
+        UE_LOG(LogTemp,Display,TEXT("Fracture shaders pending %d ready %d wait %.2f ms"),
+            int(PendingGlass),int(SplitPane->IsComplete()),(FPlatformTime::Seconds()-GlassStart)*1000.);
+    }
+#endif
     // Wait only on these requests, never on the entire city's PSO pool.
     if(!SurfacePasses.IsEmpty()) {
         const double StartWait=FPlatformTime::Seconds();
@@ -2233,13 +2245,13 @@ void FStreet::CameraStep(float Dt,V BodyStep)
         const V Between=Rival.Pos()-P;
         const double Close=1.-FMath::SmoothStep(3.21,6.53,Between.Size()/RoomForBoth);
         const double InProfile=Close*(Counter.Turning()?1.:1.-FMath::SmoothStep(.0,.13,double(Time-Counter.Released)));
-        const V Future=Between+Relative*(Counter.Turning()?.091:.043);
+        const V Future=Between+Relative*(Counter.Turning()?StreetLens::WristLead:.043);
         const V Flank=Up^Dir(Future);
         const V SideViewDir=Dir(Flank*Counter.ViewSign-Dir(Future)*.21);
         const V Track=Dir(FMath::Lerp(FollowSide,SideViewDir,InProfile));
         const V WristLine=FMath::Lerp(Mid,P+Future*.5+Up*Player.Radius()*.46,InProfile);
         const double Range=FMath::Lerp(Distance,RoomForBoth*5.61,InProfile);
-        const double Engage=FMath::Max(Hold,InProfile*FMath::SmoothStep(0.,.109,double(Time-Counter.Started)));
+        const double Engage=FMath::Max(Hold,InProfile*FMath::SmoothStep(0.,StreetLens::WristBlend,double(Time-Counter.Started)));
         Goal=FMath::Lerp(Goal,WristLine+Track*Range+Up*(Range*(.264+.102*InProfile)),Engage);
         Pivot=FMath::Lerp(Pivot,WristLine,Engage);
     }
@@ -2897,7 +2909,8 @@ void FStreet::CameraStep(float Dt,V BodyStep)
                     Camera,Proposal,FQuat::Identity,ECC_Camera,FCollisionShape::MakeSphere(ProbeRadius),Q)) StrikeView=Proposal;
             }
         }
-        auto Score=[&](V At) {
+        struct FPairFrame {double Far,Near,Separation,Crop;};
+        auto FramingAt=[&](V At) {
             const V A=Root-At,B=OpposingRoot-At;
             const double Far=A.Size(),Near=B.Size();
             // Use the same angle at the eye that the lens bisects.
@@ -2910,6 +2923,10 @@ void FStreet::CameraStep(float Dt,V BodyStep)
                 FMath::Atan2(1.37*RoomForBoth,Far)+FMath::Atan2(1.37*Other,Near);
             const double Crop=FMath::Max(0.,Width-1.09)*3.+
                 FMath::Max(0.,4.51-FMath::Min(Far/RoomForBoth,Near/Other));
+            return FPairFrame{Far,Near,Separation,Crop};
+        };
+        auto Score=[&](V At) {
+            const auto [Far,Near,Separation,Crop]=FramingAt(At);
             const double TravelCost=.42*V::Dist(At,Camera)/Reach+.71*V::Dist(At,StrikeView)/Reach;
             const double Pole=World->SweepTestByChannel(At,OpposingRoot,FQuat::Identity,ECC_Camera,
                 FCollisionShape::MakeSphere(FMath::Min(48.,Other*.56)),Q)?1.21:0.;
@@ -3030,11 +3047,30 @@ void FStreet::CameraStep(float Dt,V BodyStep)
         }
         if(Best>.5) {
             const V Out=Dir(Orbit);
+            double SelectedYaw=0.;
             // Keep the existing side wherever a short pan suffices.
             for(double Offset:{0.,-23.,23.,-48.,48.,-76.,76.,-108.,108.}) {
                 const V Option=Unobstructed(Root+(Out.RotateAngleAxis(Offset,Up)*.907+Up*.421)*Reach);
                 const double Value=Score(Option);
-                if(Value+.073<Best) {Eye=Option;Best=Value;}
+                if(Value+.073<Best) {Eye=Option;Best=Value;SelectedYaw=Offset;}
+            }
+            // Turning to fit both shoulders need not lift the eye above
+            // the striking arm. Refine the winning turn at profile height
+            // before checking one more route through the street.
+            if(Duel&&!Held&&SelectedYaw!=0.&&Eye.Z>Goal.Z&&FramingAt(Goal).Crop>0.) {
+                const V LowOrbit=Orbit.GetSafeNormal()*Reach;
+                auto AtTurn=[&](double Yaw){return Root+LowOrbit.RotateAngleAxis(Yaw,Up);};
+                double WideYaw=0.,FittedYaw=SelectedYaw;
+                if(FramingAt(AtTurn(FittedYaw)).Crop==0.) {
+                    for(int i=0;i<3;i++) {
+                        const double Mid=(WideYaw+FittedYaw)*.5;
+                        if(FramingAt(AtTurn(Mid)).Crop>0.) WideYaw=Mid;
+                        else FittedYaw=Mid;
+                    }
+                    const V FitEye=AtTurn(FittedYaw);
+                    const V Option=Unobstructed(FitEye);
+                    if(Option.Equals(FitEye,.01)&&Score(Option)+.073<Best) Eye=Option;
+                }
             }
         }
         // A passing coach can leave the upper shoulders visible while
@@ -3831,7 +3867,8 @@ void AStreetPawn::CalcCamera(float Dt,FMinimalViewInfo& Out)
     PP.bOverride_AutoExposureBias=true;
     // Retain surface colour on sunlit concrete while keeping the low
     // practical lights readable as the sun drops below the roofline.
-    const float HighSun=FMath::SmoothStep(.11f,.68f,float(FMath::Sin((S.Hour-6)*PI/12)));
+    const float SolarHeight=FMath::Sin((S.Hour-6)*PI/12);
+    const float HighSun=FMath::SmoothStep(.11f,.68f,SolarHeight);
     PP.AutoExposureBias=FMath::Lerp(-.76f,-.17f-S.RainIntensity()*(.38f+.16f*HighSun),Daylight)-HighSun*.61f+S.Tune.Exposure;
     PP.bOverride_LocalExposureShadowContrastScale=true;PP.LocalExposureShadowContrastScale=.625f;
     // In a clear street a sunlit face may fill only a small part of
@@ -3853,9 +3890,24 @@ void AStreetPawn::CalcCamera(float Dt,FMinimalViewInfo& Out)
     PP.bOverride_MotionBlurAmount=true;PP.MotionBlurAmount=.092f;
     PP.bOverride_VignetteIntensity=true;PP.VignetteIntensity=.22f;
     PP.bOverride_ColorSaturation=true;PP.ColorSaturation=FVector4(1,1,1,.984);
-    if(S.Sun) {
-        const double Sunward=FMath::SmoothStep(.67,.987,-(S.Sun->GetForwardVector()|S.Lens.Vector()));
-        PP.AutoExposureBias-=Sunward*.24f;
+    // The directional light also supplies moonlight. Only a visible
+    // solar disc can close the iris. Sample its centre and four points
+    // partway to the rim so a narrow rail can shade part of the source.
+    const float SunUp=Daylight*FMath::SmoothStep(.04f,.47f,SolarHeight)*(1.f-S.RainIntensity());
+    if(S.Sun&&SunUp>0.f) {
+        const V SunAxis=-S.Sun->GetForwardVector();
+        const double Sunward=FMath::SmoothStep(.67,.987,SunAxis|Out.Rotation.Vector());
+        if(Sunward>0.) {
+            const double HalfDisc=FMath::Tan(FMath::DegreesToRadians(.5*S.Sun->LightSourceAngle));
+            const V RimX=S.Sun->GetRightVector()*(.7071*HalfDisc);
+            const V RimY=S.Sun->GetUpVector()*(.7071*HalfDisc);
+            int Visible=0;
+            for(const V& Shift:{V::ZeroVector,RimX,-RimX,RimY,-RimY}) {
+                const V Distant=Out.Location+(SunAxis+Shift)*60000.;
+                if(!S.WitnessBarrier(Out.Location,Distant,0.,S.Player.Body).bBlockingHit) ++Visible;
+            }
+            PP.AutoExposureBias-=Sunward*SunUp*(.24f*Visible/5.f);
+        }
     }
     const float Miniature=S.Tune.Miniature*FMath::SmoothStep(197.f,541.f,S.Player.Radius());
     const bool CloseObserver=S.Review&&S.Crowd.IsValidIndex(S.FollowPedestrian());
@@ -3912,6 +3964,16 @@ const TCHAR* StreetLens::PartLabel(const FPart& Piece)
         Piece.TimberStock()?TEXT("TIMBER"):
         Piece.Spall()==ESpall::Brick?TEXT("BRICK"):
         Piece.Masonry()||Piece.ShopInfill()?TEXT("MASONRY"):TEXT("DEBRIS");
+}
+
+// A broken pane can sweep several different weights under the cursor
+// before the palm could close on any one of them. Filter the label only.
+bool StreetLens::FGripPreview::Ready(UPrimitiveComponent* Pick,int Frame,double Time)
+{
+    if(Item.Get()!=Pick||Time<Since||Frame<LastFrame||Frame-LastFrame>1) Since=Time;
+    Item=Pick;
+    LastFrame=Frame;
+    return Pick&&Time-Since>=FStreet::PalmCloseSeconds;
 }
 
 FString StreetLens::GripOffer(const FStreet& Street,UPrimitiveComponent* Item)
@@ -4022,7 +4084,10 @@ TOptional<StreetLens::FCabinetMark> StreetLens::CabinetMark(const FStreet& Stree
             }
         }
     }
-    return FCabinetMark{Point,Caption};
+    // The rack can come loose while the hand still holds a different
+    // item. Name that load until the player commits to the throw.
+    const auto* Load=Loose&&HeldAction(Street)?Street.Parts.Find(Street.Held):nullptr;
+    return FCabinetMark{Point,Caption,Load?PartLabel(*Load):nullptr};
 }
 
 static TOptional<V> VisibleGrip(const FStreet& Street,UPrimitiveComponent* Load,V Local)
@@ -4514,7 +4579,7 @@ void AStreetHUD::DrawHUD()
     auto& S=*P->Street;
     float W=Canvas->SizeX,H=Canvas->SizeY,Scale=W/1440.f;
     if(S.Menu||S.Defeat||(S.Player.Squeeze<=.05f&&!CrawlGuide.Finishing(S))||S.Player.Charge>0.f||S.Counter.Turning()) CrawlGuide={};
-    if(S.Menu) {DrawPause(S);return;}
+    if(S.Menu) {GripPreview={};DrawPause(S);return;}
     // The monster's aiming mark covers the pedestrian's leg when
     // recording from the close observer instead of the player.
     if(S.Review&&S.Crowd.IsValidIndex(S.FollowPedestrian())) return;
@@ -4618,7 +4683,7 @@ void AStreetHUD::DrawHUD()
             (Part->Kind==FPart::Loose||S.Displays.Contains(Pointed.GetComponent()))&&
             Pointed.GetComponent()->Bounds.GetBox().ComputeSquaredDistanceToPoint(From)<=FMath::Square(FStreet::PickupReach))) {
             const auto Pick=S.ChooseLoad();
-            if(Pick.Item) {
+            if(GripPreview.Ready(Pick.Item,S.Frame,S.Time)) {
                 const FString Offer=StreetLens::GripOffer(S,Pick.Item);
                 const auto Spot=VisibleGrip(S,Pick.Item,Pick.Patch);
                 const V Screen=Spot.IsSet()?Project(*Spot):V::ZeroVector;
@@ -4626,7 +4691,7 @@ void AStreetHUD::DrawHUD()
                     (!SeeRack||FMath::Abs(Screen.Y-RackPoint.Y)>44*Scale))
                     MarkFighter(Screen,Offer,PlayerInk);
                 else Label(W*.04,H-111*Scale,Offer,.98f,PlayerInk);
-            } else if(SeeRack) {
+            } else if(!Pick.Item&&SeeRack) {
                 // Leave the bolt instruction on the fixture. Show what F
                 // costs before the press, by the mass it would spend.
                 Label(W*.04,H-111*Scale,StreetLens::GripOffer(S,nullptr),.98f,RackInk);
@@ -4636,7 +4701,7 @@ void AStreetHUD::DrawHUD()
             if(const auto* Prompt=StreetLens::GlassOrder(S)) Label(W*.04,H-111*Scale,Prompt,.98f,RackInk);
         }
     }
-    if(SeeRack) MarkFighter(RackPoint,Rack->Label,RackInk);
+    if(SeeRack) MarkFighter(RackPoint,Rack->Caption(),RackInk);
     // In the exterior view the only fighter visible on the street may
     // be the rival. Locate the buried core using its own meter colour.
     if(const auto BodyMark=StreetLens::FallPoint(S);BodyMark.IsSet()) {

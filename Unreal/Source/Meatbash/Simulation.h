@@ -904,7 +904,13 @@ struct FCreature
     double RunningTurn(double Degrees) const {return Degrees*LegSwingRate();}
     float OpenRadius() const {return 88.f*FMath::Pow(Mass/100.f,1.f/3);}
     float FreeRadius() const {return OpenRadius()*(1.f-.38f*HatchFold);}
-    float FeedReach() const {return (Form==1?350.f:236.f)*(1.f-.59f*Squeeze);}
+    static constexpr float BiteGap=61.f;
+    float FeedReach() const {
+        // A large mouth can surround the entire ordinary feeding fan.
+        // Keep the existing bite distance available beyond its surface.
+        return FMath::Max(Form==1?350.f:236.f,OpenRadius()+BiteGap)*(1.f-.59f*Squeeze);
+    }
+    float CaptureReach(const FCreature& Target) const {return Radius()+Target.Radius()+85.f;}
     void FitCore(class UPhysicalMaterial* Flesh,class UPhysicalMaterial* Film) {
         Body->SetPhysMaterialOverride(Squeeze>0?Film:Flesh);
         Body->SetSphereRadius(FreeRadius()*(1.f-.59f*Squeeze));
@@ -1709,7 +1715,7 @@ struct FStreet
         Skin* Panels=nullptr;
         V Point[Total],Speed[Total];
         float Opening=0;
-        double Stroke=0, Bank=0;
+        double Stroke=0, Bank=0, RibDrop=0;
         double Extension[2]{};
         // Contact shear opposing the reel, in units of deployed tissue weight.
         double ReelLoad[2]{};
@@ -1721,7 +1727,7 @@ struct FStreet
         void Fold() {
             if(Panels) Panels->SetVisibility(false);
             Opening=0;
-            Stroke=Bank=Area=0;
+            Stroke=Bank=Area=RibDrop=0;
             Extension[0]=Extension[1]=0;
             ReelLoad[0]=ReelLoad[1]=0;
         }
@@ -2497,7 +2503,7 @@ struct FStreet
     void People(float Dt);
     bool CheckSprint();
     enum class ESighting : uint8 {None,Watch,Alarm};
-    FHitResult WitnessBarrier(V At,V To,float Width,const FPedestrian& Walker,UPrimitiveComponent* Skip=nullptr) const;
+    FHitResult WitnessBarrier(V At,V To,float Width,UPrimitiveComponent* Observer,UPrimitiveComponent* Skip=nullptr) const;
     ESighting WitnessSight(int WalkerId,V At,V Seen,float Dt) const;
     FVector2D PassingGlance(FPedestrian& Runner,V At,Rot Facing,double RibYaw) const;
     void HearStep(const FPedestrian& Runner,V Heel,V Motion);
@@ -2505,7 +2511,7 @@ struct FStreet
                      const FProcMeshSection& Last,const FBox& Path,float Dt);
     void Incident(V Where,bool Building);
     void Evacuate(FPedestrian& H);
-    float PedestrianGrip() const {return 1.f-Wet*.36f*Tune.WetSlip;}
+    float PedestrianGrip(const FPedestrian& H) const;
     FHitResult WalkClearance(const FPedestrian& H,V P,V Goal,float& LaneWidth) const;
     V EscapeRoute(FPedestrian& H,V P,bool Evacuating);
     void Evade(FPedestrian& H,V P,bool Watching,float Dt,bool Flooded);

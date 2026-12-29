@@ -1,6 +1,7 @@
 #include "Simulation.h"
 #include "BearingPatch.h"
 #include "RearCarry.h"
+#include "StreetLens.h"
 
 bool FStreet::TryCatch(V From,V To,double Pad,const FHitResult& Obstacle,float Before,float Dt)
 {
@@ -79,7 +80,19 @@ bool FStreet::TryCatch(V From,V To,double Pad,const FHitResult& Obstacle,float B
     Counter.PreviousAxis=Dir(-Reach);
     Counter.Intercept=Counter.PreviousAxis.Rotation().UnrotateVector(Wrist-Player.Pos());
     Counter.EyeSide=Dir(Camera-(Player.Pos()+Rival.Pos())*.5);
-    Counter.ViewSign=((Up^Counter.PreviousAxis)|Counter.EyeSide)<0.?-1:1;
+    // Choose the flank once. A quick sidestep can carry the wrist
+    // behind the player's back while the camera blends into profile.
+    // Only the tangential speed in the captured turn changes sides.
+    V ViewAxis=Counter.PreviousAxis;
+    if((Counter.EyeSide|ViewAxis)<0.) {
+        const V Tangent=(Up^ViewAxis)*Counter.Side;
+        const V Relative=Rival.Body->GetPhysicsLinearVelocity()-Player.Body->GetPhysicsLinearVelocity();
+        // The caught pair still has this physics step to travel before
+        // the eye sees the latch with zero blend in CameraStep.
+        const double Across=FMath::Max(0.,Relative|Tangent)*(Dt+StreetLens::WristBlend+StreetLens::WristLead);
+        ViewAxis=ViewAxis*Reach.Size2D()+Tangent*Across;
+    }
+    Counter.ViewSign=((Up^ViewAxis)|Counter.EyeSide)<0.?-1:1;
     Counter.Arc=0.;
     Counter.GripLoad=0.;
     Counter.Rest=FMath::Clamp(Reach.Size2D(),1.45*(R+Rival.Radius()),1.82*(R+Rival.Radius()));

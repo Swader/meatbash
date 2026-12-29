@@ -421,11 +421,11 @@ static bool LooseBar(const FPart& Piece)
     return Piece.Kind==FPart::Loose&&Piece.Finish==TEXT("wroughtIron");
 }
 
-static bool LooseTread(const FPart* Part,const FCreature& G)
+static bool LooseTread(const FPart* Part)
 {
-    // A cut heavy enough to support the pad can also reach the toe
-    // beside the tread rays. Small morsels use the yielding sweep.
-    if(Part&&Part->LooseCut()) return Part->BearsPad(G);
+    // Even a cut too light to stand on can strike a planted toe.
+    // The free heel still follows a light cut with its whole pad.
+    if(Part&&Part->LooseCut()) return true;
     // A fallen fork has several convex stems. Pay the first actual
     // closing toe contact once, leaving the space between branches free.
     return Part&&Part->Kind==FPart::Loose&&(Part->Masonry()||Part->ShopSign()||Part->Product()||
@@ -619,7 +619,7 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                 // and the shin centre. Sweep the full pad in the bone frame.
                 Timber=RollingTimber(Fixture);
                 if(Timber&&(Object==Street.Held||G.Pads[Leg].Support.Get()==Object)) continue;
-                Yielding=Fixture?Timber||(Fixture->LooseCut()&&!Fixture->BearsPad(G)):Object->IsA<UCapsuleComponent>();
+                Yielding=Fixture?Timber||(!Anchored&&Fixture->LooseCut()&&!Fixture->BearsPad(G)):Object->IsA<UCapsuleComponent>();
                 const bool Bands=Fixture&&(Fixture->FireEscape()||Fixture->CanopyFitting()||Fixture->FoldedCanvas()||
                     // A fallen crown retains its trunk and several forks.
                     // Guide the shin against each real stem before the
@@ -630,7 +630,7 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                 // A tyre or side panel can intercept the printed toe
                 // without taking a roof load. Keep the shell clearance
                 // and share one contact across its convex members.
-                SweepToe=(Car||(!Shell&&!Yielding&&LooseTread(Fixture,G)))&&Object!=Street.Held&&
+                SweepToe=(Car||(!Shell&&!Yielding&&LooseTread(Fixture)))&&Object!=Street.Held&&
                     Object!=G.Grip.Get()&&G.Pads[Leg].Support.Get()!=Object;
                 // The street can lift the deflected sole back into the
                 // rolling cut. Keep that bearing through the remaining
@@ -1007,12 +1007,6 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                         Chaos::FVec3 SurfaceNormal;
                         const double Distance=Hull.PhiWithNormal(First,SurfaceNormal);
                         V Touch=Frame.TransformPosition(First-SurfaceNormal*Distance);
-                        if(Object->IsA<UCapsuleComponent>()) {
-                            const V Travelled=Touch-Prior.TransformPosition(First-SurfaceNormal*Distance);
-                            const double Closing=TreadClosure(JointStart(Deepest),Source[Deepest],Target[Deepest],
-                                Basis.GetLocation()-Before.GetLocation(),Travelled,-Axis,G.PadSpeedLimit()*Dt);
-                            Stroke=FMath::Min(Stroke,Closing);
-                        }
                         // A tangent may bridge two lobes. Put the reaction
                         // on the nearer exposed lobe of the actual cut.
                         // Never pull a compressed cut up to the plane.
@@ -1031,6 +1025,14 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                                 Exposed=true;
                                 Touch=Frame.TransformPosition(P);
                             }
+                        }
+                        // Use the exposed point's travel through the turn.
+                        // A withdrawing pad cannot pull a cut back with it.
+                        if((Fixture&&Fixture->LooseCut())||Object->IsA<UCapsuleComponent>()) {
+                            const V Travelled=Touch-Prior.TransformPosition(Frame.InverseTransformPosition(Touch));
+                            const double Closing=TreadClosure(JointStart(Deepest),Source[Deepest],Target[Deepest],
+                                Basis.GetLocation()-Before.GetLocation(),Travelled,-Axis,G.PadSpeedLimit()*Dt);
+                            Stroke=FMath::Min(Stroke,Closing);
                         }
                         if(Stroke>0.&&(!Press||Stroke>Press->Blocked)) {
                             if(!Press) Soft.Add({Object,Touch,Stroke,Axis,Exposed});
@@ -2309,7 +2311,9 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                 }
                 if(!Part||Part->Kind!=FPart::Meat||Part->BearsPad(G)||!Object->IsSimulatingPhysics()) break;
                 TreadQuery.AddIgnoredComponent(Object);
-                Soft.Add({Object,Hit.ImpactPoint});
+                // The probe sees through loose cuts to find the road.
+                // Only an actual closing stroke transfers momentum.
+                if(!Part->LooseCut()) Soft.Add({Object,Hit.ImpactPoint});
             }
             return Hit;
         };
@@ -3313,7 +3317,7 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                     const auto* IncomingPose=Street.RigidReceivers.Find(IncomingCut);
                     return IncomingPose&&IncomingPose->Continuous&&IncomingPose->Step==Street.Frame&&
                         !IncomingPose->Start.Equals(IncomingPose->End)&&
-                        (LooseTread(Street.Parts.Find(IncomingCut),G)||Street.Coachwork.Contains(IncomingCut));
+                        (LooseTread(Street.Parts.Find(IncomingCut))||Street.Coachwork.Contains(IncomingCut));
                 })) RoutePad(Sole,nullptr,true);
                 // Reuse the planted heel query. The normal toe sweep
                 // already paid any cut that reached the foot this step.
@@ -3621,7 +3625,7 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             if(Hit.Exposed&&Hit.Blocked>Pressed[i].Blocked) Pressed[i]=Hit;
             const auto* Piece=Street.Parts.Find(Loose);
             const bool Timber=RollingTimber(Piece);
-            const bool Joint=Timber||LooseTread(Piece,G)||Loose->IsA<UCapsuleComponent>()||Street.Coachwork.Contains(Loose);
+            const bool Joint=Timber||LooseTread(Piece)||Loose->IsA<UCapsuleComponent>()||Street.Coachwork.Contains(Loose);
             // A seated support takes its reaction in Move. For an
             // interrupted stroke the limb and body share the same
             // point of action, including the moment about the hip.
@@ -3654,10 +3658,9 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             if(Piece&&Piece->RoundShaft()&&!Pressure.IsZero())
                 if(auto* PoseAt=Street.RigidReceivers.Find(Loose)) PoseAt->ShaftPaid|=Street.ShaftShare(G);
             if(Joint) G.Body->AddForceAtLocation(-Pressure,Hit.Contact);
-            else {
-                G.Body->AddForce(-Pressure);
+            else G.Body->AddForce(-Pressure);
+            if(!Joint||(Piece&&Piece->LooseCut()&&!Piece->BearsPad(G)))
                 Street.LoadTissue(Loose,Hit.Contact,Into,Dt*38.*Load);
-            }
         }
         if(Street.Review&&Street.Demolition&&Street.Frame%4==0&& &G==&Street.Player) {
             const V ReachAt=Hold.Support.IsValid()?
@@ -4643,6 +4646,8 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
     if(!FindSurfaces()) return Shortening;
     const bool Bracing=Welded&&Street.Held&& &G==&Street.Player&&!G.DrivingStroke();
     const bool Stroke=G.Connected&&(G.DrivingStroke()||G.Returning()>0.);
+    struct FPadSeat { FSkinPlane Face; int Point; FBox Bounds; };
+    TArray<FPadSeat,TInlineAllocator<4>> PadSeats;
     auto Seat=[&](const FOverlapResult& Hit) {
         auto* Object=Hit.GetComponent();
         if(!Hit.bBlockingHit||!Object||!Object->IsPhysicsCollisionEnabled()||
@@ -4669,11 +4674,30 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
             const double Stop=Lip-Rack.InverseTransformPosition(Root).X+Clearance;
             if(Street.GripPatch.X>=Lip-Clearance&&(Normal|Socket)>=Stop) {
                 double Load[FSkinStrip::ArmRows]{};
-                for(int i=0;i<Points.Num();++i)
-                    Load[i/Welded]=FMath::Max(Load[i/Welded],Stop-(Normal|Points[i]));
-                // A clear wrist already has a fixed bearing. Let
-                // the individual lips support only the elbow then.
-                if(Load[FSkinStrip::Forearm]>0.&&BendSleeve(Points,Welded,Normal,Load,.74)) return;
+                const FStreet::FCaseLayout Layout(Part->Size);
+                const V Half=.5*Layout.TraySize()+V(Clearance);
+                const FBox Tray(-Half,Half);
+                bool Clear=true,Hand=false;
+                for(int i=0;i<Points.Num();++i) {
+                    const double Depth=Stop-(Normal|Points[i]);
+                    if(Depth<=0.) continue;
+                    Clear=false;
+                    const int Row=i/Welded;
+                    Load[Row]=FMath::Max(Load[Row],Depth);
+                    if(Hand||Row<FSkinStrip::Forearm) continue;
+                    Hand=Row==FSkinStrip::Forearm;
+                    // A narrower wrist can clear the lip before the
+                    // flared pad. Require material on a real tray,
+                    // leaving the open slots and ends unconstrained.
+                    if(!Hand&&!Layout.Refrigerated()) {
+                        const V Local=Rack.InverseTransformPosition(Root+Points[i]);
+                        for(int Level=0;Level<=Layout.Levels;++Level)
+                            if(Tray.IsInsideOrOn(Local-Layout.Tray(Level))) {Hand=true;break;}
+                    }
+                }
+                // Only an ordinary case has nothing ahead of its lips.
+                if(Clear&&!Layout.Refrigerated()) return;
+                if(Hand&&BendSleeve(Points,Welded,Normal,Load,.74)) return;
             }
         }
         FBox Assembly(ForceInit);
@@ -4937,14 +4961,17 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                 const V Push=Frame.TransformVectorNoScale(Bearing);
                 const double Plane=((Joint-From)|Bearing)-Gap+Clearance;
                 double Penetration=0.;
+                int Contact=INDEX_NONE;
                 for(int i=Welded;i<Points.Num();++i) {
                     if(!Box.IsInsideOrOn(Points[i])) continue;
                     const double Required=Plane-(Points[i]|Push);
                     if(Required<=Penetration) continue;
                     const V Local=From+Frame.InverseTransformVectorNoScale(Points[i]);
                     Chaos::FVec3 Face;
-                    if(Footprint.IsInsideOrOn(Local)&&Hull.PhiWithNormal(Local,Face)<Clearance)
+                    if(Footprint.IsInsideOrOn(Local)&&Hull.PhiWithNormal(Local,Face)<Clearance) {
                         Penetration=Required;
+                        Contact=i;
+                    }
                 }
                 if(Penetration<=0.) return;
                 // Transport the whole loaded thickness. Clamping both
@@ -4955,11 +4982,54 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                 // that depth only on a contacting ring and a real hit.
                 const double First=Penetration;
                 const double Span=FMath::Max(Width,3.8*First);
+                // Two loose edges can bear on the same pad. If this
+                // bend drives a seated fibre back through the first edge,
+                // slide the whole patch in its tangent. Pay the same
+                // depth on the new face within the local bend width.
+                V Across=Push;
+                for(const auto& SeatAt:PadSeats) {
+                    const V N=SeatAt.Face.Normal;
+                    const double Into=-(Push|N);
+                    if(Into<=0.) continue;
+                    const V P=Points[SeatAt.Point];
+                    const double Room=(P|N)-SeatAt.Face.Height;
+                    if(!SeatAt.Bounds.IsInsideOrOn(P-N*Room)) continue;
+                    const V Local=From+Frame.InverseTransformVectorNoScale(P);
+                    if(Into*FBearingPatch::LocalBend(Footprint,Local,Span,First,0.)<=FMath::Max(.0,Room)) continue;
+                    const V Slide=V::VectorPlaneProject(Push,N);
+                    const double Advance=Slide|Push;
+                    if(Advance<=1.e-8||First*First>Width*Width*Advance) continue;
+                    V Trial=Slide/Advance;
+                    auto Reentry=[&](const FPadSeat& Prior) {
+                        return (Trial|Prior.Face.Normal)<FMath::Min(.0,Push|Prior.Face.Normal)-1.e-8;
+                    };
+                    if(const auto* Other=PadSeats.FindByPredicate(Reentry)) {
+                        // Two earlier faces leave one common tangent.
+                        // Pay the new depth along that edge only if the
+                        // bend fits and no other contact becomes deeper.
+                        const V Edge=N^Other->Face.Normal;
+                        const double AlongEdge=Edge|Push;
+                        if(FMath::Abs(AlongEdge)<=1.e-8) continue;
+                        Trial=Edge/AlongEdge;
+                        if(First*First*Trial.SizeSquared()>Width*Width||PadSeats.ContainsByPredicate(Reentry)) continue;
+                    }
+                    Across=Trial;
+                    break;
+                }
+                const double Reach=FMath::Max(Width,3.8*First*Across.Size());
+                const V LocalShift=Frame.InverseTransformVectorNoScale(Across);
                 for(int Row=Welded;Row<Points.Num();Row+=Welded) if(Loaded[Row/Welded]) {
                     for(int i=Row;i<Row+Welded;++i) {
                         const double Need=Plane-(Points[i]|Push);
                         if(Need<=First) continue;
                         const V Local=From+Frame.InverseTransformVectorNoScale(Points[i]);
+                        // Keep the ordinary far-wall solution if the
+                        // extra slide would catch a previously clear fibre.
+                        if(Across!=Push) {
+                            const V Trial=Local+LocalShift*FBearingPatch::LocalBend(Footprint,Local,Reach,First,0.);
+                            Chaos::FVec3 TestNormal;
+                            if(Footprint.IsInsideOrOn(Trial)&&Hull.PhiWithNormal(Trial,TestNormal)<0.) Across=Push;
+                        }
                         const double Draw=FBearingPatch::LocalBend(Footprint,Local,Span,First,0.);
                         const V End=Local+Bearing*Draw;
                         Chaos::FVec3 Face;
@@ -4971,12 +5041,14 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                         Penetration=FMath::Max(Penetration,Need/Weight);
                     }
                 }
-                const double Blend=FMath::Max(Width,3.8*Penetration);
+                if(Penetration>First) Across=Push;
+                const double Blend=Across==Push?FMath::Max(Width,3.8*Penetration):Reach;
                 for(int i=Welded;i<Points.Num();++i) {
                     V& Vertex=Points[i];
                     const V Local=From+Frame.InverseTransformVectorNoScale(Vertex);
-                    Vertex+=Push*FBearingPatch::LocalBend(Footprint,Local,Blend,Penetration,0.);
+                    Vertex+=Across*FBearingPatch::LocalBend(Footprint,Local,Blend,Penetration,0.);
                 }
+                if(!Bracing) PadSeats.Add(FPadSeat{{Push,Plane},Contact,Box});
                 return;
             }
             for(int i=Welded;i<Points.Num();++i) {
@@ -5057,6 +5129,8 @@ static bool PalmContact(UPrimitiveComponent& Load,V Start,V Patch,double Knuckle
     }
     return true;
 }
+
+static bool CheckTrayFinger(FStreet& Rig);
 
 // Reuse the loose display after the pad checks. A loaded section
 // wider than the space between trays has a clear path to their rims.
@@ -5167,6 +5241,62 @@ bool CheckTraySleeve(FStreet& Rig)
             Turn,Loaded,After,Witness,Drift,int(Idle==Clear));
         Valid&=Loaded>=2&&After<.01&&Witness<.01&&Drift<.01&&Idle==Clear;
     }
+    // The wrist fits ahead of the lips while the flared pad meets
+    // only one tray. The lower shelves have no purchase on that pad.
+    for(double Side:{-1.,1.}) {
+        constexpr int Wrist=FSkinStrip::Forearm;
+        const FQuat Tilt=Rot(3.,-93.*Side,-.5*Side).Quaternion();
+        const V Origin(200.,0.,-144.),Base(140.,30.*Side,-123.);
+        const V Touch(Edge,184.*Side,Layout.Tray(2).Z);
+        const V Run=V(Edge+10.,Touch.Y,-28.)-Base;
+        const V Along=Run.GetSafeNormal(),Across=(Up^Along).GetSafeNormal(),Rise=Along^Across;
+        const V Socket=Tilt.RotateVector(Base-Origin);
+        TGuardValue<V> Grip(Rig.GripPatch,Touch);
+        Case->SetWorldLocationAndRotation(Root-Tilt.RotateVector(Origin),Tilt,false,nullptr,ETeleportType::TeleportPhysics);
+        TArray<V> Raw,Clear;
+        double Paid=0.;
+        for(int i=0;i<Rows;++i) {
+            const double T=FMath::Max(.0,double(i-Wrist)/(Rows-Wrist-1));
+            const V Hub=Base+Run*(FMath::Min(1.,double(i)/Wrist)+.10*T);
+            const double Span=FMath::Lerp(9.,.1,T)+17.*FMath::Sin(UE_DOUBLE_PI*T);
+            double Travel=0.;
+            for(int j=0;j<Pitch;++j) {
+                const double Angle=2.*UE_DOUBLE_PI*j/Pitch;
+                const V P=Hub+Span*(Across*FMath::Cos(Angle)+Rise*FMath::Sin(Angle));
+                Raw.Add(Tilt.RotateVector(P-Origin));
+                Travel=FMath::Max(Travel,Edge+.24-P.X);
+            }
+            Paid=FMath::Max(Paid,Travel);
+            for(int j=0;j<Pitch;++j) Clear.Add(Raw[i*Pitch+j]+Tilt.RotateVector(V(Travel,0.,0.)));
+        }
+        auto Seated=Raw,Idle=Clear;
+        SeatStroke(Rig,Rig.Player,Root,Seated,Pitch,Socket,Tilt.RotateVector(Along),Faces);
+        SeatStroke(Rig,Rig.Player,Root,Idle,Pitch,Socket,Tilt.RotateVector(Along),Faces);
+        int Loaded=0;
+        double After=0.,Witness=0.,Drift=0.;
+        VisitContactHulls(Case->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+            auto Depth=[&](const TArray<V>& Strip) {
+                double Cut=0.;
+                for(int k=0;k<Faces.Num();k+=3) {
+                    V Tri[3],Point;
+                    for(int j=0;j<3;++j) Tri[j]=Frame.InverseTransformPosition(Root+Strip[Faces[k+j]]);
+                    if(Bounds.Intersect(FBox(Tri,3))) Cut=ProbeTriangle(Hull,Tri[0],Tri[1],Tri[2],Point,Cut);
+                }
+                return Cut;
+            };
+            if(Depth(Raw)>.25) ++Loaded;
+            After=FMath::Max(After,Depth(Seated));
+            Witness=FMath::Max(Witness,Depth(Clear));
+        });
+        bool Fixed=true;
+        for(int i=0;i<Raw.Num();++i) {
+            if(i<Pitch) Fixed&=Seated[i]==Raw[i];
+            Drift=FMath::Max(Drift,V::Dist(Seated[i],Raw[i]));
+        }
+        UE_LOG(LogTemp,Display,TEXT("Tray flare %.0f loads %d depth %.4f witness %.4f drift %.4f paid %.4f idle %d"),
+            Side,Loaded,After,Witness,Drift,Paid,int(Idle==Clear));
+        Valid&=Fixed&&Loaded==1&&After<.01&&Witness<.01&&Drift<=Paid&&Idle==Clear;
+    }
     // A ray between shelves reaches the backing. Check both a pad
     // that fits and one which will catch the near edge on its way in.
     for(double Side:{-1.,1.}) {
@@ -5267,6 +5397,115 @@ bool CheckTraySleeve(FStreet& Rig)
         Valid&=Before>.5&&After<.01&&Reentry<.01&&Witness<.01&&Anchored&&Idle==Clear;
         Rig.Remove(Goods);
     }
+    // Two separated guard fragments bear on opposite sides of the
+    // same free pad. Sliding up the open crease clears both faces.
+    for(double Lead:{-1.,1.}) {
+        TGuardValue<UPrimitiveComponent*> Dropped(Rig.Held,nullptr);
+        TGuardValue<bool> Released(Rig.Player.Connected,false);
+        const V Origin=Root+Up*600.,Socket=V::ForwardVector*78.;
+        UPrimitiveComponent* Pair[2];
+        for(int k=0;k<2;++k) {
+            const double Side=k?-Lead:Lead;
+            const V N(0.,Side*FMath::Sqrt(.75),.5),Rise(0.,-.5*Side,FMath::Sqrt(.75));
+            FPart Chip;
+            Chip.Kind=FPart::Loose;
+            Chip.Finish=TEXT("repair_closed");
+            Chip.Size=V(12.,38.,66.);
+            Chip.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+            Chip.Center=Origin+Socket+V(146.,-.6*Side,-17.)-6.*N+19.*Rise;
+            Chip.Angle=FRotationMatrix::MakeFromXY(N,Rise).Rotator();
+            Pair[k]=Rig.Add(Chip);
+        }
+        TArray<V> Raw,Clear;
+        for(int i=0;i<Rows;++i) for(int j=0;j<Pitch;++j) {
+            const double X=3.5*i,Angle=2.*UE_DOUBLE_PI*j/Pitch;
+            const V P=Socket+V(X,16.*FMath::Cos(Angle),16.*FMath::Sin(Angle));
+            Raw.Add(P);
+            Clear.Add(P+Up*FMath::Clamp(.5*(X-63.),0.,16.));
+        }
+        auto Seated=Raw,Idle=Clear;
+        SeatStroke(Rig,Rig.Player,Origin,Seated,Pitch,Socket,V::ForwardVector,Faces);
+        SeatStroke(Rig,Rig.Player,Origin,Idle,Pitch,Socket,V::ForwardVector,Faces);
+        double Before[2]{},After[2]{},Witness=0.,Draw=0.;
+        for(int k=0;k<2;++k) {
+            VisitContactHulls(Pair[k]->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+                auto Check=[&](const TArray<V>& Strip,double& Worst) {
+                    for(int t=0;t<Faces.Num();t+=3) {
+                        V Tri[3],Point;
+                        for(int j=0;j<3;++j) Tri[j]=Frame.InverseTransformPosition(Origin+Strip[Faces[t+j]]);
+                        if(Bounds.Intersect(FBox(Tri,3))) Worst=ProbeTriangle(Hull,Tri[0],Tri[1],Tri[2],Point,Worst);
+                    }
+                };
+                Check(Raw,Before[k]);Check(Seated,After[k]);Check(Clear,Witness);
+            });
+            Rig.Remove(Pair[k]);
+        }
+        for(int i=0;i<Raw.Num();++i) Draw=FMath::Max(Draw,V::Dist(Seated[i],Raw[i]));
+        for(int i=0;i<Pitch;++i) Valid&=Seated[i]==Raw[i];
+        UE_LOG(LogTemp,Display,TEXT("Split sleeve %.0f before %.4f %.4f after %.4f %.4f witness %.4f draw %.4f idle %d"),
+            Lead,Before[0],Before[1],After[0],After[1],Witness,Draw,int(Idle==Clear));
+        Valid&=Before[0]>5.&&Before[1]>5.&&After[0]<.01&&After[1]<.01&&Witness<.01&&Draw<=16.&&Idle==Clear;
+    }
+    // Three loose faces close on one rounded pad. Each footprint
+    // spans less than 80 degrees of its own 120-degree sector.
+    // The common upward opening still gives the pad a clear route.
+    for(int Lead:{-1,1}) {
+        TGuardValue<UPrimitiveComponent*> Dropped(Rig.Held,nullptr);
+        TGuardValue<bool> Released(Rig.Player.Connected,false);
+        const V Origin=Root+Up*600.,Socket=V::ForwardVector*78.;
+        constexpr int CrownRow=42;
+        constexpr double Step=16./(Rows-1-CrownRow);
+        const V PadCentre=Origin+Socket+V::ForwardVector*(Step*CrownRow);
+        UPrimitiveComponent* Cheeks[3];
+        for(int k=0;k<3;++k) {
+            const double Angle=(Lead>0?k:2-k)*2.*UE_DOUBLE_PI/3.;
+            const V N(-FMath::Sqrt(.84)*FMath::Cos(Angle),FMath::Sqrt(.84)*FMath::Sin(Angle),.4);
+            FPart Chip;
+            Chip.Kind=FPart::Loose;
+            Chip.Finish=TEXT("repair_closed");
+            Chip.Size=V(10.,15.,14.);
+            Chip.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+            Chip.Center=PadCentre-N*18.;
+            Chip.Angle=FRotationMatrix::MakeFromXY(N,Up).Rotator();
+            Cheeks[k]=Rig.Add(Chip);
+        }
+        TArray<V> Raw,Clear;
+        for(int i=0;i<Rows;++i) for(int j=0;j<Pitch;++j) {
+            const double X=Step*(i-CrownRow),Angle=2.*UE_DOUBLE_PI*j/Pitch;
+            const double Ring=FMath::Max(i<CrownRow?8.:2.,FMath::Sqrt(FMath::Max(0.,256.-X*X)));
+            const V P=Socket+V(Step*i,Ring*FMath::Cos(Angle),Ring*FMath::Sin(Angle));
+            Raw.Add(P);
+            Clear.Add(P+Up*FMath::Clamp(.5*(X+55.),0.,16.));
+        }
+        auto Seated=Raw,Idle=Clear;
+        SeatStroke(Rig,Rig.Player,Origin,Seated,Pitch,Socket,V::ForwardVector,Faces);
+        SeatStroke(Rig,Rig.Player,Origin,Idle,Pitch,Socket,V::ForwardVector,Faces);
+        int Loaded=0;
+        double After=0.,Witness=0.,Draw=0.;
+        for(auto* Cheek:Cheeks) {
+            VisitContactHulls(Cheek->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+                auto Depth=[&](const TArray<V>& Strip) {
+                    double Worst=0.;
+                    for(int t=0;t<Faces.Num();t+=3) {
+                        V Tri[3],Point;
+                        for(int j=0;j<3;++j) Tri[j]=Frame.InverseTransformPosition(Origin+Strip[Faces[t+j]]);
+                        if(Bounds.Intersect(FBox(Tri,3))) Worst=ProbeTriangle(Hull,Tri[0],Tri[1],Tri[2],Point,Worst);
+                    }
+                    return Worst;
+                };
+                Loaded+=Depth(Raw)>1.;
+                After=FMath::Max(After,Depth(Seated));
+                Witness=FMath::Max(Witness,Depth(Clear));
+            });
+            Rig.Remove(Cheek);
+        }
+        for(int i=0;i<Raw.Num();++i) Draw=FMath::Max(Draw,V::Dist(Seated[i],Raw[i]));
+        for(int i=0;i<Pitch;++i) Valid&=Seated[i]==Raw[i];
+        UE_LOG(LogTemp,Display,TEXT("Three faces %d loaded %d after %.4f witness %.4f draw %.4f idle %d"),
+            Lead,Loaded,After,Witness,Draw,int(Idle==Clear));
+        Valid&=Loaded==3&&After<.01&&Witness<.01&&Draw<=16.&&Idle==Clear;
+    }
+    Valid&=CheckTrayFinger(Rig);
     Case->SetWorldTransform(Saved,false,nullptr,ETeleportType::TeleportPhysics);
     return Valid;
 }
@@ -5819,7 +6058,11 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
         // with reciprocal gain before the shared volume solve.
         const double HalfRun=S<.5?.25:(WristAt-.5)*.5;
         const double MidRun=S<.5?HalfRun:.5+HalfRun;
-        const double BandMass=(S<.5?.07*UpperRun:.054*LowerRun)/HalfRun;
+        // At full extension, share the same muscle profile between
+        // the two taut sections. Split its integral on either side
+        // of the elbow. The shorter forearm needs the higher crest.
+        constexpr double BandStock=.07*UpperRun+.054*LowerRun;
+        const double BandMass=.5*BandStock/HalfRun;
         const double AxialBand=BandMass*FMath::Square(FMath::Max(0.,1.-FMath::Square((S-MidRun)/HalfRun)));
         const double ThroatPull=FMath::Lerp(.07*Biceps+.054*Flexors,AxialBand,TendonDraw);
         const double Throat=R*(.183+.061*(1.-S)+Biceps*(.036+.029*Crush)+Flexors*.039
@@ -5839,12 +6082,17 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
         // The narrow wrist is already in Throat. Bearing compresses
         // the arm lengthwise. Preserve the section carrying the pad.
         const double Contour=1.+Bearing*(.16*Biceps+.087*Flexors-.145*Joint);
-        // A taut closed fist draws the compliant part of the pad off
-        // the wrist and into the knuckles. On the round cap z = Crown,
-        // area is proportional to 1-z^2 and the area-weighted mean of
-        // z^2 is 1/5. This transfers section without growing the cap.
-        // The same flare blends the heel, before the exact volume solve.
-        const double Fist=FMath::Sqrt(1.+FCreature::FFleshSeat::PadTravel*TendonDraw*(5.*Crown*Crown-1.));
+        // Keep the wrist section as the pad gathers. Its unloaded
+        // crown closes over a leading muscle belly. Under contact
+        // that belly spreads back along the pad. For u = Crown^2
+        // the section is weighted by 1-u. Mean u is 1/5 and mean
+        // u^2 is 3/35, so both contours carry the same volume.
+        constexpr double PadTravel=FCreature::FFleshSeat::PadTravel;
+        const double Ring=Crown*Crown;
+        const double Closed=1.-PadTravel+PadTravel*Ring*(1.+28./3.*Ring);
+        const double PressedArea=1.-PadTravel+5.*PadTravel*Ring;
+        const double Section=FMath::Lerp(Closed,PressedArea,FMath::SmoothStep(.0,PadTravel,Crush));
+        const double Fist=FMath::Sqrt(FMath::Lerp(1.,Section,TendonDraw));
         const double Girth=FMath::Lerp(Contour*Sleeve,Pad*Fist*FMath::Lerp(.672+.115*TendonLoad,1.09,Palm),Flare)*FMath::Max(.005,FMath::Cos(Angle))
             /FMath::Sqrt(1.-Load*FCreature::FFleshSeat::PadTravel);
         // The pad term above already spreads its share of a shortened
@@ -6516,7 +6764,9 @@ static void Grasp(FCreature& G,const FScan& Mantle,UPrimitiveComponent* Item,V N
         // A passing jamb must not hold the other fingers or the next pose.
         bool AtStop=Pressed||(FreeHand&&!Opening&&!PanelNormal.IsNearlyZero());
         V FingerStop=Stop;
-        if(Opening&&!Pressed&&G.Flexor.GripEnds) {
+        // A released guard opens along the same arc as a dropped
+        // load, but has no retained grip tips. Both can meet a lip.
+        if(Opening&&!Pressed) {
             FHitResult Edge;
             if(GripBarrier(G,nullptr,Tendon,Contact,Edge)) {
                 AtStop=true;
@@ -6582,10 +6832,16 @@ static void Grasp(FCreature& G,const FScan& Mantle,UPrimitiveComponent* Item,V N
             if(auto* Body=Obstacle->GetBodyInstance(NAME_None,true,Hit.GetItemIndex())) Bodies.AddUnique(Body);
         }
         constexpr int Count=Sections*Edges;
-        for(auto* Body:Bodies) VisitContactHulls(*Body,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+        // Opening over a second shard can bend a finger into a face
+        // it cleared on the way in. Recheck only earlier bodies for
+        // that finger, sliding along the last face it actually loaded.
+        int Recheck=0,Last[FClasp::Count]{};
+        for(int Pass=0;Pass<2;++Pass)
+        for(int b=0;b<(Pass?Recheck:Bodies.Num());++b) VisitContactHulls(*Bodies[b],[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
             const FBox Box=Bounds.TransformBy(Frame).ShiftBy(-Root);
             if(!Box.Intersect(HandBox)) return;
             for(int k=0;k<FClasp::Count;++k) {
+                if(Pass&&b>=Last[k]) continue;
                 auto Pad=MakeArrayView(P.GetData()+k*Count,Count);
                 double Deepest=0.;
                 FSkinPlane Wall{};
@@ -6599,6 +6855,27 @@ static void Grasp(FCreature& G,const FScan& Mantle,UPrimitiveComponent* Item,V N
                     Witness=Site;
                     Wall.Normal=Frame.TransformVectorNoScale(Face);
                     Wall.Height=(Site|Wall.Normal)-Gap;
+                }
+                // While the hand opens, the last strip can straddle a
+                // thin edge with both rings clear. Use the same faces
+                // the pad publishes, including the closing tip edge.
+                if(Opening&&Deepest==0.&&Box.Intersect(FBox(Pad.GetData(),Count))) {
+                    auto CheckPad=[&](const auto& Faces) {
+                        constexpr int PerDigit=6*(Sections-1)*Edges;
+                        for(int i=k*PerDigit;i<(k+1)*PerDigit;i+=3) {
+                            const V A=P[Faces[i]],B=P[Faces[i+1]],C=P[Faces[i+2]];
+                            const FBox Triangle(A.ComponentMin(B).ComponentMin(C),A.ComponentMax(B).ComponentMax(C));
+                            if(!Box.Intersect(Triangle)) continue;
+                            V Point;
+                            const double Cut=ProbeTriangle(Hull,Frame.InverseTransformPosition(Root+A),
+                                Frame.InverseTransformPosition(Root+B),Frame.InverseTransformPosition(Root+C),Point,-Deepest);
+                            if(Cut<=-Deepest) continue;
+                            Deepest=-Cut;
+                            Witness=Frame.TransformPosition(Point)-Root;
+                        }
+                    };
+                    if(Fresh) CheckPad(Indices);
+                    else CheckPad(Strands->GetProcMeshSection(2)->ProcIndexBuffer);
                 }
                 if(Deepest>=0.) continue;
                 if(Braced) {
@@ -6627,16 +6904,226 @@ static void Grasp(FCreature& G,const FScan& Mantle,UPrimitiveComponent* Item,V N
                     Moving[j]=Target;
                 }
                 FSkinPlane Stop;
-                if(!HoldSkinPatch(Hull,Bounds,MakeArrayView(Fixed),MakeArrayView(Moving),Stop,.02)) continue;
+                if(!HoldSkinPatch(Hull,Bounds,MakeArrayView(Fixed),MakeArrayView(Moving),Stop,.02)) {
+                    // A shelf can split the first ring itself. Let the
+                    // free digit slide against the same face as its
+                    // wrist. Spend at most half the ring thickness.
+                    if(!Opening||Pressed||Pass) continue;
+                    const V Hub=Frame.InverseTransformPosition(Wrist);
+                    if(!HoldSkinPatch(Hull,Bounds,MakeArrayView(&Hub,1),MakeArrayView(&Target,1),Stop,.02)) continue;
+                    const V Face=Frame.TransformVectorNoScale(Stop.Normal);
+                    double Low=DBL_MAX,Mean=0.;
+                    for(const V& Corner:Fixed) {
+                        const double Height=Corner|Stop.Normal;
+                        Low=FMath::Min(Low,Height);
+                        Mean+=Height;
+                    }
+                    const double Lift=Stop.Height-Low;
+                    if(Lift<=0.||Mean/Edges<Stop.Height) continue;
+                    for(V& Point:Pad) Point+=Face*Lift;
+                }
                 const V WallOut=Frame.TransformVectorNoScale(Stop.Normal);
                 const double Level=Stop.Height-(Frame.InverseTransformPosition(Root)|Stop.Normal);
-                if(!SeatFinger(Pad,WallOut,Level,Braced?PadNormals[k]:V::ZeroVector,Width)) continue;
+                if(!SeatFinger(Pad,WallOut,Level,(Braced||Pass)?PadNormals[k]:V::ZeroVector,Width)) continue;
+                if(b>0&&Opening&&!Pressed&&!Pass) {
+                    Last[k]=b;
+                    Recheck=FMath::Max(Recheck,b);
+                    PadNormals[k]=WallOut;
+                }
                 if(Braced) G.Flexor.GripEnds->Tip[k]=Pad.Last()+Root-Wrist;
             }
         });
     }
     Digits.PublishBundle(Strands,2,Sections,Edges,Fresh);
     if(!Fresh) Strands->SetMeshSectionVisible(2,true);
+}
+
+// During pickup the open fingers lead the wrist. Pass a real tray
+// corner through the last edge of the pad between two clear rings.
+static bool CheckTrayFinger(FStreet& Rig)
+{
+    auto* Case=Rig.Held;
+    const FStreet::FCaseLayout Layout(Rig.Parts.FindChecked(Case).Size);
+    auto Hand=MakeUnique<FCreature>(Rig.Player);
+    const auto* Sleeve=Hand->Tendon->GetProcMeshSection(0);
+    if(!Sleeve) return false;
+    Hand->Tendon=NewObject<Skin>(Rig.Pawn);
+    Hand->Tendon->SetWorldTransform(Rig.Player.Tendon->GetComponentTransform());
+    Hand->Tendon->SetProcMeshSection(0,*Sleeve);
+    Hand->Recovery=FCreature::ReturnTime;
+    Hand->Flexor.Palm=1.;
+    const auto& Mantle=Rig.LoadScan(Hand->Anatomy)[0];
+    constexpr int Pitch=FTendon::FingerSides,Count=Pitch*FTendon::FingerRows,First=2*Count;
+    auto Reach=[&]() {
+        Grasp(*Hand,Mantle,nullptr,V::ZeroVector);
+        const auto* MeshPad=Hand->Tendon->GetProcMeshSection(2);
+        TArray<V> Pad;
+        if(MeshPad&&MeshPad->bSectionVisible&&MeshPad->ProcVertexBuffer.Num()>=First+Count)
+            for(int j=0;j<Count;++j) Pad.Add(Hand->Tendon->GetComponentTransform().TransformPosition(
+                MeshPad->ProcVertexBuffer[First+j].Position));
+        return Pad;
+    };
+    Case->SetWorldLocation(Hand->Pos()+Up*800.,false,nullptr,ETeleportType::TeleportPhysics);
+    const auto Raw=Reach();
+    if(Raw.Num()!=Count) return false;
+    const V Tip=Raw.Last(),A=Raw[Count-2*Pitch+2],Middle=.5*(A+Tip);
+    V Wrist=V::ZeroVector;
+    for(int j=0;j<Pitch;++j) Wrist+=Raw[j]/Pitch;
+    const V Along=(A-Tip).GetSafeNormal();
+    const V In=V::VectorPlaneProject(Wrist-Tip,Along).GetSafeNormal();
+    if(In.IsZero()||Along.IsZero()) return false;
+    const V Front=(In+Along).GetSafeNormal(),Top=(In-Along).GetSafeNormal();
+    const FQuat Tilt=FRotationMatrix::MakeFromXZ(Front,Top).ToQuat();
+    const V Corner=Layout.Tray(2)+.5*V(Layout.TraySize().X,0.,Layout.TraySize().Z);
+    const V Origin=Middle+.4*(Front+Top)-Tilt.RotateVector(Corner);
+    Case->SetWorldLocationAndRotation(Origin,Tilt,false,nullptr,ETeleportType::TeleportPhysics);
+    const auto Seated=Reach();
+    if(Seated.Num()!=Count) return false;
+    const auto& Faces=Hand->Tendon->GetProcMeshSection(2)->ProcIndexBuffer;
+    double Gap=DBL_MAX,Before=0.,After=0.,Retreat=0.;
+    VisitContactHulls(*Case->GetBodyInstance(),[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+        for(V P:Raw) {
+            Chaos::FVec3 N;
+            Gap=FMath::Min(Gap,double(Hull.PhiWithNormal(Frame.InverseTransformPosition(P),N)));
+            Retreat=FMath::Max(Retreat,Corner.X-Frame.InverseTransformPosition(P).X);
+        }
+        auto Measure=[&](const TArray<V>& Pad,double& Depth) {
+            for(int j=0;j<Faces.Num();j+=3) {
+                if(Faces[j]<First||Faces[j]>=First+Count) continue;
+                V Tri[3],Point;
+                for(int k=0;k<3;++k) Tri[k]=Frame.InverseTransformPosition(Pad[Faces[j+k]-First]);
+                if(Bounds.Intersect(FBox(Tri,3))) Depth=ProbeTriangle(Hull,Tri[0],Tri[1],Tri[2],Point,Depth);
+            }
+        };
+        Measure(Raw,Before);
+        Measure(Seated,After);
+    });
+    bool Fixed=true;
+    for(int j=0;j<Pitch;++j) Fixed&=Raw[j]==Seated[j];
+    Case->SetWorldLocation(Origin-Front*(Retreat+.5),false,nullptr,ETeleportType::TeleportPhysics);
+    const bool Free=Reach()==Raw;
+    UE_LOG(LogTemp,Display,TEXT("Tray fingertip gap %.4f cut %.4f seated %.4f fixed %d free %d"),
+        Gap,Before,After,int(Fixed),int(Free));
+    if(!(Gap>0.&&Before>.25&&After<.01&&Fixed&&Free)) return false;
+
+    // The released pad initially clears one broken edge by half a
+    // centimetre. Bending over its neighbour puts that edge in play.
+    // Both contact planes support the wrist and the two plates are
+    // disjoint. Check the published strip in both registration orders.
+    Case->SetWorldLocation(Hand->Pos()+Up*800.,false,nullptr,ETeleportType::TeleportPhysics);
+    const V Back=(Wrist-Tip).GetSafeNormal();
+    const int EndRow=(FSkinStrip::ArmRows-1)*Mantle.Rims[0].Num();
+    const V Axis=V(Sleeve->ProcVertexBuffer[EndRow].Position).GetSafeNormal();
+    const V Across=(Back^FClasp(Axis).Around(2)).GetSafeNormal();
+    if(Across.IsZero()) return false;
+    bool Valid=true;
+    for(int Lead:{0,1}) {
+        UPrimitiveComponent* Pair[2];
+        FSkinPlane Face[2];
+        for(int k=0;k<2;++k) {
+            const int Slot=Lead^k;
+            const V Side=Slot?Across:-Across;
+            const V Wall=.4*Back+FMath::Sqrt(.84)*Side;
+            const V Rise=FMath::Sqrt(.84)*Back-.4*Side;
+            double Floor=DBL_MAX;
+            for(V P:Raw) Floor=FMath::Min(Floor,P|Wall);
+            Face[Slot]={Wall,Floor+(Slot?4.:-.5)};
+            const V EdgeStart=Tip-.6*Side;
+            const V EdgePoint=EdgeStart+Back*((Face[Slot].Height-(EdgeStart|Wall))/.4);
+            FPart Chip;
+            Chip.Kind=FPart::Loose;
+            Chip.Finish=TEXT("repair_closed");
+            Chip.Size=V(12.,72.,60.);
+            Chip.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+            Chip.Center=EdgePoint-6.*Wall+36.*Rise;
+            Chip.Angle=FRotationMatrix::MakeFromXY(Wall,Rise).Rotator();
+            Pair[Slot]=Rig.Add(Chip);
+        }
+        auto Witness=Raw;
+        const double Width=Hand->Radius()*.23*1.72;
+        const bool Fits=SeatFinger(Witness,Face[1].Normal,Face[1].Height+.02,V::ZeroVector,Width)&&
+            SeatFinger(Witness,Face[0].Normal,Face[0].Height+.02,Face[1].Normal,Width);
+        const auto Open=Reach();
+        double Cut[2]{},Left[2]{},Draw=0.,Proof=0.;
+        for(int k=0;k<2;++k) {
+            VisitContactHulls(Pair[k]->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+                auto Check=[&](const TArray<V>& Pad,double& Depth) {
+                    if(Pad.Num()!=Count) { Valid=false;return; }
+                    const auto& Triangles=Hand->Tendon->GetProcMeshSection(2)->ProcIndexBuffer;
+                    for(int t=0;t<Triangles.Num();t+=3) {
+                        if(Triangles[t]<First||Triangles[t]>=First+Count) continue;
+                        V Tri[3],Point;
+                        for(int j=0;j<3;++j) Tri[j]=Frame.InverseTransformPosition(Pad[Triangles[t+j]-First]);
+                        if(Bounds.Intersect(FBox(Tri,3))) Depth=ProbeTriangle(Hull,Tri[0],Tri[1],Tri[2],Point,Depth);
+                    }
+                };
+                Check(Raw,Cut[k]);Check(Open,Left[k]);Check(Witness,Proof);
+            });
+            Rig.Remove(Pair[k]);
+        }
+        for(int j=0;j<Open.Num();++j) {
+            if(j<Pitch) Valid&=Open[j]==Raw[j];
+            Draw=FMath::Max(Draw,V::Dist(Open[j],Raw[j]));
+        }
+        UE_LOG(LogTemp,Display,TEXT("Split pad %d cut %.4f %.4f left %.4f %.4f fits %d proof %.4f draw %.4f"),
+            Lead,Cut[0],Cut[1],Left[0],Left[1],int(Fits),Proof,Draw);
+        Valid&=Cut[0]<.001&&Cut[1]>2.&&Fits&&Proof<.001&&Left[0]<.01&&Left[1]<.01&&Draw<=Width;
+    }
+    // Keep the mounted case in place through the guard and its return.
+    // The dry aisle faces the incoming hand 19 degrees off square.
+    {
+        TGuardValue<UPrimitiveComponent*> Dropped(Rig.Held,nullptr);
+        auto Guard=MakeUnique<FCreature>(Rig.Player);
+        for(Skin** Layer:{&Guard->Hide,&Guard->Tendon,&Guard->Legs,&Guard->Ribbons,&Guard->Fibres}) {
+            auto* Surface=NewObject<Skin>(Rig.Pawn);
+            Surface->SetWorldTransform((*Layer)->GetComponentTransform());
+            *Layer=Surface;
+        }
+        FPart Rack;
+        Rack.Kind=FPart::Prop;
+        Rack.Finish=TEXT("display");
+        Rack.Size=Layout.S;
+        Rack.Angle=Rot(0.,-161.,0.);
+        Rack.Center=Guard->Pos()-Rack.Angle.RotateVector(V(161.35,83.58,-16.35));
+        const FStreet::FDisplay Empty;
+        auto* FixedRack=Rig.Add(Rack,V::ZeroVector,V::ZeroVector,&Empty);
+        const float Dt=1.f/24;
+        const float Window=Guard->ParryWindow(Rig.Tune.ParryTime);
+        const int HoldBeats=FMath::CeilToInt(Window/Dt);
+        for(int Beat=0;Beat<HoldBeats+6;++Beat) {
+            Guard->Parry=FMath::Max(0.f,Window-Beat*Dt);
+            Rig.Animate(*Guard,Dt);
+            const auto* Print=Guard->Tendon->GetProcMeshSection(2);
+            if(!Print||!Print->bSectionVisible||Print->ProcVertexBuffer.Num()!=Count*FTendon::Fingers) {
+                Valid=false;break;
+            }
+            if(Beat+1<HoldBeats) continue;
+            double BackCut=0.,TrayCut=0.,BaseCut=0.;
+            const int Thumb=(FTendon::Fingers-1)*Count;
+            VisitContactHulls(*FixedRack->GetBodyInstance(),[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+                const auto Local=Guard->Tendon->GetComponentTransform().GetRelativeTransform(Frame);
+                for(int j=0;j<Count;++j) {
+                    Chaos::FVec3 N;
+                    const V Site=Local.TransformPosition(Print->ProcVertexBuffer[Thumb+j].Position);
+                    const double Depth=-Hull.PhiWithNormal(Site,N);
+                    if(j<Pitch) BaseCut=FMath::Max(BaseCut,Depth);
+                    double& Load=Bounds.GetSize().Z>Layout.Step?BackCut:TrayCut;
+                    Load=FMath::Max(Load,Depth);
+                }
+            });
+            V Base=V::ZeroVector;
+            for(int j=0;j<Pitch;++j) Base+=V(Print->ProcVertexBuffer[Thumb+j].Position)/Pitch;
+            const auto& Pose=Guard->Tendon->GetComponentTransform();
+            FHitResult Lip;
+            const bool Blocked=GripBarrier(*Guard,nullptr,Pose.TransformPosition(Base),
+                Pose.TransformPosition(Print->ProcVertexBuffer[Thumb+Count-1].Position),Lip)&&Lip.GetComponent()==FixedRack;
+            UE_LOG(LogTemp,Display,TEXT("Guard return %d back %.4f tray %.4f base %.4f path %d ends %d"),
+                Beat+1-HoldBeats,BackCut,TrayCut,BaseCut,int(Blocked),int(Guard->Flexor.GripEnds.IsSet()));
+            Valid&=BackCut<.05&&TrayCut<.05;
+        }
+        Rig.Remove(FixedRack);
+    }
+    return Valid;
 }
 
 static void ReleaseReceiver(FCreature& G)
@@ -9841,6 +10328,9 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
         if(Review&&Demolition&&Local) UE_LOG(LogTemp,Display,
             TEXT("Shoulder drive %.2f mass %.2f lifted %.1f speed %.1f"),Time,Kg,Lifted,RamSpeed);
     }
+    // A released strike has already paid. Limit any remaining windup
+    // to the reserve left after the step, stance, roll and flight.
+    if(G.Charge>0.f) G.Charge=G.Energy>=10.f?FMath::Min(G.Charge,G.ChargeLimit()):0.f;
 }
 
 void FStreet::Eat(FCreature& G,FCreature& Target,float Dt,V Movement)
@@ -9889,7 +10379,7 @@ void FStreet::Eat(FCreature& G,FCreature& Target,float Dt,V Movement)
         G.Body->AddImpulse(BiteSpeed,NAME_None,true);
         G.Body->AddForce(BiteAcceleration,NAME_None,true);
     };
-    if(G.CarriesCore&&Target.Mass>0&&Target.Open()&&V::Dist(Target.Pos(),G.Pos())<G.Radius()+Target.Radius()+85 &&
+    if(G.CarriesCore&&Target.Mass>0&&Target.Open()&&V::Dist(Target.Pos(),G.Pos())<G.CaptureReach(Target)&&
         Trace(G.Pos(),Target.Pos(),0,G.Body).GetComponent()==Target.Body) {
         G.Grip=nullptr;G.Chew=0;
         // A visible heart can slip sideways faster than the mouth folds.
@@ -10047,7 +10537,7 @@ void FStreet::Eat(FCreature& G,FCreature& Target,float Dt,V Movement)
     // The gripped end elongates under tension and folds on closure.
     V Lip=G.Ingest-Out*Part.Size.GetMax()*.48;
     LoadTissue(Nearest,Lip,-Out,-Dt*FMath::Clamp(62.+Gap,.0,135.));
-    if(Gap>61) {G.Chew=0;return;}
+    if(Gap>FCreature::BiteGap) {G.Chew=0;return;}
     const float Before=G.Chew;
     G.Chew+=Dt;
     constexpr float Period=FCreature::BitePeriod;
@@ -10459,7 +10949,10 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
             if(Held==LaunchedDebris.Get()) LaunchedDebris.Reset();
             GripAge=GripRecoil=ThrowTime=0;
             Player.Flexor.GripEnds.Reset();
-            LiftSide=CameraMount;
+            // Commit the carrying side on pickup. Moving the mouse past
+            // the spine afterwards must not swap a loaded wrist.
+            const double FromSide=(Camera-P)|(Up^F);
+            LiftSide=Orbit()&&FMath::Abs(FromSide)>1.?(FromSide<0.?-1:1):CameraMount;
             UE_LOG(LogTemp,Display,TEXT("Raised %.1f kg of debris (%s)"),Held->GetMass(),*Parts[Held].Finish);
         }
     }
@@ -10481,9 +10974,8 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
         const double Drop=74.+FMath::Clamp(Radius*.43,0.,65.)-GuardHeight;
         const double CarryShare=Targeting()?FMath::SmoothStep(GuardRange,GuardRange+Drop,ThreatOffset.Size()):1.;
         const V GuardAxis=Flat(ThreatOffset).GetSafeNormal(1.e-6,F);
-        const V Bearing=CarryShare>=1.?F:CarryShare<=0.?GuardAxis:
+        V Bearing=CarryShare>=1.?F:CarryShare<=0.?GuardAxis:
             GuardAxis.RotateAngleAxis(CarryShare*FMath::FindDeltaAngleDegrees(GuardAxis.Rotation().Yaw,F.Rotation().Yaw),Up);
-        const double Turn=FMath::FindDeltaAngleDegrees(Offset.Rotation().Yaw,Bearing.Rotation().Yaw);
         TArray<FHitResult> LiftHits;
         FCollisionResponseParams Fixed(Held->GetCollisionResponseToChannels());
         Fixed.CollisionResponse.SetResponse(ECC_PhysicsBody,ECR_Ignore);
@@ -10500,6 +10992,25 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
             }
             return false;
         };
+        // A hand-sized piece rides on the side where the fingers
+        // closed. Wider or heavier loads settle over the stance. Turn
+        // through the existing lift arc, leaving the full wall sweep
+        // and the wrist's collision and acceleration limits in force.
+        const double Load=Held->GetMass()/(Player.PhysicalMass()+Held->GetMass());
+        const double Torso=Player.Radius();
+        const double OneHand=(1.-FMath::SmoothStep(.13,.5,Load))*
+            (1.-FMath::SmoothStep(.68*Torso,Torso,Radius));
+        if(!Targeting()&&OneHand>0.&&GripAge>0.f) {
+            // Even a pebble needs the elbow room in ExtentFor below.
+            // Project the offset from that same lever. Using the full
+            // bounding sphere alone oversteers a small load at a post.
+            const double ReachAtLift=Torso+42.+FMath::Max(.5*Torso,Radius);
+            const double Across=.68*Torso*LiftSide*OneHand*FMath::SmoothStep(.0,PalmCloseSeconds,double(GripAge));
+            const V Beside=Bearing.RotateAngleAxis(FMath::RadiansToDegrees(FMath::Asin(Across/ReachAtLift)),Up);
+            const V ToSide=Beside*ReachAtLift+Up*(GuardHeight+Drop)-Offset;
+            if(!Blocked(P+Offset,ToSide)) Bearing=Beside;
+        }
+        const double Turn=FMath::FindDeltaAngleDegrees(Offset.Rotation().Yaw,Bearing.Rotation().Yaw);
         // For a half turn either shoulder can lead. Check a short arc
         // at the actual carrying height before feeding a panel behind
         // a post. These sweeps choose the direction of effort only.
@@ -10520,7 +11031,6 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
             if(!ClearArc(Turn)&&ClearArc(Turn-FMath::Sign(Turn)*360.)) Stroke=-Stroke;
         }
         V Reach=Bearing.RotateAngleAxis(Stroke-Turn,Up);
-        const double Load=Held->GetMass()/(Player.PhysicalMass()+Held->GetMass());
         if(!CarryHeld) {
             if(!ThrowTime) ThrowAim=Orbit()?SightAim(Held->GetComponentLocation()):View.Vector();
             ThrowTime+=Dt;

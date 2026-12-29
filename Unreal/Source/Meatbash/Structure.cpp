@@ -127,9 +127,22 @@ bool FSite::RetireTrim(Batch* Concrete,Batch* Lenses,int32 Slot)
     if(Lens) {
         // Two banks share this one light. A second failure cannot
         // switch a dead circuit or either street light back on.
-        const bool Last=RetiredTrim.Contains(StockLensSlot[Slot==StockLensSlot[0]?1:0]);
+        const int32 OtherLens=StockLensSlot[Slot==StockLensSlot[0]?1:0];
+        const bool Last=RetiredTrim.Contains(OtherLens);
         StockLight->SetIntensity(Last?0.f:.5f*StockLight->Intensity);
         if(Last) StockLight->SetVisibility(false);
+        else if(Instances.IsValidIndex(OtherLens)&&Instances[OtherLens].Key==Lenses) {
+            // Centre the shared source on the surviving panel. Its capsule
+            // spans the diffuser and clears the glass by one centimetre.
+            FTransform Panel;
+            if(Lenses->GetInstanceTransform(Instances[OtherLens].Value,Panel,true)&&Panel.GetScale3D().GetMin()>.001) {
+                const V Extent=Panel.GetScale3D()*50.;
+                const V Below=Panel.GetLocation()-Panel.GetUnitAxis(EAxis::Z)*(Extent.Z+Extent.X+1.);
+                StockLight->SetWorldLocationAndRotation(Below,FRotationMatrix::MakeFromZ(Panel.GetUnitAxis(EAxis::Y)).Rotator());
+                StockLight->SetSourceRadius(float(Extent.X));
+                StockLight->SetSourceLength(float(2.*(Extent.Y-Extent.X)));
+            }
+        }
     }
     RetiredTrim.Add(Slot);
     return true;

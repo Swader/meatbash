@@ -1463,7 +1463,7 @@ FStreet::ESighting FStreet::WitnessSight(int WalkerId,V At,V Seen,float Dt) cons
         Watching=StageTime<AlarmAt&&Player.Charge<.36&&Range<1370;
     }
     if(!Watching&&(Dt<=0.||Range>=1320)) return ESighting::None;
-    const auto Sight=WitnessBarrier(At+Up*FPedestrian::SightHeight,Seen,0,Walker);
+    const auto Sight=WitnessBarrier(At+Up*FPedestrian::SightHeight,Seen,0,Walker.Body);
     if(Sight.bBlockingHit&&Sight.GetComponent()!=Player.Body&&Sight.GetComponent()!=Rival.Body)
         return ESighting::None;
     return Watching?ESighting::Watch:ESighting::Alarm;
@@ -1488,6 +1488,30 @@ FHitResult FStreet::WalkClearance(const FPedestrian& H,V P,V Goal,float& LaneWid
     if(!Test.bStartPenetrating||LaneWidth<=H.Body->GetScaledCapsuleRadius()) return Test;
     LaneWidth=H.Body->GetScaledCapsuleRadius();
     return SweepLane();
+}
+
+// Both the route forecast and the loaded step use the current support.
+// A boot standing in water has the same grip as one on a soaked road.
+float FStreet::PedestrianGrip(const FPedestrian& H) const
+{
+    float Film=Wet;
+    if(H.HasPose&&Film<1.f&&Tune.WetSlip>0.f&&!Bursts.IsEmpty()) {
+        int LoadedShoes=0,WetShoes=0;
+        const auto* Outfit=Scans.Find(H.Id);
+        for(int b=0;b<2;++b) if(const auto* Deck=H.Soles[b].Support.Get()) {
+            ++LoadedShoes;
+            V Tread=Deck->GetComponentTransform().TransformPosition(H.Soles[b].Local)-Up*(BootPivot*PedestrianHeight);
+            if(Outfit&&!Outfit->IsEmpty()&&(*Outfit)[0].Outsole[b].IsValid) {
+                const FScan& Scan=(*Outfit)[0];
+                const double Roll=H.FootPitch[b];
+                const double Station=Scan.AnkleLift(b,Roll).X+SoleStation(Scan,b,Roll);
+                Tread+=Rot(0.,H.FootYaw[b],0.).Vector()*(Station*PedestrianHeight);
+            }
+            for(const auto& Pool:Bursts) if(Pool.ContactCell(Tread)!=INDEX_NONE) {++WetShoes;break;}
+        }
+        if(WetShoes) Film=FMath::Lerp(Film,1.f,float(WetShoes)/float(LoadedShoes));
+    }
+    return 1.f-Film*.36f*Tune.WetSlip;
 }
 
 void FStreet::People(float Dt)
@@ -1621,7 +1645,6 @@ void FStreet::People(float Dt)
         }
         // Accelerate out of the startle. Rain reduces braking and limits
         // change of direction, so the planted foot can slide on a sharp turn.
-        const float Grip=PedestrianGrip();
         // Traction comes from the previous support. A free leg can
         // change its landing point in flight, not the runner's velocity.
         // Integrate the available grip over the shorter contact time.
@@ -1642,6 +1665,7 @@ void FStreet::People(float Dt)
             if(Review) UE_LOG(LogTemp,Display,TEXT("Tread change %.3f id %d foot %d %s"),
                 Time,PedestrianId,b,*GetNameSafe(Lock.Support.Get()));
         }
+        const float Grip=PedestrianGrip(H);
         const bool Supported=H.Soles[0].Support.IsValid()||H.Soles[1].Support.IsValid();
         const double Duty=FMath::Min(1.,2.*Gait.Stance(H.Speed));
         const double LoadTime=!H.HasPose||H.Speed==0.?Dt:Supported?Dt/Duty:0.;
@@ -5183,6 +5207,55 @@ bool FStreet::CheckSprint()
             Runner=MoveTemp(CrossingRun);
         };
         Lane->Camera=LaneStart+V::ForwardVector*3000.;
+        // Repeat one loaded turn with the water on or below the tread.
+        // Leave the raised fixture so the bed lies in the hydraulic range.
+        {
+            const V WetStart(LaneStart.X,LaneStart.Y,-3024.);
+            auto* RainTrack=PrepareShape(TEXT("Cube"),TEXT("cement"),WetStart-Up*108.,V(920.,570.,40.),Rot::ZeroRotator);
+            Solid(RainTrack,false);
+            TGuardValue<V> WetEye(Lane->Camera,WetStart+V::ForwardVector*3000.);
+            auto GripTrial=[&](float Saturation,bool FloodTurn,double UnderCm,float SlipSetting) {
+                ResetStride();
+                Runner.Last=WetStart;
+                Runner.Body->SetWorldLocation(WetStart);
+                Runner.Model->SetWorldLocation(WetStart-Up*88.);
+                Runner.Plants[0]=Runner.Plants[1]=WetStart-Up*88.;
+                Runner.Danger=WetStart-V::ForwardVector*600.;
+                for(int Beat=0;Beat<DiagonalHz/2&&!Runner.Soles[CrossingBoot].Support.IsValid();++Beat)
+                    Lane->People(DiagonalDt);
+                OK&=Runner.HasPose&&Runner.Soles[CrossingBoot].Support.Get()==RainTrack&&
+                    !Runner.Soles[1-CrossingBoot].Support.IsValid();
+                TGuardValue<float> RainTurn(Lane->Wet,Saturation);
+                TGuardValue<float> SlipTrial(Lane->Tune.WetSlip,SlipSetting);
+                if(FloodTurn) {
+                    const V FilmTread=Runner.Plants[CrossingBoot]-Up*(BootPivot*PedestrianHeight);
+                    auto& Puddle=Lane->Bursts.AddDefaulted_GetRef();
+                    Puddle.Origin=Flat(FilmTread);
+                    Puddle.Bed.Init(float(WetStart.Z-88.-UnderCm),FFlood::Cells);
+                    Puddle.H.Init(0.f,FFlood::Cells);
+                    Puddle.Qx=Puddle.Qy=Puddle.H;
+                    for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x)
+                        Puddle.H[FFlood::Source+y*FFlood::N+x]=4.f;
+                    OK&=FMath::Abs(FilmTread.Z-(WetStart.Z-88.))<.01&&
+                        (Puddle.ImmersionDepth(FilmTread,1.)>.9)==(UnderCm==0.);
+                }
+                Runner.Route=V::RightVector*(CrossingBoot?1.:-1.);
+                Runner.Decision=1.f;
+                const V IntoTurn=Runner.Heading*Runner.Speed;
+                Lane->People(DiagonalDt);
+                if(FloodTurn) Lane->Bursts.RemoveAt(Lane->Bursts.Num()-1,1,EAllowShrinking::No);
+                OK&=!Runner.Down&&Runner.Stumble<=0.&&Runner.Decision>0.f;
+                return Runner.Heading*Runner.Speed-IntoTurn;
+            };
+            const V DryStep=GripTrial(0.f,false,0.,1.f),StormStep=GripTrial(1.f,false,0.,1.f);
+            const V WaterStep=GripTrial(0.f,true,0.,1.f),UnderStep=GripTrial(0.f,true,24.,1.f);
+            const V FreeGrip=GripTrial(0.f,true,0.,0.f);
+            UE_LOG(LogTemp,Display,TEXT("Runner film %d Hz foot %d dry %.4f rain %.4f water %.4f under %.4f slip off %.4f"),
+                DiagonalHz,CrossingBoot,DryStep.Size(),StormStep.Size(),WaterStep.Size(),UnderStep.Size(),FreeGrip.Size());
+            OK&=StormStep.Size()>0.&&StormStep.Size()<DryStep.Size()&&StormStep.Equals(WaterStep,.001)&&
+                DryStep.Equals(UnderStep,.001)&&DryStep.Equals(FreeGrip,.001);
+            RainTrack->DestroyComponent();
+        }
         // Enter the last airborne stride with either shoe leading.
         // On a descent neither sole can stop the hips above the road.
         // Keep the flat take and the boot arc as independent controls.

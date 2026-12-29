@@ -302,12 +302,25 @@ void FFlood::Curl(float Dt,FReturnAir* AfterFlow)
         Advance(Rings[k]);
         if(Rings[k].Age>1.17f) Rings.RemoveAtSwap(k);
     }
+    for(int k=SurfacePrints.Num()-1;k>=0;--k) {
+        auto& A=SurfacePrints[k];
+        A.Age+=Dt;
+        if(A.PrintShare()<=0.f) SurfacePrints.RemoveAt(k,1,EAllowShrinking::No);
+    }
     for(int k=FallingFilm.Num()-1;k>=0;--k) {
         auto& A=FallingFilm[k];
         A.Age+=Dt;
-        if(!AirborneTail(*this,A)) FallingFilm.RemoveAt(k,1,EAllowShrinking::No);
+        if(!AirborneTail(*this,A)) {
+            KeepPrint(A);
+            FallingFilm.RemoveAt(k,1,EAllowShrinking::No);
+        }
     }
     AdvanceBreakers(Dt,0,AfterFlow);
+}
+
+void FFlood::KeepPrint(FBreaker& A)
+{
+    if(SurfacePrints.Num()<BreakerLimit&&A.PrintShare()>0.f) SurfacePrints.Add(MoveTemp(A));
 }
 
 void FFlood::EndBreaker(int k,V Tip,int i,bool Landing,float Dt,FReturnAir* AfterFlow)
@@ -323,6 +336,7 @@ void FFlood::EndBreaker(int k,V Tip,int i,bool Landing,float Dt,FReturnAir* Afte
     if(Landing&&Gravity*A.Age>A.Throw.Z) {
         A.ReturnedAt=A.Age;
         if(AirborneTail(*this,A)) FallingFilm.Add(MoveTemp(A));
+        else KeepPrint(A);
     }
     Breakers.RemoveAtSwap(k);
 }
