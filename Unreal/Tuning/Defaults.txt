@@ -1,0 +1,6 @@
+# Meatbash gameplay defaults. Omitted entries use the built-in values.
+# In the pause menu press M to edit. Bake to export all active defaults here.
+JointCrush = 0.95
+SkyPower = 1.65
+Exposure = -0.05
+ShopLight = 0.1

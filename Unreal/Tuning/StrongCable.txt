@@ -1,0 +1,2 @@
+# Retain a flexible signal wire under a load that tears the stock span free.
+CableLimit = 8

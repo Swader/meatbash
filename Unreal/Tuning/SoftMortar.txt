@@ -1,0 +1,2 @@
+# Use the same materials, creature and input. Only the work needed per volume of brick changes.
+BrickBonds = 0.015

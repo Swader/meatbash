@@ -1,0 +1,5597 @@
+#include "Simulation.h"
+#include "FractureBond.h"
+#include "ContactHull.h"
+#include "BracketLoad.h"
+#include "PhysicsProxy/SingleParticlePhysicsProxy.h"
+#include "Async/ParallelFor.h"
+#include "Misc/ScopeExit.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/PointLightComponent.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "PhysicsEngine/BodyInstance.h"
+#include "PhysicsEngine/BodySetup.h"
+
+// A planted hand can carry the weight and momentum of the torso.
+// Its share of the impulse cannot stop it faster than it arrived.
+static constexpr double LimbArrest(double ImpulseSpeed,double Closing)
+{
+    return ImpulseSpeed<Closing?ImpulseSpeed:Closing;
+}
+static_assert(LimbArrest(1771.,473.)==473.);
+static_assert(LimbArrest(970.,1500.)==970.);
+static_assert(LimbArrest(3200.,0.)==0.);
+
+// The reinforcing grid is embedded in the slab. Only draw broken ends
+// where a bar crosses an irregular rim. Its short hook turns with the body.
+template<typename LayersType>
+static void ReinforcingSteel(Skin* MeshBody,const FPart& Piece,const TArray<V>& Rim,
+                            FRandomStream& Noise,int Section,FSlabSteel& Grid,const LayersType& Layers)
+{
+    // Section the torn pour once at each bar depth. Even the unchipped
+    // polygon may taper to less than the usual 12 cm of embedment.
+    V Centre=V::ZeroVector;
+    for(const V& Corner:Rim) Centre+=Corner;
+    Centre/=Rim.Num();
+    using Plan=FVector2D;
+    TArray<TPair<Plan,Plan>> Cuts[2];
+    const double Depth=Piece.Size.X*.21;
+    for(int Side=0;Side<2;++Side) {
+        const double X=Side?Depth:-Depth;
+        for(const auto& Layer:Layers) for(int i=0;i+2<Layer.Faces.Num();i+=3) {
+            const V& A=Layer.Positions[Layer.Faces[i]];
+            const V& B=Layer.Positions[Layer.Faces[i+1]];
+            const V& C=Layer.Positions[Layer.Faces[i+2]];
+            const bool AB=(A.X<X)!=(B.X<X),AC=(A.X<X)!=(C.X<X);
+            if(!AB&&!AC) continue;
+            auto Cut=[&](V L,V R) {
+                const V D=FMath::Lerp(L,R,(X-L.X)/(R.X-L.X))-Centre;
+                return Plan(D.Y,D.Z);
+            };
+            Cuts[Side].Emplace(AB?Cut(A,B):Cut(B,C),AC?Cut(A,C):Cut(B,C));
+        }
+    }
+    // Preserve a buried pivot. On a thin corner move the whole bar
+    // to the nearest surviving section, one radius towards its hub.
+    auto Seat=[&](V Pivot) {
+        const auto& Pour=Cuts[Pivot.X>0.?1:0];
+        const Plan Ray(Pivot.Y-Centre.Y,Pivot.Z-Centre.Z);
+        bool Buried=true;
+        for(const auto& Edge:Pour) {
+            const double A=Ray^Edge.Key,B=Ray^Edge.Value;
+            if((A<0.)==(B<0.)) continue;
+            const double Hit=(Edge.Key^Edge.Value)/(B-A);
+            if(Hit>0.&&Hit<=1.) Buried=!Buried;
+        }
+        if(Buried) return Pivot;
+        Plan SeatPoint=Plan::ZeroVector;
+        double Best=DBL_MAX;
+        for(const auto& Edge:Pour) {
+            const Plan Near=FMath::ClosestPointOnSegment2D(Ray,Edge.Key,Edge.Value);
+            const double Gap=(Ray-Near).SizeSquared();
+            if(Gap<Best) {Best=Gap;SeatPoint=Near;}
+        }
+        const V Inside(0.,SeatPoint.X,SeatPoint.Y);
+        return V(Pivot.X,Centre.Y,Centre.Z)+Inside-Inside.GetClampedToMaxSize(FExposedBar::Radius);
+    };
+    TArray<V> P,Normals;
+    TArray<FVector2D> ST;
+    TArray<int32> Faces;
+    for(int k=0;k<Rim.Num();k++) {
+        const V A=Rim[k],B=Rim[(k+1)%Rim.Num()];
+        const V Side=B-A;
+        const int Across=FMath::Abs(Side.Y)>FMath::Abs(Side.Z)?1:2;
+        if(FMath::Abs(Side[Across])<31.) continue;
+        const V Out=Side^V::ForwardVector;
+        const V Axis=Across==1?Up*FMath::Sign(Out.Z):V::RightVector*FMath::Sign(Out.Y);
+        constexpr double Spacing=26.;
+        const double Start=FMath::Min(A[Across],B[Across]),End=FMath::Max(A[Across],B[Across]);
+        for(double Along=FMath::CeilToDouble(Start/Spacing)*Spacing;Along<End;Along+=Spacing) {
+            if(Noise.FRand()<.53f) continue;
+            const double T=(Along-A[Across])/Side[Across];
+            V Root=FMath::Lerp(A,B,T);
+            Root.X=Across==1?Depth:-Depth;
+            const V Pivot=Root-Axis*12.;
+            Root+=Seat(Pivot)-Pivot;
+            const double Length=Noise.FRandRange(24.,94.);
+            const V Twist=(Axis^V::ForwardVector);
+            const V Hook=V::ForwardVector*Noise.FRandRange(-.79,.79)+Twist*Noise.FRandRange(-.52,.52);
+            auto& Bar=Grid.Bars.AddDefaulted_GetRef();
+            constexpr int Sides=FExposedBar::Sides;
+            for(int j=0;j<FExposedBar::Rings;j++) {
+                const double U=double(j)/3.;
+                const double Flex=FMath::Max(0.,2*U-1.);
+                V At=Root+Axis*(Length*U-12)+Hook*(Flex*Flex*Length*.57);
+                Bar.Rest[j]=At;
+                V Normal=(Axis+Hook*(2.*Flex)).GetSafeNormal();
+                V L=(Normal^Twist).GetSafeNormal();
+                V H=Normal^L;
+                for(int s=0;s<Sides;s++) {
+                    const double Angle=2*PI*s/Sides;
+                    V D=L*FMath::Cos(Angle)+H*FMath::Sin(Angle);
+                    int Index=P.Num();
+                    const V Offset=D*(j==3?1.19:FExposedBar::Radius);
+                    Grid.Offsets.Add(At-Bar.Rest[0]+Offset);
+                    P.Add(At+Offset);
+                    Normals.Add(D);
+                    ST.Emplace(double(s)/Sides,U);
+                    if(j) {
+                        int Next=Index+(s==Sides-1?1-Sides:1);
+                        Faces.Append({Index-Sides,Index,Next-Sides,Next-Sides,Index,Next});
+                    }
+                }
+            }
+        }
+    }
+    if(!P.Num()) return;
+    MeshBody->CreateMeshSection(Section,P,Faces,Normals,ST,{},{},false);
+    Grid.Section=Section;
+    Grid.Normals=MoveTemp(Normals);
+}
+
+// Sample a torn face at the bed and head joints of the scan. The
+// underlying convex hull remains the envelope of the broken core.
+// The outside wythe loses only material inside that envelope.
+struct FCourseRim
+{
+    TArray<V> Front,Back;
+    TArray<double> Along;
+    struct FChip { double Scar,Draw; };
+    TArray<FChip> Missing;
+    TArray<double,TInlineAllocator<8>> Loss;
+    TArray<int32,TInlineAllocator<8>> Start;
+    static double RowsOnFace(const FPart& Piece) {
+        return FCString::Atoi(*Piece.Facing.Right(1))*(Piece.Finish==TEXT("brick")?112.:27.);
+    }
+    // A blown sash uncovers the side of the standing pier before
+    // the pier itself tears. Recess the beds and chipped headers into
+    // the reveal. Leave all four seams on the original contact prism.
+    static bool Reveal(const FPart& Piece,V A,V B,V Hub,TArray<V>& Points,TArray<V>& Normals,
+        TArray<FVector2D>& Tex,TArray<int32>& Faces)
+    {
+        if(FMath::Abs(B.Y-A.Y)>.001) return false;
+        const double Count=RowsOnFace(Piece);
+        const double First=(Piece.UV.A+(.5-A.Z/Piece.Size.Z)*Piece.UV.G)*Count;
+        const double Span=(A.Z-B.Z)*Piece.UV.G*Count/Piece.Size.Z;
+        if(FMath::Abs(Span)<1.2) return false;
+        const V Out=((B-A)^V::ForwardVector).GetSafeNormal();
+        const double Project=(Hub.Z-A.Z)/(B.Z-A.Z);
+        const double Air=FMath::Max(0.,(A-Hub)|Out);
+        const int Base=Points.Num();
+        constexpr double Depths[]={0.,.11,.36,.63,.91,1.};
+        constexpr int Width=UE_ARRAY_COUNT(Depths);
+        const double U=Piece.UV.B+(.5+A.Y/Piece.Size.Y)*Piece.UV.R;
+        auto Slice=[&](double T,bool Joint) {
+            const V At=FMath::Lerp(A,B,T);
+            // The whole slice stays inside the triangle A, B, Hub
+            // even on a narrow remnant beside an earlier breach.
+            const double Limit=T<=0.||T>=1.?0.:Air*.46*(T<Project?T/Project:(1.-T)/(1.-Project));
+            const int Course=FMath::FloorToInt(First+Span*T);
+            FRandomStream Grain(GetTypeHash(FMath::RoundToInt(4096.*U))^(uint32(Course)*0x9e3779b9u));
+            for(int j=0;j<Width;++j) {
+                V Q=At-V::ForwardVector*(Depths[j]*Piece.Size.X);
+                if(j&&j<Width-1) {
+                    const double Loss=Grain.FRandRange(.09,.76)+(Joint?Grain.FRandRange(.81,1.91):0.);
+                    Q-=Out*FMath::Min(Limit,Loss);
+                }
+                const int k=Points.Add(Q);
+                Tex.Emplace(Q.X/128.+Piece.UV.B,Q.Z/128.+Piece.UV.A);
+                Normals.Add(Out);
+                if(k>=Base+Width&&j) Faces.Append({k-Width-1,k-1,k,k-Width-1,k,k-Width});
+            }
+        };
+        Slice(0.,false);
+        const double Rows=FMath::Abs(Span);
+        const double Next=Span>0.?FMath::CeilToDouble(First)-First:First-FMath::FloorToDouble(First);
+        for(double Bed=Next;Bed<Rows-.15;Bed+=1.) if(Bed>.15) {
+            Slice((Bed-.115)/Rows,false);
+            Slice(Bed/Rows,true);
+            Slice((Bed+.115)/Rows,false);
+        }
+        Slice(1.,false);
+        for(int k=Base;k<Points.Num();++k) {
+            const int j=(k-Base)%Width;
+            const V Into=Points[k+(j+1<Width)]-Points[k-(j>0)];
+            const V Along=Points[k+Width<Points.Num()?k+Width:k]-Points[k>=Base+Width?k-Width:k];
+            Normals[k]=(Into^Along).GetSafeNormal(1.e-6,Out);
+        }
+        return true;
+    }
+    void Cut(const FPart& Piece,const FPart& Body,V Relative,V Middle,FRandomStream& Noise) {
+        const bool Brick=Piece.Finish==TEXT("brick");
+        const double Rows=RowsOnFace(Piece);
+        const double Units=Brick?70.:29.;
+        // A detached window member keeps its fired face and bond
+        // pattern even after the surrounding aperture is gone.
+        const bool ShedCourse=Brick&&(Body.Kind==FPart::Loose||Body.HasWindows());
+        Middle.X=.5*Piece.Size.X;
+        auto Position=[&](FVector2D Pt) {return V(Middle.X,(Pt.X-.5)*Piece.Size.Y,(Pt.Y-.5)*Piece.Size.Z);};
+        auto InBody=[&](V Q){
+            return FVector2D(.5+(Q.Y+Relative.Y)/Body.Size.Y,.5+(Q.Z+Relative.Z)/Body.Size.Z);
+        };
+        for(int i=0;i<Piece.Outline.Num();i++) {
+            Start.Add(Front.Num());
+            const V A=Position(Piece.Outline[i]),B=Position(Piece.Outline[(i+1)%Piece.Outline.Num()]);
+            Front.Add(A);Along.Add(0.);Missing.Add({0.,0.});
+            if(Piece.Kind==FPart::Wall&&!Piece.TornEdges.Contains(i)) continue;
+            // Contact hull divisions inside a bonded frame are neither
+            // cracks nor geometry we should pull apart.
+            if(Body.HasWindows()) {
+                bool Exterior=false;
+                for(int j=0;j<Body.Outline.Num();j++) {
+                    const auto Origin=Body.Outline[j],Direction=Body.Outline[(j+1)%Body.Outline.Num()]-Origin;
+                    if(FMath::Abs(Direction^(InBody(A)-Origin))<1.e-6&&FMath::Abs(Direction^(InBody(B)-Origin))<1.e-6) {
+                        Exterior=true; break;
+                    }
+                }
+                if(!Exterior) continue;
+            }
+            const auto& UV=Piece.UV;
+            const double DU=(B.Y-A.Y)/Piece.Size.Y*UV.R*Units;
+            const double DV=(A.Z-B.Z)/Piece.Size.Z*UV.G*Rows;
+            const bool Vertical=FMath::Abs(DV)>FMath::Abs(DU);
+            const double Pitch=Vertical?DV:DU;
+            if(FMath::Abs(Pitch)<1.2) continue;
+            const double Phase=Vertical?(UV.A+(.5-A.Z/Piece.Size.Z)*UV.G)*Rows:
+                                        (UV.B+(.5+A.Y/Piece.Size.Y)*UV.R)*Units;
+            const double Distance=FMath::Abs(Pitch);
+            const double First=Pitch>0.?FMath::CeilToDouble(Phase)-Phase:Phase-FMath::FloorToDouble(Phase);
+            const double Recess=Brick?(Vertical?17.6:8.1):8.6;
+            // Where a whole unit leaves a broken sill or head, the notch
+            // runs through the joint. Measure the course across the bed,
+            // not along the ray from the end of a long strip to its hub.
+            // A common fraction keeps both skins and the core on their
+            // original rays, including sloping beds and narrow remnants.
+            double RowLoss=0.;
+            if(ShedCourse&&Vertical&&Units*UV.R>0.) {
+                // A vertical tear can take the half brick projecting
+                // past a staggered head joint. Measure the loss across
+                // the row, so an oblique ray to the middle of a tall
+                // pier does not leave a straight strip of backing.
+                const double Reach=Middle.Y-A.Y-(Middle.Z-A.Z)*(B.Y-A.Y)/(B.Z-A.Z);
+                const double Header=.5*Piece.Size.Y/(Units*UV.R);
+                RowLoss=FMath::Min(.26,Header/FMath::Max(1.,FMath::Abs(Reach)));
+            } else if(ShedCourse&&!Vertical&&Rows*UV.G>0.) {
+                const double Rise=Middle.Z-A.Z-(Middle.Y-A.Y)*(B.Z-A.Z)/(B.Y-A.Y);
+                const double Height=Piece.Size.Z/(Rows*UV.G);
+                RowLoss=FMath::Min(.26,Height/FMath::Max(1.,FMath::Abs(Rise)));
+            }
+            // Small chips stay at the bed. Elsewhere half a brick has
+            // pulled away, leaving a short step at each course boundary.
+            double Prior=Noise.FRandRange(.04,.47);
+            for(double Joint=First;Joint<Distance-.14;Joint+=1.) {
+                if(Joint<.14) continue;
+                double Next=Noise.FRandRange(.04,.41);
+                if(Noise.FRand()<(Brick&&Vertical?.52f:.36f)) Next+=.59;
+                for(double Side:{-1.,1.}) {
+                    const double T=(Joint+.077*Side)/Distance;
+                    const V Edge=FMath::Lerp(A,B,T);
+                    const V In=Middle-Edge;
+                    // Keep the two ends of each brick in the same row.
+                    // A broken header leaves a recess through the bed.
+                    const double Scar=Side<0?Prior:Next;
+                    const double Draw=Scar>.5?RowLoss:0.;
+                    Missing.Add({Brick?Scar:0.,Draw});
+                    const double Chip=Recess*Scar;
+                    Front.Add(Edge+In*FMath::Clamp(Chip/FMath::Max(1.,In.Size()),Draw,.26));
+                    Along.Add(T);
+                }
+                Prior=Next;
+            }
+        }
+        Start.Add(Front.Num());
+    }
+
+    // The thin fired layer spalls farther back than the bed. The
+    // intact scan ends on that lip. Normals roll over it into the
+    // rough clay below. Share an eroded corner between adjacent cuts,
+    // keeping every endpoint of a bonded seam in its original place.
+    void BreakFace(const FPart& Piece,V Hub,TArray<V>& Rim,TArray<V>& Vert,TArray<V>& Normals,
+        TArray<FVector2D>& UVs,TArray<FVector2D>& Scars,TArray<int32>& Faces)
+    {
+        const int N=Piece.Outline.Num(),Count=Front.Num();
+        FRandomStream Grain(GetTypeHash(Piece.Size)^GetTypeHash(Piece.UV.ToFColor(false))^0xe7d25);
+        Hub.X=.5*Piece.Size.X;
+        const double Depth=FMath::Min(Piece.Size.X*.18,Piece.Finish==TEXT("brick")?5.8:3.7);
+        auto Add=[&](V At,V Normal,double Dust,double Grit) {
+            Vert.Add(At);Normals.Add(Normal);
+            UVs.Emplace(1.-Piece.UV.B-(.5+At.Y/Piece.Size.Y)*Piece.UV.R,
+                Piece.UV.A+(.5-At.Z/Piece.Size.Z)*Piece.UV.G);
+            Scars.Emplace(Dust,Grit);
+        };
+        Vert.Reset(1+2*Count);Normals.Reset(1+2*Count);
+        UVs.Reset(1+2*Count);Scars.Reserve(1+2*Count);Faces.Reset(9*Count);
+        Add(Hub,V::ForwardVector,0.,0.);
+        auto Broken=[&](int i){return Start[i+1]-Start[i]>1;};
+        for(int i=0;i<N;i++) {
+            const bool Corner=Broken(i)&&Broken((i+N-1)%N);
+            const double Lost=Corner?Depth*Grain.FRandRange(.72,1.58):0.;
+            Loss.Add(Lost);
+            if(Corner) {
+                const V In=Hub-Front[Start[i]];
+                Rim[i]+=In.GetClampedToMaxSize(FMath::Min(.21*In.Size(),Lost*.66));
+            }
+            double Cut=Grain.FRandRange(.13,.96);
+            for(int k=Start[i];k<Start[i+1];k++) {
+                V& Edge=Front[k];
+                const bool End=k==Start[i];
+                const V Arm=Edge-Hub;
+                const double Reach=Arm.Size();
+                const V Out=Arm.GetSafeNormal();
+                if(!End) Cut=.51*Cut+.49*Grain.FRand();
+                const double Break=End?Lost:Depth*(.061+1.46*Cut*Cut);
+                const double Bite=FMath::Min(.23*Reach,Break);
+                const double Chip=FMath::Min(Piece.Size.X*.38,
+                    FMath::Min(Depth,Bite*Grain.FRandRange(.41,1.22))+Piece.Size.X*.25*FMath::Square(Missing[k].Scar));
+                Edge-=Out*Bite+V::ForwardVector*Chip;
+                const double Width=FMath::Min(Reach*.24,Depth*(1.12+Cut*1.93));
+                const V Inner=Hub+Out*(Reach-Bite-Width);
+                const double Roll=FMath::Atan2(Chip,Width);
+                const double Dust=Chip/Depth;
+                Add(Inner,V::ForwardVector,0.,0.);
+                Add(Edge,V::ForwardVector*FMath::Cos(Roll)+Out*FMath::Sin(Roll),Dust,Cut*Dust);
+                const int a=1+k*2,b=1+((k+1)%Count)*2;
+                Faces.Append({0,b,a, a,b,b+1, a,b+1,a+1});
+            }
+        }
+    }
+
+    // A course can lose a large piece of its bed behind a fairly intact
+    // fired face. Trace the rear cut independently and keep the vertices
+    // on that cut for the strip of aggregate between the two surfaces.
+    void BreakBed(const FPart& Piece,V Hub,const TArray<V>& Bevel,FRandomStream& Noise,
+        TArray<V>& Vert,TArray<V>& Normals,TArray<FVector2D>& UVs,TArray<int32>& Faces)
+    {
+        const int N=Piece.Outline.Num(),Count=Front.Num();
+        check(Count>N&&Start.Num()==N+1&&Bevel.Num()==2*N);
+        const double Depth=FMath::Min(7.7,.28*Piece.Size.X);
+        Hub.X=-Piece.Size.X*.5;
+        Back.Reserve(Count);
+        for(int i=0;i<N;i++) {
+            const V A=Bevel[i+N],B=Bevel[N+(i+1)%N];
+            const V Inward=Hub-A;
+            const double Break=FMath::Min(.22*Inward.Size(),Loss[i]*.79);
+            Back.Add(A+Inward.GetClampedToMaxSize(Break)+V::ForwardVector*(Break*.43));
+            double Flake=.47;
+            for(int k=Start[i]+1;k<Start[i+1];k++) {
+                V Edge=FMath::Lerp(A,B,Along[k]);
+                Flake=.49*Flake+.51*Noise.FRand();
+                const V In=Hub-Edge;
+                const double Bite=Depth*(.13+1.52*Flake*Flake+1.21*Missing[k].Scar);
+                const double Run=In.Size();
+                Edge+=In.GetSafeNormal()*FMath::Clamp(Bite,Run*Missing[k].Draw,Run*.29);
+                Edge.X+=FMath::Min(.36*Piece.Size.X,Depth*(Flake*Noise.FRandRange(.32,1.14)+.73*Missing[k].Scar));
+                Back.Add(Edge);
+            }
+        }
+        check(Back.Num()==Count);
+        Vert.Reset(1+2*Count);Normals.Reset(1+2*Count);
+        UVs.Reset(1+2*Count);Faces.Reset(9*Count);
+        auto Add=[&](V At,V Normal) {
+            Vert.Add(At);Normals.Add(Normal);UVs.Emplace(At.Y/227.,-At.Z/227.);
+        };
+        Add(Hub,-V::ForwardVector);
+        for(int k=0;k<Count;k++) {
+            const V Edge=Back[k];
+            const V Arm=V(0.,Edge.Y-Hub.Y,Edge.Z-Hub.Z);
+            const double Width=FMath::Min(Arm.Size()*.32,Depth*Noise.FRandRange(.45,1.66));
+            const V Out=Arm.GetSafeNormal();
+            V Foot=Edge-Out*Width;
+            Foot.X=Hub.X+FMath::Min(Edge.X-Hub.X,Width*.22)*Noise.FRandRange(.17,.71);
+            const double Roll=FMath::Atan2(Edge.X-Foot.X,Width);
+            Add(Foot,(Out*(.19*Roll)-V::ForwardVector).GetSafeNormal());
+            Add(Edge,Out*FMath::Sin(Roll)-V::ForwardVector*FMath::Cos(Roll));
+            const int a=1+k*2,b=1+((k+1)%Count)*2;
+            Faces.Append({0,a,b, a,b+1,b, a,a+1,b+1});
+        }
+    }
+};
+
+// The tempered storefront and its preview share both rings of the
+// fracture. Laminated side panes may have a shorter, irregular rim.
+static void ShopStar(const TArray<FVector2D>& Rim,FVector2D Focus,FRandomStream& Noise,
+                     TFunctionRef<void(TArray<FVector2D>)> Emit)
+{
+    TArray<FVector2D,TInlineAllocator<16>> Inner,Outer;
+    for(const auto& Pt:Rim) {
+        Inner.Add(FMath::Lerp(Focus,Pt,Noise.FRandRange(.19,.36)));
+        Outer.Add(FMath::Lerp(Focus,Pt,Noise.FRandRange(.54,.77)));
+    }
+    for(int i=0;i<Rim.Num();i++) {
+        const int j=(i+1)%Rim.Num();
+        Emit({Focus,Inner[i],Inner[j]});
+        Emit({Inner[i],Outer[i],Outer[j],Inner[j]});
+        Emit({Outer[i],Rim[i],Rim[j],Outer[j]});
+    }
+}
+
+static int PaneDivisions(double Span) {return FMath::Clamp(FMath::CeilToInt32(Span/79.),1,4);}
+
+// Limit the effect of a broken rim on either polished face to two
+// degrees, including at the tip of a very narrow wedge.
+static V GlassCorner(V Normal)
+{
+    const V Axis(Normal.X,0.,0.);
+    return (Axis+(Normal-Axis).GetClampedToMaxSize(.035)).GetSafeNormal();
+}
+
+// A further cut replaces these components. Rebar flex only updates
+// vertices on the non-colliding steel section. Keep glazed bays on
+// the normal path until the last pane is gone.
+static bool LoosePrism(const FPart& Piece)
+{
+    return Piece.Kind==FPart::Loose&&Piece.Outline.Num()>=3&&
+        (Piece.Finish==TEXT("asphalt")||Piece.Finish==TEXT("ph_aggregate")||
+         Piece.Finish==TEXT("brick")||Piece.Finish==TEXT("ph_edge")||
+         Piece.Finish==TEXT("cement")||(Piece.HasWindows()&&!Piece.GlazedBays));
+}
+
+TArray<Skin*,TInlineAllocator<8>> FStreet::PrepareWalls(TConstArrayView<FPart> Pieces)
+{
+    if(Pieces.IsEmpty()) return {};
+    if(Pieces[0].Kind!=FPart::Hanging) {
+        // A window reveal needs several convex hulls per piece.
+        // On plain walls the join pays off only in larger bursts.
+        if(Pieces.Num()<3||(Pieces.Num()<8&&!Pieces.ContainsByPredicate(
+            [](const FPart& Piece){return Piece.HasWindows();}))) return {};
+        if(Pieces.ContainsByPredicate([](const FPart& Piece){return !LoosePrism(Piece);})) return {};
+    }
+    TArray<UBodySetup*> Pending;
+    TArray<Skin*,TInlineAllocator<8>> Faces;
+    Pending.Reserve(Pieces.Num());
+    Faces.Reserve(Pieces.Num());
+    for(const auto& Piece:Pieces) Faces.Add(WallMesh(Piece,nullptr,&Pending));
+    CookBays(Pending);
+    return Faces;
+}
+
+Skin* FStreet::WallMesh(const FPart& Body,Skin* Existing,TArray<UBodySetup*>* PendingBays)
+{
+    check(!PendingBays||(!Existing&&(Body.Kind==FPart::Hanging||LoosePrism(Body))));
+    TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_Street_WallMesh);
+    const double Start=FPlatformTime::Seconds();
+    using UV=FVector2D;
+    // Prepare all surfaces before publishing the render and physics state.
+    Skin* M=Existing;
+    if(!M) {
+        M=NewObject<Skin>(Pawn);
+        M->SetMobility(EComponentMobility::Movable);
+        M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        M->bUseComplexAsSimpleCollision=false;
+        M->SetWorldLocationAndRotation(Body.Center,Body.Angle);
+    }
+    // An irregular piece can expose the same stone on its face, rim
+    // and back. Submit those triangles together without changing their
+    // individual normals, projection, or the collision hull.
+    struct FLayer {
+        UMaterialInterface* Finish;
+        TArray<V> Positions,Directions;
+        TArray<UV> UVs,Beds;
+        TArray<int32> Faces;
+        int FacetVertices=0;
+    };
+    TArray<FLayer,TInlineAllocator<3>> Layers;
+    TArray<TArray<V>> Convex;
+    TArray<V> SteelRim;
+    FRandomStream SteelNoise;
+    auto SectionOfWall=[&](const FPart& P) {
+        const V Relative=Body.Angle.UnrotateVector(P.Center-Body.Center);
+        auto Submit=[&](UMaterialInterface* Material,TArray<V>& Positions,TArray<V>& Normals,TArray<UV>& Tex,TArray<int32>& Faces,bool Clay=false,TArray<UV> Beds={},bool Independent=false) {
+            if(Clay) {
+                // Both projections are fixed in the fragment. Preserve
+                // the bed height from the parent scan through later splits.
+                Beds.Reserve(Positions.Num());
+                const double Courses=FCourseRim::RowsOnFace(P);
+                for(const V& Point:Positions) {
+                    const double Row=Courses>0.?(P.UV.A+(.5-Point.Z/P.Size.Z)*P.UV.G)*Courses:
+                        (P.UV.A+.5*P.UV.G)*112.-Point.Z/8.4;
+                    Beds.Emplace(.5*P.Size.X-Point.X,Row);
+                }
+            }
+            if(!Relative.IsZero()) for(auto& Point:Positions) Point+=Relative;
+            for(auto& Layer:Layers) if(Layer.Finish==Material) {
+                const int Offset=Layer.Positions.Num();
+                Layer.FacetVertices=Independent?Layer.FacetVertices+Positions.Num():0;
+                Layer.Positions.Append(Positions); Layer.Directions.Append(Normals);
+                Layer.UVs.Append(Tex); Layer.Beds.Append(Beds);
+                for(int Index:Faces) Layer.Faces.Add(Offset+Index);
+                return;
+            }
+            const int FacetVertices=Independent?Positions.Num():0;
+            Layers.Add({Material,MoveTemp(Positions),MoveTemp(Normals),MoveTemp(Tex),MoveTemp(Beds),MoveTemp(Faces),FacetVertices});
+        };
+        TArray<V> Hull;
+        const int N=P.Outline.Num();
+        const bool Window=P.Glazing();
+        // A released shop fragment carries only the laminate. Its
+        // position in the sign or sill band of the fitted atlas cannot
+        // turn either face or the cut through its thickness into metal.
+        const bool Glass=Window&&P.Kind==FPart::Loose&&
+            (P.Finish==TEXT("sash")?!Body.HasWindows():P.Facing.IsEmpty());
+        const bool Chipped=P.Kind==FPart::Wall&&!P.TornEdges.IsEmpty();
+        // A building releases its window steel at the fasteners. The
+        // saved loose rail still has the same section as its mounting.
+        const bool FrameRail=P.Finish==TEXT("wroughtIron")&&Sites.IsValidIndex(P.Site)&&!Sites[P.Site].WindowRails.IsEmpty();
+        const bool Stone=!Window&&((P.Kind==FPart::Loose&&!FrameRail)||Chipped)&&(P.Size.X>12||(!P.Facing.IsEmpty()&&P.Size.X>7));
+        const bool Faced=!P.Facing.IsEmpty();
+        const bool Joined=Faced&&(Body.HasWindows()||Chipped);
+        const bool Bonded=Stone&&!Faced&&!Chipped&&P.Area()>12700;
+        // Paint changes the scan on the street face, not the broken core.
+        // Keep the contact taper of a loose shop wedge when the lips spall.
+        const bool Pour=Stone&&!Faced&&P.Finish==TEXT("cement");
+        const bool BrokenPour=Pour&&Bonded;
+        const bool Infill=Stone&&!Faced&&P.ShopInfill();
+        const bool Concrete=Pour||Infill;
+        const bool Tapered=Stone&&P.Kind==FPart::Loose&&!Bonded&&!Pour&&!Faced;
+        const bool Masonry=Stone&&(P.Finish==TEXT("brick")||P.Finish==TEXT("ph_edge"));
+        const bool FiredClay=Masonry&&P.Finish==TEXT("brick");
+        const bool BrickJamb=P.Kind==FPart::Wall&&Faced&&P.Finish==TEXT("brick");
+        // Keep the broken faces within the original fracture planes.
+        // Scaling each corner independently used to recess the end of
+        // a long beam by half a metre and leave the ridge outside Chaos.
+        TArray<V> Rim,Bevel;
+        // The fracture runs all the way through the finish. Hold the
+        // sampled outlines until the aggregate strip joins both faces.
+        TArray<V> UpperLip,LowerLip;
+        TArray<int,TInlineAllocator<12>> EdgeStart;
+        V Centre=V::ZeroVector;
+        for(auto C:P.Outline) Centre+=V(0,(C.X-.5)*P.Size.Y,(C.Y-.5)*P.Size.Z);
+        Centre/=N;
+        FCourseRim Courses;
+        const bool Torn=Stone&&Faced;
+        const double Depth=Bonded?FMath::Min(3.9,.146*P.Size.X):0.;
+        FRandomStream Rough(GetTypeHash(P.UV.ToFColor(false))^GetTypeHash(P.Size));
+        // Local chips must not change the stream that locates the
+        // rear contact ring of an infill panel.
+        FRandomStream PaintChips(Rough.GetInitialSeed()^0x2E965EB3);
+        // A 9 mm shop cut is a single transmitting quad. Share each
+        // cut's area between both faces and the two ends of the edge.
+        // As on a chipped sash, the polished centre retains its normal.
+        const double LipShare=Glass&&P.Finish!=TEXT("sash")?.25*P.Size.X/FMath::Max(.01,P.Area()):0.;
+        auto& Pits=Infill?PaintChips:Rough;
+        for(int Side:{1,-1}) {
+            const double Split=Pour?Rough.FRandRange(16.,33.):Stone&&!Joined?Rough.FRandRange(5.5,15.):0.;
+            const double Shoulder=Chipped&&Concrete?0.:FMath::Min(.196,Split/FMath::Max(P.Size.Y,P.Size.Z));
+            TArray<V> Vert,Normals;
+            TArray<UV> Coords,Scars;
+            TArray<int32> Indices;
+            for(auto C:P.Outline) {
+                V A(P.Size.X*Side*.5,(C.X-.5)*P.Size.Y,(C.Y-.5)*P.Size.Z);
+                Hull.Add(A);
+                if(Stone) {
+                    if(Side>0) Rim.Emplace(P.Size.X*Rough.FRandRange(-.21,.21),A.Y,A.Z);
+                    // Keep the entire fired face at its original scale. Chipping
+                    // the backing must never stretch mortar across the cut.
+                    if(!Faced||Side<0) {
+                        A.Y=FMath::Lerp(A.Y,Centre.Y,Shoulder);
+                        A.Z=FMath::Lerp(A.Z,Centre.Z,Shoulder);
+                    }
+                    A.X-=Side*Depth;
+                    Bevel.Add(A);
+                } else if(Glass&&P.Finish==TEXT("sash")) {
+                    // Chip both faces back to the cut. The reflective
+                    // facet remains visible head-on, inside the hull.
+                    const double Inset=FMath::Min(.14,2.4/FMath::Max(P.Size.Y,P.Size.Z));
+                    A.Y=FMath::Lerp(A.Y,Centre.Y,Inset);
+                    A.Z=FMath::Lerp(A.Z,Centre.Z,Inset);
+                    Bevel.Add(A);
+                }
+                Vert.Add(A);Normals.Add(V(Side,0,0));
+                if((Side>0&&(!Masonry||Faced))||Window) Coords.Emplace(1-(P.UV.B+C.X*P.UV.R),P.UV.A+(1-C.Y)*P.UV.G);
+                else Coords.Emplace(A.Y/227.,-A.Z/227.);
+            }
+            if(LipShare>0.) for(int i=0;i<N;++i) {
+                // Add the two adjacent outward normals weighted by the
+                // lengths of their cuts. Opposite caps share the rim.
+                const V Chord=Vert[(i+1)%N]-Vert[(i+N-1)%N];
+                Normals[i]=GlassCorner(Normals[i]+(Chord^V::ForwardVector)*LipShare);
+            }
+            for(int i=1;i<N-1;i++) {
+                Indices.Append({0,Side>0?i+1:i,Side>0?i:i+1});
+            }
+            if(Torn&&Side>0) {
+                Courses.Cut(P,Body,Relative,Centre,Rough);
+                Courses.BreakFace(P,Centre,Rim,Vert,Normals,Coords,Scars,Indices);
+            }
+            if(Torn&&Side<0&&Courses.Front.Num()>N)
+                Courses.BreakBed(P,Centre,Bevel,Rough,Vert,Normals,Coords,Indices);
+            if(Concrete&&!Joined) {
+                // The original pour is continuous across the face. Let the
+                // perimeter crumble, leaving local troughs and lifted flecks
+                // rather than dividing the slab into regular surface tiles.
+                TArray<V>& BrokenEdge=Side>0?UpperLip:LowerLip;
+                // Both lips and the aggregate strip use the same cuts.
+                // Count once, then fill the original streams in order.
+                if(Side>0) {
+                    EdgeStart.Add(0);
+                    for(int i=0;i<N;++i) {
+                        const int Steps=Chipped&&!P.TornEdges.Contains(i)?1:
+                            FMath::Clamp(FMath::CeilToInt32(V::Dist(Rim[i],Rim[(i+1)%N])/9.),2,57);
+                        EdgeStart.Add(EdgeStart.Last()+Steps);
+                    }
+                }
+                const int Knots=EdgeStart.Last();
+                BrokenEdge.Reserve(Knots);
+                Vert.Reset(2*Knots+1);Normals.Reset(2*Knots+1);
+                Coords.Reset(2*Knots+1);Indices.Reset(9*Knots);
+                const V Hub=Centre+V(Side*P.Size.X*.5,0,0);
+                auto Point=[&](V A,V Normal) {
+                    Vert.Add(A); Normals.Add(Normal);
+                    if(Side>0) Coords.Emplace(1.-P.UV.B-(.5+A.Y/P.Size.Y)*P.UV.R,P.UV.A+(.5-A.Z/P.Size.Z)*P.UV.G);
+                    else Coords.Emplace(A.Y/227.,-A.Z/227.);
+                };
+                Point(Hub,V(Side,0,0));
+                for(int i=0;i<N;i++) {
+                    const int j=(i+1)%N,Offset=Side>0?0:N;
+                    const int Steps=EdgeStart[i+1]-EdgeStart[i];
+                    double SplitDepth=Pits.FRand();
+                    for(int k=0;k<Steps;k++) {
+                        const double T=double(k)/Steps;
+                        const V Edge=FMath::Lerp(Bevel[i+Offset],Bevel[j+Offset],T);
+                        const V In=Centre-V(0,Edge.Y,Edge.Z);
+                        SplitDepth=.68*SplitDepth+.32*Pits.FRand();
+                        const double LipSpan=In.Size();
+                        const double Notch=k?FMath::Min(P.Size.X*.72,LipSpan*.41)*
+                            FMath::Square(SplitDepth)*Pits.FRandRange(.23,1.31):0.;
+                        const V Scar=Edge+In.GetSafeNormal()*Notch-
+                            V(Side*FMath::Min(.18*P.Size.X,Notch*Pits.FRandRange(.16,.78)),0,0);
+                        BrokenEdge.Add(Scar);
+                        // A through-depth break can spall back by a slab thickness.
+                        // A longer floor span doesn't broaden that fracture.
+                        double LipStart=.59+.18*SplitDepth;
+                        if(BrokenPour&&LipSpan-Notch>P.Size.X)
+                            LipStart=FMath::Max(LipStart,1.-P.Size.X/(LipSpan-Notch));
+                        const V Inset=FMath::Lerp(Hub,Scar,LipStart);
+                        Point(V(Side*(P.Size.X*.5-.24*SplitDepth),Inset.Y,Inset.Z),V(Side,0,0));
+                        Point(Scar,BrokenPour?V::ZeroVector:(V(Side,0,0)-In.GetSafeNormal()*(.09+.21*SplitDepth)).GetSafeNormal());
+                    }
+                }
+                for(int i=0;i<BrokenEdge.Num();i++) {
+                    const int a=1+i*2,b=1+((i+1)%BrokenEdge.Num())*2;
+                    if(BrokenPour) {
+                        // Follow the existing lip along the cut and up the spall.
+                        const V LipChord=Vert[b+1]-BrokenEdge[i?i-1:Knots-1];
+                        Normals[a+1]=((Vert[a+1]-Vert[a])^LipChord).GetSafeNormal(1.e-8,V::ForwardVector)*Side;
+                    }
+                    if(Side>0) Indices.Append({0,b,a, a,b,b+1, a,b+1,a+1});
+                    else Indices.Append({0,a,b, a,b+1,b, a,a+1,b+1});
+                }
+            } else if(Bonded) {
+                // Crushed concrete can still hang together on the reinforcement.
+                // Recess the cracks into the surface, then allow another impact
+                // to divide this same polygon into independently carried masses.
+                FPart Layer=P;
+                for(int i=0;i<N;i++) Layer.Outline[i]=UV(Vert[i].Y/P.Size.Y+.5,Vert[i].Z/P.Size.Z+.5);
+                Vert.Reset();Normals.Reset();Coords.Reset();Indices.Reset();
+                int Width=FMath::Clamp(FMath::CeilToInt(P.Size.Y/(Masonry?62.:92.)),2,8);
+                int Height=FMath::Clamp(FMath::CeilToInt(P.Size.Z/(Masonry?39.:86.)),2,8);
+                for(const auto& Tile:Layer.Divide(Width,Height,Rough)) {
+                    V Origin=P.Angle.UnrotateVector(Tile.Center-P.Center);
+                    double Tilt=Rough.FRandRange(-.03,.03);
+                    V Core=V::ZeroVector;
+                    for(auto Pin:Tile.Outline) Core+=V(0,(Pin.X-.5)*Tile.Size.Y,(Pin.Y-.5)*Tile.Size.Z);
+                    Core/=Tile.Outline.Num();
+                    const double Lip=Rough.FRandRange(.037,.129);
+                    int First=Vert.Num();
+                    for(int i=0;i<Tile.Outline.Num();i++) {
+                        UV Corner=Tile.Outline[i];
+                        V D(0,(Corner.X-.5)*Tile.Size.Y,(Corner.Y-.5)*Tile.Size.Z);
+                        V A=Origin+D;
+                        A.X=Side*(.5*P.Size.X-Depth);
+                        V B=Origin+FMath::Lerp(D,Core,Lip);
+                        B.X=Side*(.5*P.Size.X-FMath::Clamp(.72-Tilt*D.Z+Rough.FRandRange(-.84,.84),0.,Depth*.74));
+                        Vert.Append({A,B});
+                        Normals.Append({(V(Side*.56,0,0)+D.GetSafeNormal()).GetSafeNormal(),V(Side,0,-Tilt*Side).GetSafeNormal()});
+                        UV U=Side>0&&!Masonry?UV(1-(Tile.UV.B+Corner.X*Tile.UV.R),Tile.UV.A+(1-Corner.Y)*Tile.UV.G):
+                            UV(A.Y/227.,-A.Z/227.);
+                        Coords.Append({U+UV(.009,.013),U});
+                        int X=First+2*i,Y=First+2*((i+1)%Tile.Outline.Num());
+                        if(Side>0) Indices.Append({X,X+1,Y,Y,X+1,Y+1});
+                        else Indices.Append({X,Y,X+1,Y,Y+1,X+1});
+                        if(i>=2) Indices.Append({First+1,Side>0?X+1:X-1,Side>0?X-1:X+1});
+                    }
+                }
+            }
+            bool BackOfSign=Window&&Side<0&&P.UV.A+P.UV.G*.5<.32;
+            FString Finish=Side>0||Window||P.Finish==TEXT("cement")?P.Finish:TEXT("brick");
+            // The solid head retains the opaque elevation from the closed
+            // building. Only the thin pane needs the translucent scan.
+            if(Side>0&&!Window&&Finish.EndsWith(TEXT("_pane"))) Finish.LeftChopInline(5);
+            if(P.Site>=0&&Finish==Sites[P.Site].Top&&P.Kind!=FPart::Wall)
+                Finish+=TEXT("_cold");
+            if(Side>0&&P.Kind==FPart::Floor&&Sites.IsValidIndex(P.Site)&&Sites[P.Site].IsRoof(P))
+                Finish=Sites[P.Site].RoofSurface;
+            if(Side<0&&(P.Finish==TEXT("asphalt")||P.Finish==TEXT("ph_aggregate"))) Finish=TEXT("ph_aggregate");
+            if(BackOfSign) Finish=TEXT("iron");
+            if(Glass) Finish=TEXT("shard");
+            if(Masonry) {
+                // A fired face, dusty backing and mortar edge survive on
+                // different sides of each broken piece.
+                const uint32 Variation=GetTypeHash(P.Size);
+                if(Side<0) Finish=Variation%2?TEXT("ph_brickgrit"):TEXT("ph_edge");
+                else if(P.Finish==TEXT("brick")&&Variation%5<2) Finish=TEXT("ph_brickgrit");
+            }
+            if(Infill&&Side<0) Finish=TEXT("ph_aggregate");
+            if(Stone&&!Chipped&&Finish==TEXT("cement")) Finish=Side<0?TEXT("ph_aggregate"):TEXT("ph_slab");
+            if(Faced&&!Glass) {
+                if(Side>0) Finish=P.Kind==FPart::Wall?P.Facing:P.Facing+TEXT("_cold");
+                else Finish=P.Glazing()?TEXT("iron"):TEXT("brick");
+            }
+            // The inside of a broken section exposes backing and broken
+            // mortar. Only the original exterior carries the facade scan.
+            const bool Backing=FiredClay&&(Side<0||!Faced);
+            if(Backing) {
+                Finish=TEXT("ClayCore");
+                for(int i=0;i<Vert.Num();i++)
+                    Coords[i]=UV(Vert[i].Y,-Vert[i].Z)/128.+UV(P.UV.B,P.UV.A);
+            }
+            Submit(Surface(Finish),Vert,Normals,Coords,Indices,Backing,MoveTemp(Scars));
+        }
+        TArray<V> Edges,Normals;
+        TArray<UV> Coords;
+        TArray<int32> Indices;
+        if(Concrete) {
+            // Eight triangles per step less four at the ends. An
+            // uncut edge uses a single quad with four vertices.
+            int Points=0,Refs=0;
+            for(int i=0;i<N;++i) {
+                const int Steps=EdgeStart[i+1]-EdgeStart[i];
+                Points+=Steps==1?4:24*Steps-12;
+                Refs+=Steps==1?6:24*Steps-12;
+            }
+            Edges.Reserve(Points);Normals.Reserve(Points);Coords.Reserve(Points);Indices.Reserve(Refs);
+        }
+        TArray<TPair<int,V>,TInlineAllocator<2>> SashRays;
+        auto GlassFacet=[&](V L,V R,V Tip) {
+            const V Slope=((Tip-L)^(R-L)).GetSafeNormal();
+            if(Slope.IsZero()) return;
+            const int At=Edges.Num();
+            Edges.Append({L,R,Tip});
+            Normals.Append({Slope,Slope,Slope});
+            Coords.Append({UV(0,0),UV(1,0),UV(1,1)});
+            Indices.Append({At,At+1,At+2});
+        };
+        for(int i=0;i<N;i++) {
+            int j=(i+1)%N, Base=Edges.Num();
+            const bool Cut=Torn&&Courses.Start[i+1]-Courses.Start[i]>1;
+            if(Cut||(Stone&&(Chipped?P.TornEdges.Contains(i):!Joined))) {
+                // Each broken edge exposes two uneven slopes and a chipped ridge.
+                auto Face=[&](V A,V B,V C) {
+                    int k=Edges.Num();
+                    V Normal=((C-A)^(B-A)).GetSafeNormal();
+                    Edges.Append({A,B,C});Normals.Append({Normal,Normal,Normal});
+                    // Project along the dominant plane. A common origin prevents
+                    // the same fleck of aggregate repeating on every triangle.
+                    const V Major=Normal.GetAbs();
+                    auto Grain=[&](V Q) {
+                        const UV Plane=Major.Z>Major.Y&&Major.Z>Major.X?UV(Q.X,Q.Y):
+                            Major.Y>Major.X?UV(Q.X,Q.Z):UV(Q.Y,Q.Z);
+                        return Plane/128.+UV(P.UV.B,P.UV.A);
+                    };
+                    Coords.Append({Grain(A),Grain(B),Grain(C)});
+                    Indices.Append({k,k+1,k+2});
+                };
+                if(Cut) {
+                    // Carry the stepped exterior to the unbroken core
+                    // through a separate band of fresh aggregate.
+                    const int End=Courses.Start[i+1];
+                    V Prev=Rim[i],Back=Courses.Back[Courses.Start[i]];
+                    for(int k=Courses.Start[i];k<End;k++) {
+                        const V A=Courses.Front[k],B=Courses.Front[(k+1)%Courses.Front.Num()];
+                        const double T=k+1==End?1.:Courses.Along[k+1];
+                        V Ridge=FMath::Lerp(Rim[i],Rim[j],T);
+                        if(k+1<End) {
+                            const auto& Missing=Courses.Missing[k+1];
+                            const double Jitter=Rough.FRandRange(1.,6.);
+                            const double CentreDepth=FMath::Lerp(Courses.Back[k+1].X,B.X,.56);
+                            Ridge.X=FMath::Clamp(CentreDepth+.24*Ridge.X+(Jitter-3.5)*.49,
+                                Courses.Back[k+1].X+.03*P.Size.X,B.X-.03*P.Size.X);
+                            // Break out a pocket behind each exposed
+                            // brick. Leave the two end points shared
+                            // with the next edge of this piece.
+                            const double Setback=FMath::Min(P.Size.X*.44,18.3)*
+                                (.95*Missing.Scar+.33*Rough.FRandRange(.05,1.));
+                            const V Toward=Centre-V(0,Ridge.Y,Ridge.Z);
+                            const double Run=Toward.Size();
+                            Ridge+=Toward.GetClampedToMaxSize(FMath::Clamp(Setback,Run*Missing.Draw,.34*Run));
+                        }
+                        Face(A,B,Ridge);
+                        Face(A,Ridge,Prev);
+                        const V Next=Courses.Back[(k+1)%Courses.Back.Num()];
+                        Face(Back,Ridge,Next);Face(Back,Prev,Ridge);
+                        Back=Next;Prev=Ridge;
+                    }
+                    continue;
+                }
+                // The concrete core crumbles behind the surface lip.
+                // Two independent fracture paths join the finished faces
+                // to the exposed aggregate. Sample the full perimeter in
+                // local space so a dislodged slab keeps its break pattern.
+                const int Samples=Concrete?EdgeStart[i+1]-EdgeStart[i]:
+                    FMath::Clamp(FMath::CeilToInt32(V::Dist(Rim[i],Rim[j])/13.),2,57);
+                V Top=Bevel[i],Bottom=Bevel[i+N];
+                double TopLoss=.46,BottomLoss=.39;
+                V Prev=Rim[i],B=Bevel[i],D=Bevel[i+N];
+                double Scar=0.,Fault=0.;
+                for(int s=1;s<=Samples;s++) {
+                    const double U=Concrete?double(s)/Samples:s==Samples?1.:(s+Rough.FRandRange(-.34,.34))/Samples;
+                    const V A=B,C=D;
+                    if(Concrete) {
+                        const int Next=(EdgeStart[i]+s)%UpperLip.Num();
+                        B=UpperLip[Next];
+                        D=LowerLip[Next];
+                    } else {
+                        B=FMath::Lerp(Bevel[i],Bevel[j],U);
+                        D=FMath::Lerp(Bevel[i+N],Bevel[j+N],U);
+                    }
+                    V Ridge=FMath::Lerp(Rim[i],Rim[j],U);
+                    if(s<Samples) {
+                        // Fracture runs along strata until a pocket of
+                        // aggregate breaks out. Vary spacing independently
+                        // of depth, and stay inside the parent polygon.
+                        Scar=Scar*.61+FMath::Square(double(Rough.FRand()))*.39;
+                        Fault=.72*Fault+Rough.FRandRange(-.12,.12);
+                        // On a tapered wedge both the lip and the ridge
+                        // are contact points. Cut toward the centre instead
+                        // of lifting the crag beyond the convex surface.
+                        if(!Tapered||!Concrete) Ridge.X=FMath::Clamp(Ridge.X+Fault*P.Size.X,-.36*P.Size.X,.36*P.Size.X);
+                        // Keep the meander in the surviving core. The two
+                        // lips lose different amounts of the original pour.
+                        if(BrokenPour) Ridge.X=FMath::Lerp(D.X,B.X,.5+Ridge.X/P.Size.X);
+                        const V Inward=Centre-V(0,Ridge.Y,Ridge.Z);
+                        const double Recess=FMath::Min(P.Size.X*.29,9.)*Scar;
+                        Ridge+=Inward.GetClampedToMaxSize(Recess);
+                    }
+                    if(Concrete) {
+                        auto Lip=[&](V Outer,double& Loss,double Side) {
+                            if(s==Samples) return Outer;
+                            // One face can shell off while the other
+                            // keeps a sharp tongue of cement. Stay
+                            // inside the original support prism.
+                            Loss=.54*Loss+.46*Rough.FRand();
+                            V Crag=FMath::Lerp(Outer,Ridge,.81-.58*Loss);
+                            if(Tapered) return Crag;
+                            const double Flake=.47-.34*Loss*Rough.FRandRange(.56,1.26);
+                            // Stop at the actual chip. Reaching back up to
+                            // the original face folds the strip inside out.
+                            Crag.X=FMath::Lerp(Ridge.X,BrokenPour?Outer.X:Side*.5*P.Size.X,2.*Flake);
+                            return Crag;
+                        };
+                        const V LastTop=Top,LastBottom=Bottom;
+                        Top=Lip(B,TopLoss,1.);
+                        Bottom=Lip(D,BottomLoss,-1.);
+                        if(s<Samples) {Face(A,B,Top);Face(C,Bottom,D);}
+                        if(s>1) {Face(A,Top,LastTop);Face(C,LastBottom,Bottom);}
+                        Face(LastTop,Top,Ridge);Face(LastTop,Ridge,Prev);
+                        Face(LastBottom,Ridge,Bottom);Face(LastBottom,Prev,Ridge);
+                    } else {
+                        Face(A,B,Ridge);Face(A,Ridge,Prev);
+                        Face(C,Ridge,D);Face(C,Prev,Ridge);
+                    }
+                    Prev=Ridge;
+                }
+                continue;
+            }
+            if(Glass&&P.Finish==TEXT("sash")) {
+                const V A=Hull[i]*V(0.,1.,1.),B=Hull[j]*V(0.,1.,1.);
+                // The crack changes direction through the thickness.
+                // Keep both lips on the polygon and terminate the ridge
+                // at the shared corner. The facets catch light in turn.
+                const int Steps=FMath::Clamp(FMath::CeilToInt(V::Dist(A,B)/10.),1,14);
+                V Prev=A;
+                for(int Step=1;Step<=Steps;++Step) {
+                    const double U=double(Step)/Steps;
+                    V Ridge=Step==Steps?B:FMath::Lerp(A,B,U);
+                    if(Step<Steps) Ridge.X=P.Size.X*Rough.FRandRange(-.35,.35);
+                    Rim.Add(Ridge);
+                    const int End=Step*2<=Steps?i:j;
+                    if(Step==Steps/2+1) {
+                        if(P.TornEdges.Contains(i)) SashRays.Emplace(i,Prev);
+                        else {
+                            GlassFacet(Bevel[i],Bevel[j],Prev);
+                            GlassFacet(Prev,Bevel[j+N],Bevel[i+N]);
+                        }
+                    }
+                    GlassFacet(Bevel[End],Ridge,Prev);
+                    GlassFacet(Prev,Ridge,Bevel[End+N]);
+                    Prev=Ridge;
+                }
+                continue;
+            }
+            if(BrickJamb&&!P.TornEdges.Contains(i)&&
+                FCourseRim::Reveal(P,Hull[i],Hull[j],Centre,Edges,Normals,Coords,Indices)) continue;
+            Edges.Append({Hull[i],Hull[j],Hull[j+N],Hull[i+N]});
+            V Normal=((Hull[j]-Hull[i])^V::ForwardVector).GetSafeNormal();
+            if(Glass) {
+                // Both 90 degree joints bisect the polished face and
+                // the rough split. The lip rolls through its true normal
+                // at mid-thickness without opening a gap in either cap.
+                const V Front=(Normal+V::ForwardVector).GetSafeNormal();
+                const V Rear=(Normal-V::ForwardVector).GetSafeNormal();
+                Normals.Append({Front,Front,Rear,Rear});
+            } else for(int k=0;k<4;k++) Normals.Add(Normal);
+            double U=V::Dist(Hull[i],Hull[j])/91.;
+            Coords.Append({UV(0,0),UV(U,0),UV(U,.31),UV(0,.31)});
+            Indices.Append({Base,Base+1,Base+2,Base,Base+2,Base+3});
+        }
+        // CompactJoint keeps the original UV frame. Fit the actual
+        // inset corners, including their offset inside that frame.
+        // The two edges must follow different axes and close exactly
+        // at the fourth corner, allowing only clipping roundoff.
+        // A single broken core tapers from its ridge to the two lips.
+        // Extruding its full outline jams adjoining pieces together at
+        // the fracture. Composite faces have their own load envelope.
+        bool Rectangular=false;
+        if(!Existing&&!Tapered&&N==4) {
+            const double Roundoff=64.*DBL_EPSILON*FMath::Max(P.Size.Y,P.Size.Z);
+            V Along=Hull[1]-Hull[0],Rise=Hull[3]-Hull[0];
+            if(FMath::Abs(Along.Y)<FMath::Abs(Along.Z)) Swap(Along,Rise);
+            Rectangular=FMath::Abs(Along.Y)>Roundoff&&FMath::Abs(Rise.Z)>Roundoff&&
+                FMath::Abs(Along.Z)<=Roundoff&&FMath::Abs(Rise.Y)<=Roundoff&&
+                (Hull[2]-Hull[0]).Equals(Along+Rise,Roundoff);
+            if(Rectangular) {
+                const FBox ContactBox(Hull);
+                const V Widths=ContactBox.GetSize();
+                auto& Box=M->GetBodySetup()->AggGeom.BoxElems.Emplace_GetRef(Widths.X,Widths.Y,Widths.Z);
+                Box.Center=Relative+ContactBox.GetCenter();
+            }
+        }
+        // A broken mortar bed exposes more grey backing than fired clay.
+        const uint32 Grade=GetTypeHash(P.Size)%9;
+        const TCHAR* Edge=Masonry?(Grade<3?TEXT("ph_brickgrit"):Grade<7?TEXT("ph_edge"):TEXT("ph_aggregate")):
+            (Stone?(Grade<3?TEXT("ph_aggregate"):TEXT("ph_edge")):TEXT("cement"));
+        if(Joined) Edge=Stone?TEXT("ph_brickgrit"):TEXT("iron");
+        if(Faced&&P.Finish==TEXT("ph_edge")) Edge=TEXT("ph_edge");
+        if(FiredClay||BrickJamb) Edge=TEXT("ClayCore");
+        if(P.Finish==TEXT("asphalt")||P.Finish==TEXT("ph_aggregate")) Edge=TEXT("ph_aggregate");
+        else if(P.BulkDensity>0.&&!P.Masonry()) Edge=TEXT("iron");
+        // The rough bevel transmits through the thickness.
+        // On an entirely broken rim every edge uses Face with its own
+        // three corners. Intact reveals and clipped walls may share them.
+        Submit(Surface(Glass?TEXT("splitGlass"):Window?TEXT("iron"):Edge),Edges,Normals,Coords,Indices,
+            FiredClay||BrickJamb,{},Stone&&!Joined&&!Chipped);
+        // Narrow, closed air fissures catch light on opposite slopes.
+        // On a seated pane the long lines are the actual shared edges
+        // of the cells that will separate. Each branch stays in a
+        // convex cell and is cut from the same material after release.
+        if((Glass&&P.Finish==TEXT("sash"))||(Window&&P.Kind==FPart::Wall&&!P.Scars.IsEmpty())) {
+            Edges.Reset();Normals.Reset();Coords.Reset();Indices.Reset();
+            // The crushed lip scatters along the two primary rays. Move
+            // the existing front and back slopes here, leaving the rest
+            // of the bevel translucent as the pieces turn.
+            if(!SashRays.IsEmpty()) {
+                // Both clear faces were submitted together. Each split lip
+                // keeps its three boundary edges, including the entire cap
+                // seam. The small chip is recessed towards the ridge within
+                // the glass, so it cannot change the rigid contact envelope.
+                const auto* ClearFace=Surface(TEXT("shard"));
+                auto& Cap=Layers.FindByPredicate([&](const FLayer& L){return L.Finish==ClearFace;})->Directions;
+                const int FirstCap=Cap.Num()-2*N;
+                const double FaceArea=FMath::Max(.01,P.Area());
+                auto ChipLip=[&](int a,int b,V Tip) {
+                    const V L=Bevel[a],R=Bevel[b];
+                    V Chip=(L+R+Tip)/3.;
+                    Chip.X+=(Tip.X-L.X)*.12;
+                    GlassFacet(L,R,Chip);
+                    GlassFacet(R,Tip,Chip);
+                    GlassFacet(Tip,L,Chip);
+                    // Carry the projected chip area into the adjoining
+                    // clear corners. The thin front and deep back of the
+                    // same break scatter different amounts of the view.
+                    const V Tilt=((Tip-L)^(R-L))*V(0.,.5,.5)/FaceArea;
+                    Cap[FirstCap+a]+=Tilt;
+                    Cap[FirstCap+b]+=Tilt;
+                };
+                for(const auto& [i,Tip]:SashRays) {
+                    const int j=(i+1)%N;
+                    ChipLip(i,j,Tip);
+                    ChipLip(j+N,i+N,Tip);
+                }
+                for(int k=FirstCap;k<Cap.Num();++k) Cap[k]=GlassCorner(Cap[k]);
+            }
+            auto Fissure=[&](V A,V B,V Inside,double Width) {
+                if(V::DistSquared(A,B)<4.) return;
+                const V In=V::VectorPlaneProject(Inside-A,(B-A).GetSafeNormal());
+                const double Reach=FMath::Min(Width,.19*In.Size());
+                if(Reach<.035) return;
+                const V Tip=FMath::Lerp(A,B,.43);
+                // After release even the shoulder of a cut must stay
+                // inside the inset face of a narrow, oblique wedge.
+                const V Flank=Glass?(Inside-Tip)*(Reach/In.Size()):In.GetSafeNormal()*Reach;
+                const double BranchRise=Glass?FMath::Min(.045,.3*Reach):.045;
+                auto Facet=[&](V L,V R,V Q) {
+                    const V Normal=((Q-L)^(R-L)).GetSafeNormal();
+                    const int Base=Edges.Num();
+                    Edges.Append({L,R,Q});
+                    Normals.Append({Normal,Normal,Normal});
+                    Coords.Append({UV(0,0),UV(1,0),UV(.43,1)});
+                    Indices.Append({Base,Base+1,Base+2});
+                };
+                for(double Side:{1.,-1.}) {
+                    const V SkinFace(Side*(P.Size.X*.5+BranchRise),0.,0.);
+                    const V L=A+SkinFace,R=B+SkinFace;
+                    V Shoulder=Tip+SkinFace+Flank;
+                    V Cut=Tip+SkinFace-V(Side*Reach*.61,0.,0.);
+                    if((((Shoulder-L)^(R-L))|(Cut-L))>0.) Swap(Shoulder,Cut);
+                    Facet(L,R,Shoulder);Facet(L,Cut,R);
+                    Facet(L,Shoulder,Cut);Facet(R,Cut,Shoulder);
+                }
+            };
+            auto TraceCell=[&](const FPart& Cell) {
+                FRandomStream Veins(GetTypeHash(Cell.Size)^GetTypeHash(Cell.UV.ToFColor(false)));
+                const V Origin=P.Angle.UnrotateVector(Cell.Center-P.Center);
+                auto Corner=[&](int i) {
+                    // The turning shard's flat face ends at the bevel.
+                    // Root each branch there, not on the old outline.
+                    if(Glass) return V(0.,Bevel[i].Y,Bevel[i].Z);
+                    const auto Q=Cell.Outline[i];
+                    return Origin+V(0.,(Q.X-.5)*Cell.Size.Y,(Q.Y-.5)*Cell.Size.Z);
+                };
+                V Hub=V::ZeroVector;
+                for(int i=0;i<Cell.Outline.Num();i++) Hub+=Corner(i);
+                Hub/=Cell.Outline.Num();
+                // Crack emits the centre wedges with the point of
+                // impact first. Fan short splits from this point into
+                // each wedge. Each pair of lips travels with its glass.
+                if(Glass&&Cell.Outline.Num()==3) {
+                    const V Start=Corner(0),Left=Corner(1),Right=Corner(2);
+                    for(double Side:{.23,.67}) {
+                        const V End=FMath::Lerp(Left,Right,Side+Veins.FRandRange(-.09,.09));
+                        const V RimSide=Side>.5?Right:Left;
+                        const V Base=FMath::Lerp(Start,End,.06);
+                        const V Knee=FMath::Lerp(Start,End,Veins.FRandRange(.27,.44));
+                        const V Tip=FMath::Lerp(End,Hub,Veins.FRandRange(.14,.41));
+                        Fissure(Base,Knee,RimSide,.94);
+                        Fissure(Knee,Tip,RimSide,.49);
+                        Fissure(Knee,FMath::Lerp(Knee,RimSide,.29),Tip,.32);
+                    }
+                }
+                for(int i=0;i<Cell.Outline.Num();i++) {
+                    const V A=Corner(i),B=Corner((i+1)%Cell.Outline.Num());
+                    if(!Glass) {
+                        // Both cells include this edge. Keep one winding
+                        // and skip the original rebate.
+                        bool Border=B.Y<A.Y-.001||(FMath::Abs(B.Y-A.Y)<=.001&&B.Z<A.Z);
+                        for(int j=0;j<N&&!Border;j++) {
+                            const V Edge=Hull[(j+1)%N]-Hull[j];
+                            const V Along=(V(1.,0.,0.)^Edge).GetSafeNormal();
+                            if(FMath::Abs((A-Hull[j])|Along)<.01&&FMath::Abs((B-Hull[j])|Along)<.01) {Border=true;break;}
+                        }
+                        if(!Border) Fissure(A,B,Hub,.32);
+                    }
+                    if(V::DistSquared(A,B)<144.||Veins.FRand()<.46f) continue;
+                    const V Root=FMath::Lerp(A,B,Veins.FRandRange(.21,.76));
+                    const V Bend=FMath::Lerp(Root,Hub,Veins.FRandRange(.34,.61));
+                    const V End=FMath::Lerp(Hub,B,Veins.FRandRange(.09,.31));
+                    Fissure(Root,Bend,A,Glass?.43:.265);
+                    Fissure(Bend,End,A,Glass?.21:.126);
+                }
+            };
+            if(Glass) TraceCell(P);
+            else if(P.Finish==TEXT("sash")) {
+                for(const FPart& Cell:P.Crack(P.Center,0.,Tune,Rough)) TraceCell(Cell);
+            } else {
+                const int Count=PaneDivisions(FMath::Min(P.Size.Y,P.Size.Z));
+                TArray<UV> Border;
+                for(int i=0;i<N;i++) for(int k=0;k<Count;k++)
+                    Border.Add(FMath::Lerp(P.Outline[i],P.Outline[(i+1)%N],double(k)/Count));
+                const V Tip=P.Scars[0].Local/P.Size;
+                const UV Focus(FMath::Clamp(.5+Tip.Y,.12,.88),FMath::Clamp(.5+Tip.Z,.12,.88));
+                FPart Sample=P;
+                FRandomStream Pattern(GetTypeHash(P.Size));
+                ShopStar(Border,Focus,Pattern,[&](TArray<UV> Cell) {
+                    Sample.Outline=MoveTemp(Cell);
+                    TraceCell(Sample);
+                });
+            }
+            // Use the same light-scattering faces before and after the
+            // split. The transmitting bevel is a separate section.
+            if(!Indices.IsEmpty()) Submit(Surface(TEXT("glint")),Edges,Normals,Coords,Indices);
+        }
+        if(Stone&&P.Finish==TEXT("cement")&&P.Size.X<31&&P.Area()>13900.) {
+            SteelRim=Rim;
+            SteelNoise=Rough;
+        }
+        if(!Rectangular&&!Existing) {
+            // A loose pane narrows to the shared fracture ridge. Full
+            // square edges here lock neighbouring wedges together when
+            // their tips start to rotate. Use the actual lips and ridge.
+            if(Tapered||(Glass&&P.Finish==TEXT("sash"))) {
+                Hull=MoveTemp(Bevel);
+                Hull.Append(Rim);
+            }
+            for(auto& Point:Hull) Point+=Relative;
+            Convex.Add(MoveTemp(Hull));
+        }
+    };
+    // Broken glazing leaves a compound body. A box or clipped convex
+    // hull for each bonded lintel, sill and upright keeps the voids open.
+    const auto Border=Body.WindowSolids();
+    if(Border.IsEmpty()) SectionOfWall(Body);
+    else for(const auto& Piece:Border) SectionOfWall(Piece);
+    const double DrawStart=FPlatformTime::Seconds();
+    // Create the last real layer first on a new component. UE allocates
+    // all lower slots in that call. Their triangles never own collision,
+    // so updating them need not recook the same body for each material.
+    FSlabSteel Grid;
+    const bool SteelFirst=!Existing&&!SteelRim.IsEmpty();
+    if(SteelFirst) ReinforcingSteel(M,Body,SteelRim,SteelNoise,Layers.Num(),Grid,Layers);
+    const bool FreshLayers=!Existing&&(Layers.Num()>1||Grid.Section!=INDEX_NONE);
+    // Cap and exposed split share the fracture coordinates. A new component
+    // publishes the split first, so take both from the cap source vertices.
+    const int FrostCount=Body.Outline.Num();
+    const bool FracturedPane=Body.Kind==FPart::Loose&&Body.Facing.IsEmpty()&&FrostCount>=3&&
+        Body.Glazing()&&Body.Finish!=TEXT("sash")&&!Layers.IsEmpty()&&
+        Layers[0].Beds.IsEmpty()&&Layers[0].Positions.Num()==2*FrostCount;
+    auto FrostPoint=[&](int i) {return UV(Layers[0].Positions[i].Y,Layers[0].Positions[i].Z);};
+    double FrostWidth=Body.Size.X;
+    int PowderTip=INDEX_NONE;
+    if(FracturedPane) {
+        UV FrostHub=UV::ZeroVector;
+        for(int i=0;i<FrostCount;++i) FrostHub+=FrostPoint(i)/FrostCount;
+        // Keep a clear centre even on a narrow splinter.
+        for(int i=0;i<FrostCount;++i) {
+            const UV Edge=(FrostPoint((i+1)%FrostCount)-FrostPoint(i)).GetSafeNormal();
+            FrostWidth=FMath::Min(FrostWidth,.5*FMath::Abs(Edge^(FrostHub-FrostPoint(i))));
+        }
+        if(Body.TornEdges.Num()==2) {
+            const int Tip=Body.TornEdges[0];
+            if(Body.Outline.IsValidIndex(Tip)&&Body.TornEdges[1]==(Tip+FrostCount-1)%FrostCount)
+                PowderTip=Tip;
+        }
+    }
+    for(int LayerOrder=0;LayerOrder<Layers.Num();++LayerOrder) {
+        const int Section=FreshLayers?Layers.Num()-1-LayerOrder:LayerOrder;
+        const auto& Layer=Layers[Section];
+        // ProcMesh defaults to +X, parallel to the normal of every
+        // intact face here. Match the UV basis on either side of the
+        // plate and along its broken edge, also on vertical reveals.
+        const int Shared=Layer.Positions.Num()-Layer.FacetVertices;
+        auto UVFrame=[&](int a,int b,int c) {
+            const V One=Layer.Positions[b]-Layer.Positions[a],Two=Layer.Positions[c]-Layer.Positions[a];
+            const UV U=Layer.UVs[b]-Layer.UVs[a],W=Layer.UVs[c]-Layer.UVs[a];
+            const double Signed=FMath::Sign(U^W);
+            const V Along=(One*W.Y-Two*U.Y)*Signed,Down=(Two*U.X-One*W.X)*Signed;
+            return [Along,Down](V Normal) {
+                const V Tangent=V::VectorPlaneProject(Along,Normal).GetSafeNormal();
+                return FProcMeshTangent(Tangent,((Normal^Tangent)|Down)<0.);
+            };
+        };
+        auto Perpendicular=[&](int i) {
+            V Tangent,Across;
+            Layer.Directions[i].FindBestAxisVectors(Tangent,Across);
+            return FProcMeshTangent(Tangent,false);
+        };
+        auto FacetAxis=[&](int i) {
+            auto Axis=UVFrame(i,i+1,i+2)(Layer.Directions[i]);
+            return Axis.TangentX.IsZero()?Perpendicular(i):Axis;
+        };
+        // A separate stone rim owns three fresh corners per triangle.
+        // If steel already allocated its slot, write each vertex once.
+        // Section zero runs last and publishes all bounds through UE.
+        if(FreshLayers&&Section>0&&Shared==0&&Layer.FacetVertices>0&&Layer.Beds.IsEmpty())
+            if(auto* RimSlot=M->GetProcMeshSection(Section)) {
+                check(!M->IsRegistered()&&RimSlot->ProcVertexBuffer.IsEmpty()&&RimSlot->ProcIndexBuffer.IsEmpty()&&!RimSlot->bEnableCollision);
+                RimSlot->ProcIndexBuffer.Append(Layer.Faces);
+                RimSlot->ProcVertexBuffer.Reserve(Layer.FacetVertices);
+                for(int i=0;i<Layer.FacetVertices;i+=3) {
+                    const auto Axis=FacetAxis(i);
+                    for(int j=i;j<i+3;j++) {
+                        auto& Corner=RimSlot->ProcVertexBuffer.Emplace_GetRef();
+                        Corner.Position=Layer.Positions[j];
+                        Corner.Normal=Layer.Directions[j];
+                        Corner.UV0=Layer.UVs[j];
+                        Corner.Tangent=Axis;
+                        RimSlot->SectionLocalBox+=Corner.Position;
+                    }
+                }
+                continue;
+            }
+        TArray<FProcMeshTangent> Axes;
+        Axes.Reserve(Layer.Positions.Num());
+        Axes.SetNumZeroed(Shared);
+        Axes.AddUninitialized(Layer.FacetVertices);
+        // Shared corners take the first nondegenerate UV basis.
+        for(int i=0;i<Layer.Faces.Num()-Layer.FacetVertices;i+=3) {
+            const int a=Layer.Faces[i],b=Layer.Faces[i+1],c=Layer.Faces[i+2];
+            const bool A=Axes[a].TangentX.IsZero(),B=Axes[b].TangentX.IsZero(),C=Axes[c].TangentX.IsZero();
+            if(!A&&!B&&!C) continue;
+            const auto Project=UVFrame(a,b,c);
+            const auto& Normal=Layer.Directions;
+            if(A&&B&&C&&Normal[a]==Normal[b]&&Normal[a]==Normal[c])
+                Axes[a]=Axes[b]=Axes[c]=Project(Normal[a]);
+            else {
+                if(A) Axes[a]=Project(Normal[a]);
+                if(B) Axes[b]=Project(Normal[b]);
+                if(C) Axes[c]=Project(Normal[c]);
+            }
+        }
+        for(int i=0;i<Shared;++i) if(Axes[i].TangentX.IsZero()) Axes[i]=Perpendicular(i);
+        // At the end of the layer, each aggregate facet owns three
+        // consecutive vertices and one normal. There is no later UV
+        // candidate, so resolve a singular projection immediately.
+        for(int i=Shared;i<Axes.Num();i+=3) {
+            Axes[i]=Axes[i+1]=Axes[i+2]=FacetAxis(i);
+        }
+        // A shop fragment has two opposing caps, each a fan about
+        // corner zero. Only the two edges meeting that corner and the
+        // opposite side of each triangle are fractured. Leave UV0 intact.
+        TArray<UV> FrostPlane,FrostRays,FrostFan;
+        TArray<FColor> GlassColor;
+        if(FracturedPane&&Section==0) {
+            const UV Origin=FrostPoint(0),FirstRay=(FrostPoint(1)-Origin).GetSafeNormal();
+            const UV LastRay=(FrostPoint(FrostCount-1)-Origin).GetSafeNormal();
+            if(PowderTip!=INDEX_NONE) {
+                GlassColor.Init(FColor::White,2*FrostCount);
+                GlassColor[PowderTip].A=GlassColor[PowderTip+FrostCount].A=0;
+            }
+            FrostPlane.Reserve(2*FrostCount);
+            FrostRays.Reserve(2*FrostCount);
+            FrostFan.Reserve(2*FrostCount);
+            for(int i=0;i<2*FrostCount;++i) {
+                const UV Point=FrostPoint(i),Ray=Point-Origin;
+                FrostPlane.Add(Point);
+                FrostRays.Emplace(FMath::Abs(FirstRay^Ray),FMath::Abs(LastRay^Ray));
+                FrostFan.Emplace(i%FrostCount==0?1.:0.,-FrostWidth);
+            }
+        } else if(FracturedPane&&Section==1&&Layer.Beds.IsEmpty()&&Layer.Positions.Num()==4*FrostCount) {
+            // Each quad follows the cut on the front and returns on the
+            // back. Negative U in UV3 stores the chip width on the split.
+            FrostPlane.Reserve(4*FrostCount);
+            FrostFan.Reserve(4*FrostCount);
+            if(PowderTip!=INDEX_NONE) GlassColor.Init(FColor::White,4*FrostCount);
+            for(int i=0;i<FrostCount;++i) {
+                const int j=(i+1)%FrostCount;
+                const double CutLength=(FrostPoint(j)-FrostPoint(i)).Size();
+                for(int End:{i,j,j,i}) {
+                    if(End==PowderTip) GlassColor[FrostPlane.Num()].A=0;
+                    FrostPlane.Add(FrostPoint(End));
+                    FrostFan.Emplace(-FrostWidth,CutLength);
+                }
+            }
+        }
+        const auto& Detail=FrostPlane.IsEmpty()?Layer.Beds:FrostPlane;
+        if(!FreshLayers||(!LayerOrder&&Grid.Section==INDEX_NONE)) {
+            M->CreateMeshSection(Section,Layer.Positions,Layer.Faces,Layer.Directions,Layer.UVs,Detail,FrostRays,FrostFan,GlassColor,Axes,false);
+        } else {
+            auto& Slot=*M->GetProcMeshSection(Section);
+            check(!M->IsRegistered()&&Slot.ProcVertexBuffer.IsEmpty()&&!Slot.bEnableCollision);
+            // Defaults supply white, zero UVs and visibility, just as on
+            // creation. Keep UE's index clamp and repeated-index rejection.
+            Slot.ProcVertexBuffer.SetNum(Layer.Positions.Num());
+            const int MaxIndex=Layer.Positions.Num()-1;
+            Slot.ProcIndexBuffer.Reserve(Layer.Faces.Num());
+            for(int j=0;j+2<Layer.Faces.Num();j+=3) {
+                const int A=FMath::Min(MaxIndex,Layer.Faces[j]);
+                const int B=FMath::Min(MaxIndex,Layer.Faces[j+1]);
+                const int C=FMath::Min(MaxIndex,Layer.Faces[j+2]);
+                if(A!=B&&A!=C&&B!=C) Slot.ProcIndexBuffer.Append({uint32(A),uint32(B),uint32(C)});
+            }
+            // The component computes the section and aggregate bounds
+            // from the original positions before any proxy is published.
+            M->UpdateMeshSection(Section,Layer.Positions,Layer.Directions,Layer.UVs,Detail,FrostRays,FrostFan,GlassColor,Axes);
+        }
+        if(!FreshLayers) M->SetMaterial(Section,Layer.Finish);
+    }
+    if(FreshLayers) for(int i=0;i<Layers.Num();++i) M->SetMaterial(i,Layers[i].Finish);
+    if(SteelRim.Num()) {
+        if(!SteelFirst) ReinforcingSteel(M,Body,SteelRim,SteelNoise,M->GetNumSections(),Grid,Layers);
+        if(Grid.Bars.Num()) {
+            M->SetMaterial(Grid.Section,Surface(TEXT("oxidized")));
+            Reinforcement.Add(M,MoveTemp(Grid));
+        }
+    }
+    if(Stress) {
+        Cost.WallPoints+=DrawStart-Start;
+        Cost.WallSections+=FPlatformTime::Seconds()-DrawStart;
+    }
+    if(Existing) {
+        for(int i=Layers.Num();i<M->GetNumSections();i++) M->ClearMeshSection(i);
+    } else if(!Convex.IsEmpty()) {
+        const double CookStart=Stress?FPlatformTime::Seconds():0.;
+        if(PendingBays) {
+            // These new bodies keep their sections until the next cut
+            // retires the body. Publish the exact same local prisms
+            // after the last section update, beside any box supports.
+            check(!M->IsRegistered()&&(Body.HasWindows()||LoosePrism(Body)));
+            auto* Setup=M->GetBodySetup();
+            auto& Members=Setup->AggGeom.ConvexElems;
+            check(Members.IsEmpty());
+            Members.Reserve(Convex.Num());
+            for(auto& Points:Convex) {
+                auto& Member=Members.Emplace_GetRef();
+                Member.VertexData=MoveTemp(Points);
+                Member.ElemBox=FBox(Member.VertexData);
+            }
+            Setup->bHasCookedCollisionData=true;
+            Setup->InvalidatePhysicsData();
+            PendingBays->Add(Setup);
+        } else M->SetCollisionConvexMeshes(Convex);
+        if(Stress) Cost.WallConvex+=FPlatformTime::Seconds()-CookStart;
+    }
+    // Solid publishes the finished body after material, response and
+    // mass are known. Registering here created a second physics state.
+    if(Stress) Cost.RenderMesh+=FPlatformTime::Seconds()-Start;
+    return M;
+}
+
+void FStreet::CookBays(TConstArrayView<UBodySetup*> Setups)
+{
+    if(Setups.IsEmpty()) return;
+    const double BeginCook=Stress?FPlatformTime::Seconds():0.;
+    // As in Chaos deferred physics creation, only cook distinct private
+    // body setups here. Registration and all actor work follow the join.
+    ParallelFor(TEXT("WindowSupports"),Setups.Num(),1,[Setups](int i) {
+        Setups[i]->CreatePhysicsMeshes();
+    });
+    if(Stress) {
+        const double ElapsedCook=FPlatformTime::Seconds()-BeginCook;
+        Cost.WallConvex+=ElapsedCook;
+        Cost.RenderMesh+=ElapsedCook;
+    }
+}
+
+FHitResult FStreet::FilmSeat(const FPart& Part) const
+{
+    const V Out=Part.Angle.RotateVector(Up);
+    FHitResult SurfaceHit;
+    // The rim probes use the receiver's simple collision. Many broken
+    // parts have a cooked hull and no collision on the render triangles.
+    World->LineTraceSingleByChannel(SurfaceHit,Part.Center+Out*1.1,Part.Center-Out*1.1,ECC_Camera,
+        FCollisionQueryParams(SCENE_QUERY_STAT(BloodFilmSeat),false));
+    return SurfaceHit;
+}
+
+Skin* FStreet::Spill(const FPart& Part,Skin* Existing)
+{
+    // Keep the film flush to the sampled surface. The same saved position
+    // reproduces the edge without consuming the gameplay random stream.
+    FRandomStream Edge(GetTypeHash(Part.Center));
+    Skin* M=Existing?Existing:Component<Skin>();
+    if(Existing) M->ClearAllMeshSections();
+    M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    M->SetCastShadow(false);
+    M->SetWorldLocationAndRotation(Part.Center,Part.Angle);
+    const double Depth=FMath::Min(.8,.041*Part.Size.Y);
+    TArray<V> P{Up*Depth},Normals{Up};
+    TArray<FColor> Depths{FColor::White};
+    TArray<FVector2D> UV{FVector2D(.5,.5)};
+    TArray<int32> Tri;
+    constexpr int Steps=55;
+    const double Phase=Edge.FRandRange(0,PI*2);
+    // A hit at the centre does not guarantee support at the edge.
+    // Intersect this deposit with the actual face (including its ISM
+    // slot), keeping torn fibres inside the same footprint.
+    const V Out=Part.Angle.RotateVector(Up);
+    const auto SurfaceHit=FilmSeat(Part);
+    auto* Base=SurfaceHit.GetComponent();
+    auto* Receiver=Base?Base->GetBodyInstance(NAME_None,true,SurfaceHit.Item):nullptr;
+    if(!Receiver||SurfaceHit.bStartPenetrating||(SurfaceHit.ImpactNormal|Out)<.96) return M;
+    // A loose sill can turn after the splash lands. Keep the patch
+    // on that receiver as it moves. The film thickness stays in cm.
+    if(!Cast<Batch>(Base)) {
+        M->SetAbsolute(false,false,true);
+        M->AttachToComponent(Base,FAttachmentTransformRules::KeepWorldTransform);
+    }
+    double Limit[Steps],FibreScale=1.;
+    for(double& Reach:Limit) Reach=1.;
+    // On a compound body the end of a spoke can land on the next
+    // board across open air. Trace just under the face from both ends.
+    // Convex sections give intervals. Only the run joined to the hit
+    // can carry this film, even if the body later moves.
+    const auto* Setup=Base->GetBodySetup();
+    if(Setup&&Setup->AggGeom.GetElementCount()>1) {
+        TArray<FVector2D,TInlineAllocator<2>> Runs[Steps];
+        V Rays[Steps];
+        for(int i=0;i<Steps;++i) {
+            const double A=i*2*PI/Steps;
+            Rays[i]=Part.Angle.RotateVector(V(FMath::Cos(A),FMath::Sin(A),0)*Part.Size);
+        }
+        VisitContactHulls(*Receiver,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+            const V Start=Frame.InverseTransformPosition(SurfaceHit.ImpactPoint-Out*.08);
+            const double MaxReach=Part.Size.GetMax();
+            if(Bounds.ComputeSquaredDistanceToPoint(Start)>MaxReach*MaxReach) return;
+            Chaos::FVec3 Point,Normal;
+            const bool Inside=Hull.PhiWithNormal(Start,Normal)<=0.;
+            for(int i=0;i<Steps;++i) {
+                const V Ray=Frame.InverseTransformVectorNoScale(Rays[i]);
+                const V End=Start+Ray;
+                if(!Inside&&!Bounds.Intersect(FBox(Start.ComponentMin(End),Start.ComponentMax(End)))) continue;
+                const double Length=Ray.Size();
+                if(Length<=.001) continue;
+                const V Along=Ray/Length;
+                Chaos::FReal First=0.,Last=0.;
+                int Face=INDEX_NONE;
+                if(!Inside&&!Hull.Raycast(Start,Along,Length,0.,First,Point,Normal,Face)) continue;
+                if(Hull.PhiWithNormal(End,Normal)>0.&&!Hull.Raycast(End,-Along,Length,0.,Last,Point,Normal,Face)) continue;
+                Runs[i].Emplace(First/Length,1.-Last/Length);
+            }
+        });
+        for(int i=0;i<Steps;++i) {
+            Runs[i].Sort([](const FVector2D& A,const FVector2D& B){return A.X<B.X;});
+            double Reach=0.;
+            for(const auto& Run:Runs[i]) {
+                if(Run.X>Reach+.0001) break;
+                Reach=FMath::Max(Reach,Run.Y);
+            }
+            Limit[i]=Reach;
+        }
+    }
+    auto TouchesFace=[&](V Local) {
+        const V Probe=Part.Center+Part.Angle.RotateVector(Local);
+        FHitResult Hit;
+        return Receiver->LineTrace(Hit,Probe+Out*.79,Probe-Out*.79,false)&&
+            !Hit.bStartPenetrating&&(Hit.ImpactNormal|Out)>.96&&
+            FMath::Abs((Hit.ImpactPoint-SurfaceHit.ImpactPoint)|Out)<.51;
+    };
+    // The thin film has a raised meniscus. Its edge and inner ripples
+    // share the shape of the deposit instead of a perfectly flat decal.
+    for(int Ring=0;Ring<4;Ring++) for(int i=0;i<Steps;i++) {
+        const double A=i*2*PI/Steps;
+        const double EdgeFlow=.46+.084*FMath::Sin(3*A+Phase)+.079*FMath::Cos(7*A-Phase)
+            +.042*FMath::Sin(16*A+Phase)+.029*FMath::Cos(22*A);
+        double R=EdgeFlow*(Ring==0?.45:Ring==1?.76:Ring==2?.94:1.);
+        const V Direction(FMath::Cos(A),FMath::Sin(A),0);
+        if(!Ring) {
+            double Lo=0.,Hi=FMath::Min(EdgeFlow,Limit[i]);
+            if(TouchesFace(Direction*Part.Size*Hi)) Lo=Hi;
+            else for(int n=0;n<8;n++) {
+                const double Mid=(Lo+Hi)*.5;
+                if(TouchesFace(Direction*Part.Size*Mid)) Lo=Mid;
+                else Hi=Mid;
+            }
+            Limit[i]=Lo;
+            FibreScale=FMath::Min(FibreScale,Lo/.41);
+        }
+        R=FMath::Min(R,Limit[i]*(Ring==0?.72:Ring==1?.91:Ring==2?.976:1.));
+        const double H=Depth*(Ring==3?.01:Ring==2?.38:Ring==1?.77:1.);
+        Depths.Emplace(H*245/Depth,0,0,255);
+        P.Add(Direction*Part.Size*R+Up*H);
+        UV.Emplace(Direction.X*R+.5,Direction.Y*R+.5);
+        Normals.Add(Ring<2?(Up+Direction*Edge.FRandRange(-.04,.04)).GetSafeNormal():V::ZeroVector);
+        int K=1+Ring*Steps+i,J=1+Ring*Steps+(i+1)%Steps;
+        if(!Ring) Tri.Append({0,J,K});
+        else Tri.Append({K-Steps,J,K,K-Steps,J-Steps,J});
+    }
+    // The thin rim catches reflected light at grazing angles. Its
+    // gradient changes with the stretch along the hit and with the
+    // clipping against the edge of a receiver. Use the actual film.
+    constexpr int Meniscus=1+2*Steps;
+    for(int t=0;t<Tri.Num();t+=3) {
+        const int a=Tri[t],b=Tri[t+1],c=Tri[t+2];
+        if(a<Meniscus&&b<Meniscus&&c<Meniscus) continue;
+        const V Area=(P[c]-P[a])^(P[b]-P[a]);
+        for(int j:{a,b,c}) if(j>=Meniscus) Normals[j]+=Area;
+    }
+    for(int j=Meniscus;j<Normals.Num();++j) Normals[j]=Normals[j].GetSafeNormal(1.e-12,Up);
+    M->CreateMeshSection(0,P,Tri,Normals,UV,Depths,{},false);
+    M->SetMaterial(0,BloodFilm);
+    // Threads of torn material collect inside the thickest deposits.
+    if(Part.Size.Y>17&&FibreScale>.09) {
+        P.Reset();Normals.Reset();UV.Reset();Tri.Reset();
+        for(int i=0;i<5;i++) {
+            double Drift=Edge.FRandRange(-.21,.21);
+            double W=Edge.FRandRange(.47,2.0);
+            for(int j=0;j<=12;j++) {
+                double U=j/12.,Arch=FMath::Sin(PI*U);
+                V Center=V((U-.5)*Part.Size.X*.57,Part.Size.Y*Drift+FMath::Sin(i+8*U)*2.,
+                           Depth+W*Arch*1.6);
+                for(int k=0;k<8;k++) {
+                    V Normal=V(0,FMath::Cos(PI*k/4),FMath::Sin(PI*k/4));
+                    const V StrandPoint=Center+Normal*Arch*W*(1+.27*FMath::Cos(U*16+k));
+                    int a=P.Add(StrandPoint*V(FibreScale,FibreScale,1.));
+                    Normals.Add(Normal);UV.Emplace(U*1.3,k/8.);
+                    int b=a+(k==7?-7:1);
+                    if(j) Tri.Append({a-8,a,b-8,b-8,a,b});
+                }
+            }
+        }
+        M->CreateMeshSection(1,P,Tri,Normals,UV,{},{},false);
+        M->SetMaterial(1,Surface(TEXT("blood")));
+    }
+    if(Part.Residue<1) WashFilm(M,Part.Residue);
+    return M;
+}
+
+void FStreet::WashFilm(UPrimitiveComponent* Film,float Residue)
+{
+    if(!CastChecked<Skin>(Film)->GetProcMeshSection(0)) return;
+    auto* Material=Cast<Mat>(Film->GetMaterial(0));
+    if(!Material) Material=Film->CreateDynamicMaterialInstance(0);
+    if(Material) Material->SetScalarParameterValue(TEXT("Residue"),Residue);
+    if(Residue<.37f) CastChecked<Skin>(Film)->ClearMeshSection(1);
+}
+
+static float FixtureMass(const FPart& Part,const FStreetTuning& Tune)
+{
+    const FString& Finish=Part.Finish;
+    if(Finish==TEXT("ph_bin")||Finish==TEXT("ph_rustbin")) return 21;
+    if(Finish==TEXT("ph_sack")) return 35;
+    if(Finish==TEXT("sewerIron")) return Tune.CoverMass;
+    if(Finish==TEXT("wroughtIron")) return Part.Kilograms();
+    if(Finish==TEXT("EscapeLanding")) return 286.f;
+    if(Finish==TEXT("EscapeLadder")) return 42.f;
+    if(Finish==TEXT("hydrant")) return 54;
+    if(Finish==TEXT("lampTube")) return Part.Size.Z*(Part.Size.X>10?.122f:.064f);
+    if(Finish==TEXT("lampHead")) return 14.f;
+    if(Part.ShopSign()) return 63.f;
+    if(Finish==TEXT("roofTank")) return 11800.f+16*11*64*340*.00039f+4*19*19*198*.0016f+311*311*18*.0016f;
+    if(Finish==TEXT("compressor")) return 58;
+    if(Part.FabricCanopy()||Part.FoldedCanvas()||Part.CanopyRail()||Part.Soffit()) return Part.Kilograms();
+    if(Finish==TEXT("awning_steel")) return Part.Size.X*Part.Size.Y*.00158;
+    if(Finish==TEXT("tabletop")) return 42;
+    if(Finish==TEXT("booth")) return 73;
+    if(Finish==TEXT("display")) return 174;
+    if(Finish==TEXT("register")) return 217;
+    if(Finish.StartsWith(TEXT("stock"))) return .64f;
+    return 0;
+}
+
+// The same physical cover can enter simulation through release or reload.
+// The orbit query excludes a carried object only while it is in hand.
+static ECollisionResponse MovingCameraResponse(const FPart& Piece)
+{
+    const bool Cover=Piece.FireEscape()||Piece.FabricCanopy()||Piece.FoldedCanvas()||
+        (Piece.Size.GetMax()>154.&&Piece.Size.GetAbsMin()>=4.);
+    return Cover?ECR_Block:ECR_Ignore;
+}
+
+void FStreet::SetDebrisDrag(UPrimitiveComponent* Body,const FPart& Piece)
+{
+    // A rebuilt bay or display is the same body as at bearing or bracket loss.
+    if(Piece.Kind==FPart::FallingSpan) {
+        Body->SetAngularDamping(.72f);
+        return;
+    }
+    if(Piece.Kind==FPart::Loose) {
+        if(Piece.Finish==TEXT("display")) {
+            Body->SetAngularDamping(1.05f);
+            return;
+        }
+        if(auto* Instance=Body->GetBodyInstance()) Instance->SetMaxDepenetrationVelocity(135.f);
+    }
+    const bool Meat=Piece.Kind==FPart::Meat;
+    Body->SetAngularDamping(Meat?1.94f:.85f);
+    if(Meat) Body->SetLinearDamping(1.18f);
+}
+
+void FStreet::ReleasePost(UPrimitiveComponent* Member,FPart& Beam)
+{
+    // A post starts as a fixed body. Match the loose body created on
+    // reload without giving the frame any initial linear or angular kick.
+    Beam.Kind=FPart::Loose;
+    SetDebrisDrag(Member,Beam);
+    Solid(Member,true,Beam.Kilograms());
+    Beam.ContactMass=Member->GetMass();
+}
+
+UPrimitiveComponent* FStreet::Add(FPart Part,V Velocity,V Spin,const FDisplay* SavedDisplay,FStockForm* Form,Skin* PreparedWall)
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_Street_Add);
+    const bool Bird=Part.Kind==FPart::Bird;
+    const bool Meat=Part.Kind==FPart::Meat;
+    const bool Carcass=Meat&&(Part.Finish==TEXT("rat")||Part.Finish==TEXT("cat")||Part.Finish==TEXT("dog"));
+    const bool Moving=Meat||Part.Kind==FPart::Loose||Part.Kind==FPart::FallingSpan;
+    const bool Stain=Part.Kind==FPart::Stain;
+    const bool Crown=Part.Finish==TEXT("bark")||Part.Finish==TEXT("bough")||
+        (Part.Kind==FPart::Timber&&Part.Finish==TEXT("log"));
+    const bool Hydrant=Part.Finish==TEXT("hydrant");
+    const bool Tank=Part.Finish==TEXT("cistern");
+    const bool Bin=Part.Finish==TEXT("ph_bin")||Part.Finish==TEXT("ph_rustbin");
+    const bool IronLid=Part.Finish==TEXT("sewerIron");
+    const bool Wood=Crown||Part.Finish==TEXT("log");
+    FString ShapeName=((Meat&&!Carcass)||Bird)?TEXT("Sphere"):(Tank||Bin||Wood||IronLid||Part.Finish==TEXT("tankLid"))?TEXT("Cylinder"):TEXT("Cube");
+    const bool Product=Part.Product();
+    if(Meat&&Part.Finish==TEXT("sinew")) ShapeName=TEXT("Cylinder");
+    const bool LampHead=Part.Finish==TEXT("lampHead");
+    if(Part.Kind==FPart::Wall&&Part.Outline.IsEmpty()) Part.Outline={{0,0},{1,0},{1,1},{0,1}};
+    const bool Limb=Part.DetachedLeg();
+    const bool Morsel=Meat&&!Carcass&&!Limb&&Part.Finish!=TEXT("sinew");
+    const bool Furnished=Part.Furnished();
+    UPrimitiveComponent* M;
+    if(PreparedWall) {
+        check(!PreparedWall->IsRegistered()&&((Part.Kind==FPart::Hanging&&Part.HasWindows())||LoosePrism(Part)));
+        M=PreparedWall;
+    } else if(Morsel) {
+        // Build one rigid hull from the rest cut in centimetres. Its
+        // silhouette, axis of rotation and eating scale now follow the
+        // same points as the compliant surface.
+        auto* Flesh=NewObject<Skin>(Pawn);
+        Flesh->SetMobility(EComponentMobility::Movable);
+        Flesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Flesh->SetWorldLocationAndRotation(Part.Center,Part.Angle);
+        Flesh->bUseComplexAsSimpleCollision=false;
+        const bool Feathered=Part.Finish==TEXT("cut")&&Part.Facing==TEXT("bird");
+        FBox BirdShape(ForceInit),HeadShape(ForceInit);
+        if(Feathered) {
+            const auto& BirdScan=LoadScan(TEXT("bird"))[0];
+            for(int i=0;i<BirdScan.P.Num();++i) {
+                BirdShape+=BirdScan.P[i];
+                if(BirdScan.Bones[i].R==1) HeadShape+=BirdScan.P[i];
+            }
+        }
+        const auto& Scan=LoadScan(TEXT("morsel"))[0];
+        const V Span=Part.MorselScale();
+        TArray<V> P=Scan.P,N=Scan.N;
+        auto Tangents=Scan.Tangents;
+        for(V& At:P) At*=Span;
+        for(V& Axis:N) Axis=(Axis/Span).GetSafeNormal();
+        for(auto& T:Tangents) T.TangentX=(T.TangentX*Span).GetSafeNormal();
+        // Keep the original rigid cut, including order of support points.
+        TArray<V> Extremes;
+        for(int Pitch=-90;Pitch<=90;Pitch+=18) for(int Yaw=0;Yaw<360;Yaw+=18) {
+            const V Axis=Rot(Pitch,Yaw,0.).Vector();
+            V Best=P[0];
+            for(const V& At:P) if((At|Axis)>(Best|Axis)) Best=At;
+            Extremes.AddUnique(Best);
+        }
+        TArray<FVector2D> FeatherUV;
+        if(Feathered) {
+            const FQuat WingFrame=FQuat(Part.UV.R,Part.UV.G,Part.UV.B,Part.UV.A).GetNormalized();
+            FBox WingBounds(ForceInit);
+            for(const V& At:P) WingBounds+=WingFrame.UnrotateVector(At);
+            const V WingSpan=WingBounds.GetSize();
+            const double HeightScale=WingSpan.Z/BirdShape.GetSize().Z;
+            const double NeckBase=WingBounds.Min.Z+(HeadShape.Min.Z-BirdShape.Min.Z)*HeightScale;
+            const double NeckRise=HeadShape.GetExtent().Z*HeightScale;
+            FBox CrownBand(ForceInit);
+            FeatherUV.Reserve(P.Num());
+            for(const V& At:P) {
+                const V InWing=WingFrame.UnrotateVector(At);
+                if(InWing.Z>=NeckBase) CrownBand+=InWing;
+                const V WingAt=(InWing-WingBounds.GetCenter())/WingBounds.GetExtent();
+                // Fold both sides about the spine. The two bars lie
+                // inside the wing island (58..238, 126..164) of the 512 atlas.
+                const double FoldAngle=FMath::Atan2(WingAt.Z,FMath::Abs(WingAt.Y));
+                FeatherUV.Emplace((148.-90.*WingAt.X)/512.,(145.-38.*FoldAngle/PI)/512.);
+            }
+            // The folded neck is narrower and stands forward of the chest.
+            // Use the head joint of the living sculpt. Extend each section
+            // vertically by its reciprocal narrowing, leaving the breast
+            // below the joint alone. The local volume factor is one.
+            const double AlongScale=WingSpan.X/BirdShape.GetSize().X;
+            const double AimX=WingBounds.GetCenter().X+(HeadShape.GetCenter().X-BirdShape.GetCenter().X)*AlongScale;
+            const double WasX=CrownBand.GetCenter().X;
+            const double Gain=CrownBand.GetSize().X/(HeadShape.GetSize().X*AlongScale)-1.;
+            for(int i=0;i<P.Num();++i) {
+                const V At=WingFrame.UnrotateVector(P[i]);
+                if(At.Z<=NeckBase) continue;
+                const double T=FMath::Min(1.,(At.Z-NeckBase)/NeckRise);
+                const double Blend=T*T*(3.-2.*T);
+                const double Rise=NeckRise*T*T*T*(1.-.5*T)+FMath::Max(0.,At.Z-NeckBase-NeckRise);
+                const double Stretch=1.+Gain*Blend;
+                P[i]=WingFrame.RotateVector(V((At.X-WasX*Blend)/Stretch+AimX*Blend,At.Y,At.Z+Gain*Rise));
+                const double Slope=6.*T*(1.-T)/NeckRise*(AimX-(WasX+Gain*At.X)/(Stretch*Stretch));
+                const V Axis=WingFrame.UnrotateVector(N[i]);
+                const V Fibre=WingFrame.UnrotateVector(Tangents[i].TangentX);
+                N[i]=WingFrame.RotateVector(V(Axis.X*Stretch,Axis.Y,Axis.Z/Stretch-Slope*Axis.X)).GetSafeNormal();
+                Tangents[i].TangentX=WingFrame.RotateVector(V(Fibre.X/Stretch+Slope*Fibre.Z,Fibre.Y,Fibre.Z*Stretch)).GetSafeNormal();
+            }
+        }
+        Flesh->CreateMeshSection(0,P,Scan.Index,N,Feathered?FeatherUV:Scan.UV,Scan.Grain,{},{},{},Tangents,false);
+        Flesh->SetMaterial(0,Surface(Feathered?Part.Facing:Part.Finish==TEXT("graft")?Part.Finish:TEXT("cut")));
+        Flesh->AddCollisionConvexMesh(Extremes);
+        M=Flesh;
+    } else if(Part.Kind==FPart::Prey||Carcass||Furnished) {
+        auto* Hull=NewObject<Skin>(Pawn);
+        Hull->SetMobility(EComponentMobility::Movable);
+        Hull->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Hull->SetWorldLocationAndRotation(Part.Center,Part.Angle);
+        Hull->bUseComplexAsSimpleCollision=false;
+        if(Furnished) DressFixture(Hull,Part);
+        else FitAnimal(Hull,Part);
+        M=Hull;
+    } else if(Part.ShopSign()) M=SignMesh(Part);
+    else if(Part.CanopyRail()) M=PrepareShape(TEXT("Cylinder"),TEXT("iron"),Part.Center,Part.Size,Part.Angle);
+    else if(Part.Soffit()) M=PrepareShape(TEXT("Cube"),TEXT("iron"),Part.Center,Part.Size,Part.Angle);
+    else if(Part.RoundShaft()&&Part.Outline.IsEmpty()) {
+        // The saved iron and rubber keys describe mass and wire joints.
+        // Keep the exterior material on release and on checkpoint load.
+        M=PrepareShape(TEXT("Cylinder"),Part.Finish==TEXT("rubber")?TEXT("cableJacket"):TEXT("mastIron"),
+            Part.Center,Part.Size,Part.Angle);
+    } else if(Part.FireEscape()||LampHead) {
+        auto* Iron=NewObject<Mesh>(Pawn);
+        Iron->SetMobility(EComponentMobility::Movable);
+        Iron->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        auto* Steel=Asset<UStaticMesh>(LampHead?TEXT("/Game/Street/LampHead"):TEXT("/Game/Street/")+Part.Finish);
+        Iron->SetStaticMesh(Steel);
+        Iron->SetMaterial(0,Surface(LampHead?TEXT("iron"):TEXT("wroughtIron")));
+        Iron->SetWorldLocationAndRotation(Part.Center,Part.Angle);
+        Part.Size=Steel->GetBoundingBox().GetSize();
+        M=Iron;
+    } else M=Part.RollingDoor()?static_cast<UPrimitiveComponent*>(DoorMesh(Part,true)):Hydrant?static_cast<UPrimitiveComponent*>(FitHydrant(Part)):Crown?StreetTree(Part):(Part.IsAwning()||Part.FoldedCanvas())?AwningMesh(Part):Product?FitProduct(Part,nullptr,Form):Part.Finish==TEXT("cisternPlate")?VesselSkin(Part):Part.Finish==TEXT("roofTank")?WaterTower(Part):Limb?SeveredLimb(Part):Stain?Spill(Part):Part.Outline.IsEmpty()?
+        static_cast<UPrimitiveComponent*>(PrepareShape(ShapeName,Part.Finish,Part.Center,Part.Size,Part.Angle)):WallMesh(Part);
+    if(Part.Kind==FPart::Floor&&Part.Outline.IsEmpty()&&Sites.IsValidIndex(Part.Site)&&Sites[Part.Site].IsRoof(Part))
+        M->SetMaterial(0,Surface(Sites[Part.Site].RoofSurface));
+    if(Part.Kind==FPart::Loose&&Part.Finish==TEXT("roofVent")&&Part.Size.GetMin()>4.) {
+        // The cover and deck have separated. Give the heat exchanger open
+        // channels instead of the dark reverse faces of a sealed cube.
+        // The two possible cuts run between the four 62 x 57 cm banks.
+        const int Across=Part.Size.X>62. ? 2 : 1;
+        const int Rows=Part.Size.Y>57. ? 2 : 1;
+        const V Cell=Part.Size/V(Across,Rows,1.);
+        TArray<FTransform> Fins;
+        Fins.Reserve(13*Across*Rows);
+        for(int x=0;x<Across;++x) for(int y=0;y<Rows;++y) {
+            const V Hub=V(x+.5,y+.5,.5)*Cell-Part.Size*.5;
+            // Folded blades join the two pairs of retaining rails. Keep
+            // the same mass and solid bearing profile as the bolted unit.
+            for(int i=0;i<=8;++i)
+                Fins.Emplace(FQuat::Identity,Hub+V(0,(i/8.-.5)*(Cell.Y-1.5),0),V(Cell.X-4.,1.5,Cell.Z)/100.);
+            for(int Face:{-1,1}) for(int End:{-1,1})
+                Fins.Emplace(FQuat::Identity,Hub+V(Face*(Cell.X*.5-1.),0,End*(Cell.Z*.5-1.5)),V(2.,Cell.Y,3.)/100.);
+        }
+        auto* Bank=Component<Batch>();
+        Bank->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Bank->SetStaticMesh(Asset<UStaticMesh>(TEXT("/Game/Street/StreetCube")));
+        Bank->SetMaterial(0,M->GetMaterial(0));
+        Bank->SetWorldTransform(FTransform(Part.Angle,Part.Center));
+        Bank->AddInstances(Fins,false,false,false);
+        M->SetVisibility(false);
+        Bank->AttachToComponent(M,FAttachmentTransformRules::KeepWorldTransform);
+    }
+    if(Bin||IronLid||Part.Finish==TEXT("ph_sack")) {
+        const TCHAR* Key=!Bin?TEXT("Sack"):Part.Finish==TEXT("ph_bin")?TEXT("Bin"):TEXT("Rustbin");
+        auto* ModelAsset=IronLid?Manholes->GetStaticMesh().Get():Asset<UStaticMesh>(FString(TEXT("/Game/Street/MB_"))+Key);
+        auto* Prop=Component<Mesh>();
+        Prop->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Prop->SetStaticMesh(ModelAsset);
+        Prop->SetMaterial(0,Surface(Part.Finish));
+        const FBox Bounds=ModelAsset->GetBoundingBox();
+        const V Offset=IronLid?Part.Angle.RotateVector(Bounds.GetCenter()):V::ZeroVector;
+        Prop->SetWorldTransform(FTransform(Part.Angle,Part.Center-Offset,IronLid?V::OneVector:Part.Size/Bounds.GetSize()));
+        M->SetVisibility(false);
+        Prop->AttachToComponent(M,FAttachmentTransformRules::KeepWorldTransform);
+    }
+    if(Part.Kind==FPart::Prey||Carcass) {
+        HuntTarget=M;
+        M->SetVisibility(false);
+        auto* Pelage=Model(Part.Finish,Part.Center-Part.Angle.RotateVector(Up)*Part.Size.Z*.5,Part.Size.Z);
+        Pelage->SetWorldRotation(Part.Angle);
+        Pelage->AttachToComponent(M,FAttachmentTransformRules::KeepWorldTransform);
+    }
+    if(Bird) {
+        M->SetVisibility(false);
+        auto* Plumage=Model(TEXT("bird"),Part.Center-Up*Part.Size.Z*.5,Part.Size.Z);
+        Plumage->SetWorldRotation(Part.Angle);
+        Plumage->AttachToComponent(M,FAttachmentTransformRules::KeepWorldTransform);
+    }
+    if(Meat&&!Limb&&!Carcass&&!Morsel) {
+        M->SetVisibility(false);
+        auto* Tissue=Model(TEXT("morsel"),Part.Center,1);
+        Tissue->SetWorldTransform(FTransform(Part.Angle,Part.Center,Part.MorselScale()));
+        Tissue->AttachToComponent(M,FAttachmentTransformRules::KeepWorldTransform);
+    }
+    // Mass follows the actual projected area. A bevel or a triangular lip
+    // must not hit like the solid rectangular block that encloses it.
+    if(Part.Kind==FPart::Wall&&Part.Glazing()&&
+       Part.UV.B<.5f&&Part.UV.B+Part.UV.R>.5f&&Part.Size.Y>400) {
+        for(int Side:{-1,1}) {
+            auto* Handle=Shape(TEXT("Cube"),TEXT("iron"),Part.Center+Part.Angle.RotateVector(V(21,24*Side,-18)),V(20,5,67),Part.Angle);
+            Handle->AttachToComponent(M,FAttachmentTransformRules::KeepWorldTransform);
+        }
+    }
+    const bool Display=Part.Finish==TEXT("display");
+    if(Display) FitDisplay(M,Part,SavedDisplay);
+    if(Part.Soffit()&&Part.UV.B>=1&&Part.UV.B<=3) {
+        const V Offset(FPart::SoffitTubeOffset,(Part.UV.B-2.)*48.5,-9.);
+        const TCHAR* LitDiffuser=Sites.IsValidIndex(Part.Site)?Sites[Part.Site].Diffuser():TEXT("lamp");
+        auto* Diffuser=Shape(TEXT("Cube"),Part.Kind==FPart::Prop?LitDiffuser:TEXT("streetLensOff"),
+            Part.Center+Part.Angle.RotateVector(Offset),V(7,158,4),Part.Angle);
+        Diffuser->AttachToComponent(M,FAttachmentTransformRules::KeepWorldTransform);
+    }
+    if(Part.Finish==TEXT("lampHead")) {
+        auto* Glass=Shape(TEXT("Sphere"),TEXT("streetLensOff"),Part.Center-Part.Angle.RotateVector(Up*7.5),V(30,53,11),Part.Angle);
+        Glass->AttachToComponent(M,FAttachmentTransformRules::KeepWorldTransform);
+    }
+    if(Tank) FitTank(M,Part);
+    if(Stain&&Part.Wear<1.f) Fresh.Add(M);
+    double Fixture=Display?Displays.FindChecked(M).Mass:FixtureMass(Part,Tune);
+    if(!Product&&Part.Finish.StartsWith(TEXT("stock"))) Fixture=2.f; // legacy cartons
+    // The wrist needs the fixture's mass on the step before unbolting,
+    // when the fixed body has no dynamic mass in Chaos.
+    if(Part.Kind==FPart::Prop) {
+        Part.ContactMass=Fixture;
+        if(Part.CanopyFitting()) M->SetNotifyRigidBodyCollision(true);
+    }
+    if(Product) M->SetPhysMaterialOverride(StockContact);
+    if(Part.Kind==FPart::Road) M->SetPhysMaterialOverride(Pavement);
+    if((Part.Kind==FPart::Loose||Part.Kind==FPart::FallingSpan)&&Part.Masonry())
+        M->SetPhysMaterialOverride(RubbleContact);
+    if(!Stain) {
+        const double Start=FPlatformTime::Seconds();
+        // Install the final filter, drag and separation limit before
+        // registration. A thin wire still blocks bodies and the tendon.
+        if(Moving) SetDebrisDrag(M,Part);
+        Solid(M,Moving,Meat?FMath::Max(Part.Food,.08f):Fixture>0?Fixture:Part.Kilograms(),
+            Moving?MovingCameraResponse(Part):ECR_Block);
+        if(Stress&&!Part.Outline.IsEmpty()) Cost.RenderMesh+=FPlatformTime::Seconds()-Start;
+    }
+    if(Moving) {
+        Part.ContactMass=M->GetMass();
+        Part.BendLimit=Tune.BreakingSpeed(Part);
+        M->SetPhysicsLinearVelocity(Velocity);
+        M->SetPhysicsAngularVelocityInRadians(Spin);
+        if(Meat) M->SetPhysMaterialOverride(FleshContact);
+    }
+    // The workroom over a shop has its own ceiling fixture. Attach it
+    // to the intact slab so punching out the ceiling also kills the
+    // light. Loading a broken floor cannot bring it back.
+    if(Part.Kind==FPart::Floor&&Part.Finish==TEXT("cement")&&Part.Outline.IsEmpty()&&
+       Sites.IsValidIndex(Part.Site)&&Sites[Part.Site].Front.EndsWith(TEXT("_pane"))) {
+        const auto& Site=Sites[Part.Site];
+        const double Level=Part.Center.Z-Site.Center.Z;
+        if(FMath::IsNearlyEqual(Level,410.+940./3.,.1)) {
+            const V StreetSide(FMath::Sign(Site.Center.X-(FMath::FloorToDouble(Site.Center.X/CityBlockCm)+.5)*CityBlockCm),
+                FMath::Sign(Site.Center.Y-(FMath::FloorToDouble(Site.Center.Y/CityBlockCm)+.5)*CityBlockCm),0.);
+            const V Housing=Part.Center+StreetSide*235.-Up*(Part.Size.Z*.5+9.);
+            auto* Ballast=Shape(TEXT("Cube"),TEXT("iron"),Housing,V(147,24,16));
+            Ballast->AttachToComponent(M,FAttachmentTransformRules::KeepWorldTransform);
+            auto* Tube=Component<UPointLightComponent>();
+            Tube->SetWorldLocationAndRotation(Housing-Up*18.,FRotationMatrix::MakeFromZ(V::ForwardVector).Rotator());
+            Tube->SetSourceLength(126.);
+            Tube->SetSourceRadius(5.);
+            Tube->SetLightColor(FLinearColor(1.f,.661f,.398f));
+            Tube->SetIntensityUnits(ELightUnits::Lumens);
+            Tube->SetIntensity(1470.f);
+            Tube->ContactShadowLengthInWS=true;
+            Tube->ContactShadowLength=39.f;
+            Tube->SetAttenuationRadius(986.f);
+            Tube->SetCastShadows(true);
+            Tube->SetVolumetricScatteringIntensity(.53f);
+            Tube->AttachToComponent(M,FAttachmentTransformRules::KeepWorldTransform);
+            auto* Diffuser=Shape(TEXT("Cube"),TEXT("lamp"),Housing-Up*10.,V(136,19,5));
+            Diffuser->SetCastShadow(false);
+            Diffuser->AttachToComponent(Tube,FAttachmentTransformRules::KeepWorldTransform);
+        }
+    }
+    if(!Moving&&!Stain) for(auto& Stream:Bursts) Stream.Invalidate(M->Bounds.GetBox());
+    Parts.Add(M,Part);
+    if(Part.Kind==FPart::Loose&&Part.BulkDensity>0.&&Part.Size.X==Part.Size.Y&&Part.Finish==TEXT("rubber"))
+        RigidReceivers.FindChecked(M).Cable=true;
+    if(Carcass) LoadTissue(M,Part.Center,Up,0.);
+    if(Moving&&Part.FabricCanopy()) LoadCanvas(M,Part.Center,V::ZeroVector);
+    if(Part.MimicLife>0) Mimics.Add(M);
+    return M;
+}
+
+void FStreet::Remove(UPrimitiveComponent* Object)
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_Street_Remove);
+    if(!Object->IsSimulatingPhysics()&&Object->IsCollisionEnabled())
+        for(auto& Stream:Bursts) Stream.Invalidate(Object->Bounds.GetBox());
+    if(Held==Object) {
+        Held=nullptr;
+        GripLoss=EGripLoss::Lost;
+    }
+    if(Anchor==Object) FFractureBond::Release(*this);
+    if(!WireJoints.IsEmpty()) {
+        const auto* Removed=Parts.Find(Object);
+        if(Removed&&Removed->Finish==TEXT("rubber")) UnlinkWire(Object);
+    }
+    Reinforcement.Remove(Object);
+    CanvasMotion.Remove(Object);
+    Offcuts.Remove(Object);
+    Displays.Remove(Object);
+    Fresh.RemoveSingleSwap(Object);
+    Mimics.RemoveSingleSwap(Object);
+    Parts.Remove(Object);
+    TArray<USceneComponent*> Children;
+    Object->GetChildrenComponents(true,Children);
+    for(auto* Child:Children) {
+        if(auto* MeshChild=Cast<UPrimitiveComponent>(Child)) {
+            const auto* Deposit=Parts.Find(MeshChild);
+            if(Deposit&&Deposit->Kind==FPart::Stain) {
+                Fresh.RemoveSingleSwap(MeshChild);
+                Parts.Remove(MeshChild);
+            }
+        }
+        Child->DestroyComponent();
+    }
+    Object->DestroyComponent();
+    Dirty=true;
+}
+
+// A roof can change from an instance to a slab and then to cut plates
+// in one landing. Follow a planted toe only where its own support
+// survived. A loose plug under that toe must earn a new contact.
+void FDeckCut::RetainDeckTreads(FStreet& Street,TConstArrayView<UPrimitiveComponent*> Standing) const
+{
+    if(Former.IsExplicitlyNull()) return;
+    for(auto* G:{&Street.Player,&Street.Rival,&Street.Scout}) {
+        for(auto& Sole:G->Plants) {
+            const int i=Sole.Index;
+            if(Sole.Instance!=Slot||!Sole.Floor.HasSameIndexAndSerialNumber(Former)||
+               !G->Feet.IsValidIndex(i)) continue;
+            auto* Pad=G->UsesPads()&&i>=6&&i<10?&G->Pads[i-6]:nullptr;
+            auto* Leg=!G->UsesPads()&&G->LimbState.IsValidIndex(i)?&G->LimbState[i]:nullptr;
+            if(Pad) {
+                if(Pad->Instance!=Slot||!Pad->Support.HasSameIndexAndSerialNumber(Former)) continue;
+            } else if(!Leg||Leg->Instance!=Slot||!Leg->Anchor.HasSameIndexAndSerialNumber(Former)) continue;
+            const auto Contact=Street.Trace(Sole.Point+Sole.Normal*.5,Sole.Point-Sole.Normal*.5,0.f,G->Body);
+            auto* Plate=Contact.GetComponent();
+            FTransform Basis;
+            if(!Contact.IsValidBlockingHit()||!Plate||!Standing.Contains(Plate)||Plate->IsSimulatingPhysics()||
+               (Contact.ImpactNormal|Sole.Normal)<.98||V::DistSquared(Contact.ImpactPoint,Sole.Point)>.25*.25||
+               !AttachmentFrame(Plate,Contact.Item,Basis)) {
+                // A road tile can still be valid 61 cm below the cut.
+                // The old print cannot ride it through the new opening.
+                if(Pad) Pad->Support.Reset();
+                else Leg->Anchor.Reset();
+                Sole.Floor.Reset();
+                G->SupportMask&=~(1<<i);
+                continue;
+            }
+            if(Pad) {
+                Pad->Local=Basis.InverseTransformPosition(Source.TransformPosition(Pad->Local));
+                Pad->FootAxis=Basis.InverseTransformVectorNoScale(Source.TransformVectorNoScale(Pad->FootAxis));
+                Pad->Support=Plate;
+                Pad->Instance=Contact.Item;
+            } else if(!Leg->Seat(Plate,Contact.Item,G->Feet[i],Contact.ImpactNormal,Leg->ToeAxis)) continue;
+            Sole.Floor=Plate;
+            Sole.Instance=Contact.Item;
+            Sole.Point=Contact.ImpactPoint;
+            Sole.Normal=Contact.ImpactNormal;
+            Sole.LocalPoint=Basis.InverseTransformPosition(Sole.Point);
+            Sole.LocalNormal=Basis.InverseTransformVectorNoScale(Sole.Normal);
+        }
+    }
+}
+
+void FStreet::OpenBuilding(int Index)
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_Street_OpenBuilding);
+    FSite& B=Sites[Index];
+    if(B.Open) return;
+    UE_LOG(LogTemp,Display,TEXT("Resolved members at site %d"),Index);
+    const FFractureBond EnvelopeBond(*this,Anchor);
+    FDeckCut RoofCut;
+    if(B.Instances.IsValidIndex(B.RoofBegin)) {
+        const auto& Roof=B.Instances[B.RoofBegin];
+        RoofCut=FDeckCut(Roof.Key,Roof.Value);
+    }
+    B.Resolve();
+    FPart P; P.Site=Index;
+    for(int s=0;s<4;s++) {
+        P.Angle=Rot(0,90*s,0);
+        V Axis=P.Angle.Vector();
+        P.Kind=FPart::Wall;
+        // Only the two street elevations carry a glazed shopfront. The
+        // party walls against the neighbouring buildings are solid masonry.
+        V BlockCenter((FMath::FloorToDouble(B.Center.X/CityBlockCm)+.5)*CityBlockCm,
+                      (FMath::FloorToDouble(B.Center.Y/CityBlockCm)+.5)*CityBlockCm,0);
+        const bool StreetFace=((B.Center-BlockCenter)|Axis)>0;
+        P.Finish=StreetFace?B.Front:TEXT("brick");
+        // The transom and the return around the door carry separate loads.
+        auto Bay=[&](double Start,double End,double Low,double High,double Recess) {
+            double Width=End-Start;
+            P.Center=B.Center+Axis*(868-Recess)+(Up^Axis)*((Start+End)/2)+Up*((Low+High)/2);
+            P.Size=V(P.Finish.EndsWith(TEXT("_pane"))&&Low<286?5:24,Width,High-Low);
+            P.UV=FLinearColor(Width/1736.,(High-Low)/410.,(Start+868)/1736.,(410-High)/410.);
+            Add(P);
+        };
+        if(StreetFace&&B.Front.StartsWith(TEXT("repair"))) {
+            FPart Sheet=B.GarageDoor(Axis);Sheet.Site=Index;
+            Add(Sheet);
+            const double Low=Sheet.Center.Z-B.Center.Z-.5*Sheet.Size.Z;
+            Bay(-868,-90,0,410,0);
+            Bay(800,868,0,410,0);
+            Bay(-90,800,0,Low,0);
+            Bay(-90,800,Low+Sheet.Size.Z,410,0);
+        } else if(StreetFace) {
+            Bay(-868,-231,0,286,0);
+            Bay(-231,231,0,286,14);
+            Bay(231,868,0,286,0);
+            Bay(-868,868,286,410,0);
+        } else Bay(-868,868,0,410,0);
+        int Levels=FMath::RoundToInt32((B.Size.Z-410)*3/940);
+        double Rise=(B.Size.Z-410)/Levels;
+        // Until the first strike or loss of bearing, one solid storey
+        // covers all its windows. Adjacent floors share the sloping bed.
+        const double Width=1670.,Height=Rise*Levels;
+        auto Bed=[&](int Floor) {
+            FRandomStream Course(Index*17317+s*13731+Floor*1471);
+            const double Left=Course.FRandRange(-42,42);
+            const double Right=Course.FRandRange(-42,42);
+            const double Z=Floor*Rise;
+            return Floor==0||Floor==Levels?FVector2D(Z,Z):FVector2D(Z+Left,Z+Right);
+        };
+        for(int Floor=0;Floor<Levels;Floor++) {
+            const FVector2D Bottom=Bed(Floor),Top=Bed(Floor+1);
+            P.Outline={{0,Bottom.X},{Width,Bottom.Y},{Width,Top.Y},{0,Top.X}};
+            const FBox2D Bounds(P.Outline);
+            const auto Mid=Bounds.GetCenter(),Span=Bounds.GetSize();
+            for(auto& Node:P.Outline) Node=(Node-Bounds.Min)/Span;
+            P.UV=FLinearColor(1.,Span.Y/Height,0.,1.-Bounds.Max.Y/Height);
+            P.Center=B.Center+Axis*858+Up*(410+Mid.Y);
+            P.Size=V(44,Span.X,Span.Y);
+            P.Finish=B.Top; Add(P);
+        }
+        P.Outline.Reset();
+        P.UV=FLinearColor(1,1,0,0);
+        P.Kind=FPart::Column;
+        P.Center=B.Center+Axis*611+(Up^Axis)*611+Up*199;
+        P.Finish=TEXT("cement"); P.Size=V(56,56,398);Add(P);
+    }
+    P.Kind=FPart::Floor;
+    P.Finish=TEXT("iron");
+    // End plates bear against the inside faces of two 56 cm columns.
+    // Keep 1 cm clearance at each end and below the first slab. If a
+    // girder intersects a support, depenetration can wreck the whole block.
+    P.Size=V(2*(611-28-1),23,26);
+    for(int s=0;s<4;s++) {
+        P.Angle=Rot(0,90*s,0);
+        P.Center=B.Center+(Up^P.Angle.Vector())*611+Up*384.5;
+        Add(P);
+    }
+    P.Finish=TEXT("cement");P.Size=V(1668,1668,23);
+    for(double Z=410;Z<B.Size.Z;Z+=313.333334) {
+        P.Center=B.Center+Up*Z;Add(P);
+    }
+    P.Angle=Rot(0,B.RoofYaw,0);
+    // Keep the 23 cm slab flush with the original 12 cm wearing
+    // course and the hardware bolted to that surface.
+    P.Center=B.Center+Up*(B.Size.Z+12.-P.Size.Z*.5);
+    auto* Deck=Add(P);
+    RoofCut.RetainDeckTreads(*this,MakeArrayView(&Deck,1));
+    int Storeys=FMath::RoundToInt32((B.Size.Z-410)*3/940);
+    BuildFrame(Index,Storeys,(B.Size.Z-410)/Storeys);
+    if(B.Front.EndsWith(TEXT("_pane"))) Furnish(Index);
+    EnvelopeBond.TransferRetired(*this,[&](const FPart& Piece) {
+        return Piece.Site==Index&&(Piece.Kind==FPart::Wall||B.IsRoof(Piece)||Piece.Soffit()||Piece.ShopSign());
+    });
+    Dirty=true;
+}
+
+void FStreet::Collapse(int Index)
+{
+    if(Index<0) return;
+    TArray<V> Supports;
+    TArray<UPrimitiveComponent*> Falling;
+    for(auto& [Object,P]:Parts) if(P.Site==Index) {
+        if(P.Kind==FPart::Column) Supports.Add(Flat(P.Center-Sites[Index].Center));
+        if(P.Kind==FPart::Floor||P.Kind==FPart::Wall||P.Kind==FPart::Column) Falling.Add(Object);
+    }
+    // The upper floors are symmetric about the foundation centre. Two
+    // opposite columns can carry it. Two on one side leave it cantilevered.
+    UE_LOG(LogTemp,Display,TEXT("Site %d has %d remaining columns"),Index,Supports.Num());
+    if(Supports.Num()>=3) return;
+    if(Supports.Num()==2) {
+        V Bearing=FMath::ClosestPointOnSegment(V::ZeroVector,Supports[0],Supports[1]);
+        if(Bearing.Size2D()<=28) return;
+    }
+    Incident(Sites[Index].Center,true);
+    UE_LOG(LogTemp,Display,TEXT("Gravity released %d members at site %d"),Falling.Num(),Index);
+    Sites[Index].ClearTrim(false);
+    if(Time>=FallUntil&&V::Dist2D(Player.Pos(),Sites[Index].Center)<1450) {
+        FallCenter=Sites[Index].Center;
+        FallStart=Time;
+        FallUntil=Time+5.25f;
+        Cascade=V::ZeroVector;
+    } else if(Time<FallUntil&&V::Dist2D(FallCenter,Sites[Index].Center)<3000) {
+        FallUntil=Time+4.37f;
+        // Hold the original junction and gradually widen to follow the
+        // next loss of support. No cut to a different intersection.
+        Cascade=FMath::Lerp(Cascade,Flat(Sites[Index].Center-FallCenter),.46);
+    }
+    PowerOff(Index);
+    DropSignals(Sites[Index].Center,false);
+    // Support loss sheds mortar at the remaining bearings. The heavy
+    // front is driven by actual impact impulses at street level.
+    for(V Bearing:Supports)
+        Plume(Sites[Index].Center+Bearing+Up*54.,Dir(Bearing)*154.+Up*71.,158);
+    Sound(TEXT("crash1"),Sites[Index].Center);
+    Redistribute(Index);
+    // Wall brackets carry the tall refrigerated cases. Once those
+    // walls go, the cases stand on their feet until something hits.
+    for(auto& [Cabinet,Stock]:Displays) {
+        auto& Fixture=Parts.FindChecked(Cabinet);
+        if(Fixture.Site==Index&&Fixture.Kind==FPart::Prop&&!Stock.Tubes.IsEmpty())
+            Unbolt(Cabinet,Fixture);
+    }
+    for(auto& [M,P]:Parts) if(P.Site==Index&&P.Kind==FPart::Prop&&(P.Finish==TEXT("compressor")||P.CanopyFitting()||P.ShopSign())) {
+        Unbolt(M,P);
+        M->SetPhysicsAngularVelocityInRadians(Scatter.VRand()*3.);
+    }
+    for(auto* M:Falling) {
+        auto& P=Parts[M];
+        if(P.Finish==Sites[Index].Top) M->SetMaterial(0,Surface(P.Finish+TEXT("_cold")));
+        if(P.Kind==FPart::Floor) for(USceneComponent* Child:M->GetAttachChildren())
+            if(auto* Lamp=Cast<UPointLightComponent>(Child)) Lamp->SetVisibility(false,true);
+        if(P.Kind==FPart::Column) {P.Kind=FPart::Pier;continue;}
+        // The rail loses its mounting, with no strain across the steel.
+        // Keep its rigid body and any attached tether through free fall.
+        if(P.Kind==FPart::Wall&&P.Finish==TEXT("wroughtIron")) {Unbolt(M,P);continue;}
+        if((P.Kind==FPart::Floor&&P.Finish==TEXT("cement"))||
+           (P.Kind==FPart::Wall&&P.Center.Z>Sites[Index].Center.Z+410)) {
+            // A previously resolved neighbouring bay still has its panes.
+            if(P.HasWindows()&&P.UV.R<.999f) {
+                TArray<FPart> Panes;
+                P.WindowFrame(&Panes);
+                for(const auto& Pane:Panes) P.GlazedBays|=Pane.GlazedBays;
+            }
+            P.Kind=FPart::Hanging;
+        } else Shatter(M,V::ZeroVector);
+    }
+    Failing.Add(Index);
+    FailureFront();
+}
+
+// Each opened bed spends two chips of facing and one of mortar.
+// Wear counts the accumulated bending impulse. The material's chip
+// threshold sets the onset, and its bending strength sets the rate.
+static int CrumbledBeds(const FPart& Piece,const FStreetTuning& Settings)
+{
+    if(!Piece.HasWindows()||Piece.Spall()!=ESpall::Brick) return 0;
+    const float Start=Settings.ChipThreshold(Piece)/Settings.Threshold(Piece);
+    if(Start>=1.f||Piece.Wear<Start) return 0;
+    return 1+FMath::Min(2,FMath::FloorToInt(3.f*(Piece.Wear-Start)/(1.f-Start)));
+}
+
+void FStreet::Shatter(UPrimitiveComponent* M,V Velocity,double Arrest,const FHitResult* Hit,double Approach)
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_Street_Shatter);
+    FPart P=Parts[M];
+    int Index=P.Site;
+    P.Center=M->GetComponentLocation();
+    P.Angle=M->GetComponentRotation();
+    const V Spin=M->IsSimulatingPhysics()?M->GetPhysicsAngularVelocityInRadians().GetClampedToMaxSize(3.2):V::ZeroVector;
+    Remove(M);
+    if(P.RollingDoor()) {
+        P.Kind=FPart::Loose;P.Wear=0;
+        Add(P,Velocity,Spin);
+        return;
+    }
+    if(Sites.IsValidIndex(Index)&&Sites[Index].IsRoof(P)) UnseatRoof(Index,Velocity,Spin);
+    TArray<FPart> Panes;
+    const auto FrameDebris=P.WindowFrame(&Panes);
+    if(P.Kind==FPart::FallingSpan) {
+        const V Centre=Sites[Index].Center;
+        V Towards=Dir(P.Center-Centre);
+        if(Towards.IsNearlyZero()) Towards=Dir(Scatter.VRand());
+        // Carry chips off the moving face, starting at the strike
+        // and spreading across the beds. Give each spray the
+        // tangential speed of its own place on the tumbling member.
+        const V Origin=P.SpallSite(Hit?V(Hit->ImpactPoint):P.Center,FrameDebris);
+        const int Spent=CrumbledBeds(P,Tune);
+        for(int k=0;k<4;k++) {
+            V Offset=P.Angle.RotateVector(V(0,P.Size.Y*Scatter.FRandRange(-.49,.49),P.Size.Z*Scatter.FRandRange(-.44,.44)));
+            if(P.Finish==TEXT("cement")) Offset=Dir(Scatter.VRand())*Scatter.FRandRange(431,841);
+            const V End=P.Center+Offset;
+            const double Speed=Scatter.FRandRange(170,660);
+            for(int j=0;j<3;j++) {
+                if(!j&&k<Spent) continue;
+                const double Along=(j+.25*k)/2.75;
+                const V At=P.SpallSite(FMath::Lerp(Origin,End,Along),FrameDebris);
+                const V Flow=Velocity+(Spin^(At-P.Center));
+                Eject(At,Flow+Towards*(Speed*(1.-.57*Along)),j?4:3,P.Spall());
+            }
+        }
+        UE_LOG(LogTemp,Display,TEXT("Span fractured at site %d at height %.0f cm"),Index,P.Center.Z);
+        Plume(P.Center,Dir(P.Center-Sites[Index].Center)*215+Up*48,152);
+        // Mortar dust trails the edge that has just lost its support.
+        // Generate a directed front in addition to the contact puff.
+        if(P.Size.GetMax()>410) {
+            const V Outward=Dir(P.Center-Centre);
+            for(double Side:{-1.,1.}) {
+                V Edge=P.Angle.RotateVector(V(0,Side*P.Size.Y*.41,-P.Size.Z*.29));
+                Plume(P.Center+Edge,Velocity*.19+Outward*244+Up*31,189);
+            }
+        }
+    }
+    // The solver has already changed the bulk velocity. Redistribute
+    // the energy available for separation around its actual contact.
+    auto FreePieces=[&](const TArray<FPart>& Pieces) {
+        const V Point=Hit?V(Hit->ImpactPoint):P.Center;
+        const V Normal=Hit?V(Hit->ImpactNormal):Up;
+        const auto Release=FPart::Release(Pieces,Point,Normal,Arrest,Velocity,Spin);
+        const auto Faces=PrepareWalls(Pieces);
+        for(int i=0;i<Pieces.Num();++i)
+            Add(Pieces[i],Release[i].Velocity,Release[i].Spin,nullptr,nullptr,Faces.IsEmpty()?nullptr:Faces[i]);
+    };
+    if(!FrameDebris.IsEmpty()) {
+        // A diagonal tear may have taken glass out as the bearing
+        // failed. Only the surviving panes can break on landing.
+        if(P.Kind==FPart::FallingSpan&&P.UV.R<.999f)
+            Panes.RemoveAll([&](const FPart& Pane){return !(Pane.GlazedBays&P.GlazedBays);});
+        const double Shock=FPart::ImpactWorkSpeed(Arrest,Approach);
+        // A glancing impact can shake out one sash without removing
+        // the adjacent glass. Measure the shock at each opening.
+        auto BreakWindows=[&](bool Severed) {
+            const V Contact=Hit?V(Hit->ImpactPoint):P.Center;
+            P.GlazedBays=Severed?0:P.IntactGlass(Panes,Contact,Spin,Shock,Tune.GlassShock);
+            for(const auto& Pane:Panes) if(!(Pane.GlazedBays&P.GlazedBays))
+                Eject(Pane.Center+P.Angle.Vector()*9.,Velocity+P.Angle.Vector()*215,13,ESpall::Glass);
+        };
+        // Glazing can pop out while the brickwork is still bonded.
+        // Another impact can shear away the remaining piers.
+        P.Kind=FPart::Loose;
+        P.Wear=0;
+        if(FrameDebris.Num()>1) {
+            // The first impulse can break the glass without severing
+            // the joint. Carry the remaining bending damage into the pile.
+            P.BendLimit=Tune.BreakingSpeed(P);
+            const V Arm=Hit?V(Hit->ImpactPoint)-P.Center:V::ZeroVector;
+            const V Axis=Hit?V(Hit->ImpactNormal):Up;
+            if(!P.Bend(Arm,Axis,Shock)) {
+                BreakWindows(false);
+                Add(P,Velocity,Spin);
+                return;
+            }
+            BreakWindows(true);
+            FreePieces(P.Crack(P.Center+Arm,Shock,Tune,Scatter));
+            return;
+        }
+        TArray<FPart> Members;
+        for(auto& Piece:FrameDebris) {
+            // Uniform free fall creates no differential stress in a
+            // lintel. Retain the course until it bends or loses speed
+            // against another body. A subsequent impact can still split it.
+            const double Span=FMath::Max(Piece.Size.Y,Piece.Size.Z);
+            const double Bending=Shock+.19*Spin.Size()*Span;
+            const double Strength=Tune.BreakingSpeed(Piece);
+            const int Sections=Bending>Strength?FMath::Clamp(FMath::CeilToInt(Bending/Strength),2,4):1;
+            if(Sections==1) Members.Add(Piece);
+            else Members.Append(Piece.Shear(Sections,Scatter));
+        }
+        FreePieces(Members);
+        return;
+    }
+    if(P.Finish==TEXT("cement")&&P.Outline.IsEmpty()&&P.Size.Z<30) {
+        P.Angle=(P.Angle.Quaternion()*Rot(90,0,0).Quaternion()).Rotator(); P.Size=V(P.Size.Z,P.Size.Y,P.Size.X);
+        P.Outline={{0,0},{1,0},{1,1},{0,1}};
+    }
+    P.ReleasePanel();
+    // Split masonry on an irregular grid. A shared point has exactly the
+    // same location on both neighbours, so the pieces cannot interpenetrate.
+    if(!P.Outline.IsEmpty()&&P.Size.GetMin()>8&&P.Size.GetMax()>129) {
+        bool Slab=P.Finish==TEXT("cement");
+        // The reinforcing grid retains adjacent chunks until the next blow.
+        // A fast collision shears more ties than a load which just slips.
+        const double Spacing=FMath::Lerp(1.,.54,FMath::SmoothStep(150.,845.,Arrest));
+        int W=FMath::CeilToInt(P.Size.Y/((Slab?751:358)*Spacing));
+        int H=FMath::CeilToInt(P.Size.Z/((Slab?643:384)*Spacing));
+        FreePieces(P.Divide(W,H,Scatter,Hit));
+        return;
+    }
+    int Across=FMath::CeilToInt(P.Size.Y/343), Rows=FMath::CeilToInt(P.Size.Z/291);
+    int Depth=FMath::CeilToInt(P.Size.X/341);
+    TArray<FPart> Blocks;
+    Blocks.Reserve(Depth*Across*Rows);
+    for(int x=0;x<Depth;x++) for(int y=0;y<Across;y++) for(int z=0;z<Rows;z++) {
+        FPart Chunk=P;
+        V Cell=P.Size/V(Depth,Across,Rows);
+        Chunk.Size=Cell;
+        Chunk.Center=P.Center+P.Angle.RotateVector((V(x+.5,y+.5,z+.5)*Cell-P.Size*.5));
+        Chunk.UV=FLinearColor(P.UV.R/Across,P.UV.G/Rows,P.UV.B+P.UV.R*y/Across,P.UV.A+P.UV.G*(Rows-z-1)/Rows);
+        Blocks.Add(MoveTemp(Chunk));
+    }
+    FreePieces(Blocks);
+}
+
+// Follow the same facing, backing and mortar through subsequent
+// impacts. A section does not become homogeneous when it comes loose.
+static TArray<FPart> FractureSection(const FPart& Piece,V At,double Arrest,
+                                     const FStreetTuning& Settings,FRandomStream& Noise,V Reaction=V::ZeroVector)
+{
+    auto Chunks=Piece.CrushWall(At,Arrest,Settings,Noise,Reaction);
+    for(auto& Chunk:Chunks) Chunk.Scars.Reset();
+    if(Chunks.Num()>1&&Piece.Finish==TEXT("brick")) {
+        const double Pressure=FMath::SmoothStep(.0,double(Settings.FacingRelease),Arrest);
+        for(auto& Chunk:Chunks) Chunk.CompactJoint(Settings.JointCrush*Pressure);
+    }
+    return Chunks;
+}
+
+// The fracture plane uses local X for thickness. An uncut post or
+// beam can have its thinnest section on any axis. Rotate the basis
+// with its dimensions, leaving every world-space corner in place.
+// An existing cut already owns the material coordinates of its face.
+static void OrientMasonry(FPart& Part)
+{
+    if(!Part.Masonry()||!Part.Outline.IsEmpty()) return;
+    if(Part.Size.X>FMath::Min(Part.Size.Y,Part.Size.Z)) {
+        const bool Across=Part.Size.Y<Part.Size.Z;
+        const Rot Turn=Across?Rot(0,90,0):Rot(90,0,0);
+        Part.Angle=(Part.Angle.Quaternion()*Turn.Quaternion()).Rotator();
+        Swap(Part.Size.X,Part.Size[Across?1:2]);
+    }
+    Part.Outline={{0,0},{1,0},{1,1},{0,1}};
+}
+
+// Work in joules to open a joint across the loaded section. Below two
+// courses there is no bed to release. The crack crosses the stone.
+static double CourseWork(const FPart& Piece,const FStreetTuning& Settings)
+{
+    const double Area=Piece.Area();
+    const double Bed=Piece.CourseHeight()*FMath::Sqrt(Area);
+    const double Cut=Piece.HasBondedPair()?Bed:FMath::Max(Bed,Area);
+    const double Cost=Piece.Spall()==ESpall::Brick?Settings.BrickBonds:Settings.StoneBonds;
+    return Cut*Piece.Size.X*Cost*Settings.BendScale(Piece);
+}
+
+// Project the load from the contact into the middle of each course.
+// Integrate the solid angle of its actual polygon. A distant metre of
+// lintel intercepts less pressure than the stone under the fist. At
+// equal depth these weights add up under subdivision of any face.
+static double CourseBearing(const FPart& Piece,V At)
+{
+    const V Hit=Piece.Angle.UnrotateVector(At-Piece.Center);
+    const double Depth=FMath::Max(FMath::Abs(Hit.X),Piece.Size.X*.5)+.5*Piece.CourseHeight();
+    auto Ray=[&](const FVector2D& Corner) {
+        return V(Depth,(Corner.X-.5)*Piece.Size.Y-Hit.Y,(Corner.Y-.5)*Piece.Size.Z-Hit.Z).GetSafeNormal();
+    };
+    const auto& Rim=Piece.Outline;
+    if(Rim.Num()<3) return 0.;
+    const V A=Ray(Rim[0]);
+    V B=Ray(Rim[1]);
+    double Angle=0.;
+    for(int i=2;i<Rim.Num();++i) {
+        const V C=Ray(Rim[i]);
+        Angle+=2.*FMath::Atan2(A|(B^C),1.+(A|B)+(A|C)+(B|C));
+        B=C;
+    }
+    return Piece.Size.X*FMath::Abs(Angle);
+}
+
+// Follow only the crack under the load. The outgoing pieces take
+// their share of kinetic energy with them. Each further separation
+// must use work still available in the piece under the contact.
+static TArray<FPart> SplitCourse(const FPart& Slab,V At,double& Joules,
+                               const FStreetTuning& Settings,FRandomStream& Noise)
+{
+    TArray<FPart> Pieces;
+    Pieces.Add(Slab);
+    int Loaded=0;
+    double LocalWork=Joules;
+    for(;;) {
+        FPart& LoadedPiece=Pieces[Loaded];
+        const double Mass=LoadedPiece.Kilograms();
+        const double Spent=LoadedPiece.DamagedWork(At);
+        if(Mass<FPart::MinSplitMass) break;
+        // A clipped bay sometimes contains only one solid. Load
+        // its true polygon and keep the original coordinates.
+        if(LoadedPiece.HasWindows()) {
+            auto Solids=LoadedPiece.WindowFrame();
+            if(Solids.Num()==1&&FMath::Abs(Solids[0].Kilograms()-Mass)<.001)
+                LoadedPiece=MoveTemp(Solids[0]);
+        }
+        const double Speed=FMath::Sqrt(20000.*LocalWork/Mass);
+        double Cost=FMath::Max(0.,CourseWork(LoadedPiece,Settings)-Spent);
+        // Beyond the initial crack a solid plate has no mortar bed
+        // to unzip. It must either bend to failure under its own
+        // remaining load or crush through the loaded section.
+        if(Pieces.Num()>1&&LoadedPiece.Spall()!=ESpall::Brick) {
+            const double Limit=Settings.BreakingSpeed(LoadedPiece);
+            const double Crush=LoadedPiece.Size.X*LoadedPiece.Area()*Settings.StoneBonds*Settings.BendScale(LoadedPiece);
+            const double Bend=Limit==DBL_MAX?DBL_MAX:.00005*Mass*Limit*Limit;
+            Cost=FMath::Max(Cost,FMath::Min(Crush,Bend));
+        }
+        if(LocalWork<Cost) break;
+        auto Parts=FractureSection(LoadedPiece,At,Speed,Settings,Noise);
+        if(Parts.Num()<2) break;
+        double Total=0.,Nearest=DBL_MAX,Load=0.,OnContact=0.;
+        int Contact=0;
+        for(int i=0;i<Parts.Num();++i) {
+            const FPart& Chunk=Parts[i];
+            Total+=Chunk.Kilograms();
+            double Bearing=0.;
+            auto Check=[&](const FPart& Solid) {
+                Bearing+=CourseBearing(Solid,At);
+                const double Gap=V::DistSquared(Solid.ClosestOnPrism(At),At);
+                if(Gap<Nearest) {Nearest=Gap;Contact=i;}
+            };
+            if(Chunk.HasWindows()) {
+                for(const auto& Solid:Chunk.WindowFrame()) Check(Solid);
+            } else Check(Chunk);
+            Load+=Bearing;
+            if(Contact==i) OnContact=Bearing;
+        }
+        // Reject cuts through very narrow tips that would introduce
+        // mass at the rigid body minimum.
+        if(FMath::Abs(Total-Mass)>.001||Nearest==DBL_MAX) break;
+        Joules-=Cost;
+        LocalWork=(LocalWork-Cost)*(Load>0.?OnContact/Load:0.);
+        Pieces.RemoveAtSwap(Loaded,1,EAllowShrinking::No);
+        Loaded=Pieces.Num()+Contact;
+        Pieces.Append(MoveTemp(Parts));
+    }
+    return Pieces;
+}
+
+void FStreet::ReleasePieces(UPrimitiveComponent* M,const FPart& Slab,const FHitResult& H,const TArray<FPart>& Pieces,
+        V Travel,V Turn,double Speed,TConstArrayView<FPart> Panes,V Drive)
+{
+    // An edge can fail under a loaded pad during the actual strike
+    // or in the next physics step. Carry the patch across the split
+    // only if the sweep still meets a daughter of that same piece.
+    TArray<FCreature*,TInlineAllocator<3>> Pressing;
+    const FTransform Parent=M->GetComponentTransform();
+    for(auto* Animal:{&Player,&Rival,&Scout}) {
+        if(Animal->Receiver.Get()==M&&Animal->Connected&&Animal->DrivingStroke()&&Animal->FaceResistance>0.)
+            Pressing.Add(Animal);
+    }
+    const bool HeldSlab=M==Held;
+    const bool Braced=HeldSlab&&GripRecoil>0.f&&!Slab.Outline.IsEmpty();
+    const FFractureBond SlabBond(*this,M);
+    Remove(M);
+    for(const auto& Pane:Panes) Eject(Pane.Center+Slab.Angle.Vector()*9.,Travel+Slab.Angle.Vector()*174,13,ESpall::Glass);
+    auto Motion=FPart::Release(Pieces,H.ImpactPoint,H.ImpactNormal,Speed,Travel,Turn,Tune.JointCrush,Drive);
+    if(Braced) {
+        // The pad supports the broken face until the pieces part. Resolve
+        // all closing contacts together before their first Chaos step.
+        const V Palm=Parent.TransformPosition(GripPatch);
+        const V Face=Slab.Angle.Vector();
+        const V N=((Player.Pos()-Palm)|Face)>0.?Face:-Face;
+        const double Width=.28*Player.Radius();
+        struct FSeat { int Index; double Speed,Mass; V Spin; };
+        TArray<FSeat,TInlineAllocator<8>> Press;
+        for(int i=0;i<Pieces.Num();++i) {
+            const auto& Piece=Pieces[i];
+            if(Piece.Outline.Num()<3) continue;
+            const V Centre=Piece.MassCenter();
+            const V Across=V::VectorPlaneProject(Centre-Palm,N);
+            const V Seat=Piece.ClosestOnPrism(Palm+Across.GetClampedToMaxSize(Width));
+            if(V::DistSquared(Seat,Palm)>Width*Width+.01) continue;
+            const V Torque=(Seat-Centre)^N;
+            const V Spin=Piece.Moment(Torque,true);
+            const double InverseMass=1./Piece.Kilograms()+(Torque|Spin);
+            const double Closing=(Motion[i].Velocity|N)+(Motion[i].Spin|Torque);
+            Press.Add({i,Closing,1./InverseMass,Spin});
+        }
+        // Faster fragments accelerate the palm. Those already falling
+        // behind must separate freely, without tension at the cut.
+        Press.Sort([](const FSeat& A,const FSeat& B){return A.Speed>B.Speed;});
+        const double Before=Player.Body->GetPhysicsLinearVelocity()|N;
+        double Together=Before,Mass=Player.PhysicalMass();
+        for(const auto& Seat:Press) {
+            if(Seat.Speed<=Together) break;
+            Mass+=Seat.Mass;
+            Together+=(Seat.Speed-Together)*Seat.Mass/Mass;
+        }
+        for(const auto& Seat:Press) {
+            if(Seat.Speed<=Together) break;
+            const double J=(Seat.Speed-Together)*Seat.Mass;
+            Motion[Seat.Index].Velocity-=N*(J/Pieces[Seat.Index].Kilograms());
+            Motion[Seat.Index].Spin-=Seat.Spin*J;
+        }
+        GuardImpulse=N*(Together-Before);
+        // The pad meets the closing pieces before their momentum reaches
+        // the chest. Start the free wrist at that common normal speed.
+        // Preserve slip and let a faster retreating hand separate.
+        auto& Wrist=Player.Flexor;
+        if(Together>Before&&Wrist.Active&&Wrist.Palm>0.&&!Wrist.GripSpan.IsNearlyZero()) {
+            V& TipSpeed=Wrist.Speed[FTendon::Segments];
+            TipSpeed+=N*FMath::Max(0.,Together-(TipSpeed|N));
+        }
+        if(Review) UE_LOG(LogTemp,Display,TEXT("Guard contacts %d total %.2f kg closing %.1f to %.1f"),
+            Press.Num(),Mass,Press.Num()?Press[0].Speed:0.,Together);
+    }
+    const auto Faces=PrepareWalls(Pieces);
+    TArray<UPrimitiveComponent*,TInlineAllocator<8>> Released;
+    for(int i=0;i<Pieces.Num();i++) {
+        auto* Child=Add(Pieces[i],Motion[i].Velocity,Motion[i].Spin,nullptr,nullptr,Faces.IsEmpty()?nullptr:Faces[i]);
+        if((HeldSlab||!Pressing.IsEmpty()||SlabBond.Bound)&&Child) Released.Add(Child);
+    }
+    // A held face can also break against scenery during recoil.
+    // Report the split here. Only the intercepted strike knows it was a block.
+    if(HeldSlab&&Released.Num()>1) GripLoss=EGripLoss::Split;
+    SlabBond.TransferRetired(*this,[&](const FPart& Child) {
+        for(auto* Body:Released) if(Parts.Find(Body)==&Child) return true;
+        return false;
+    });
+    for(auto* Animal:Pressing) {
+        const V Seat=Parent.TransformPosition(Animal->ContactLocal);
+        const double Width=Animal->Radius()*Animal->PadScale(Animal->Power);
+        const auto Patch=Trace(Animal->Pos(),Seat+Animal->Strike*(Width*.12),Width,Animal->Body);
+        auto* Child=Patch.GetComponent();
+        if(!Released.Contains(Child)||Patch.bStartPenetrating||V::Dist(Patch.Location,Seat)>Width*.22) continue;
+        Animal->Receiver=Child;
+        Animal->ContactLocal=Child->GetComponentTransform().InverseTransformPosition(Patch.Location);
+        if(Review&&Demolition) UE_LOG(LogTemp,Display,TEXT("Palm retained %.3f parent %.1f kg fragment %.1f kg gap %.2f cm"),
+            Time,Slab.ContactMass,Child->GetMass(),V::Dist(Patch.Location,Seat));
+    }
+}
+
+bool FStreet::BreakLoose(UPrimitiveComponent* M,const FHitResult& H,double Speed,V Delta,double Approach,double StrikeJ,
+    TOptional<V> PaidTurn)
+{
+    FPart Slab=Parts[M];
+    Slab.Center=M->GetComponentLocation();Slab.Angle=M->GetComponentRotation();
+    OrientMasonry(Slab);
+    TArray<FPart> Panes;
+    if(Slab.GlazedBays) {
+        Slab.WindowFrame(&Panes);
+        Panes.RemoveAll([&](const FPart& Pane){return !(Pane.GlazedBays&Slab.GlazedBays);});
+        Slab.GlazedBays=0;
+    }
+    const double Shock=FPart::ImpactWorkSpeed(Speed,Approach);
+    double EnergyLeft=StrikeJ;
+    auto Pieces=StrikeJ>0.?SplitCourse(Slab,H.ImpactPoint,EnergyLeft,Tune,Scatter):
+        FractureSection(Slab,H.ImpactPoint,Shock,Tune,Scatter,H.ImpactNormal);
+    if(StrikeJ>0.) {
+        Speed=FMath::Sqrt(20000.*FMath::Max(0.,EnergyLeft)/Slab.Kilograms());
+        if(Review&&Demolition) UE_LOG(LogTemp,Display,TEXT("Course release %.3f spent %.2f J remaining %.2f J pieces %d"),
+            Time,StrikeJ-EnergyLeft,EnergyLeft,Pieces.Num());
+    }
+    if((Review||Stress)&&Slab.Finish==TEXT("brick")&&Pieces.Num()>1) {
+        double MassAfter=0.,Fired=0.;
+        for(const auto& Piece:Pieces) {
+            MassAfter+=Piece.Kilograms();
+            if(!Piece.Facing.IsEmpty()) Fired+=Piece.Kilograms();
+        }
+        UE_LOG(LogTemp,Display,TEXT("Loose brick %.3f mass %.4f after %.4f facing %.4f backing %.4f pieces %d shock %.2f"),
+            Time,Slab.Kilograms(),MassAfter,Fired,MassAfter-Fired,Pieces.Num(),Shock);
+    }
+    if(Pieces.Num()>1) {
+        if((Review||Stress)&&Speed<Slab.Endurance()&&Shock>=Slab.Endurance())
+            UE_LOG(LogTemp,Display,TEXT("Rim fracture %s at %.2f arrest %.1f closing %.1f work speed %.1f limit %.1f pieces %d"),
+                *Slab.Finish,Time,Speed,Approach,Shock,Slab.Endurance(),Pieces.Num());
+        const V Travel=M->GetPhysicsLinearVelocity()+Delta;
+        // A point impulse includes the turn. Pass it on like a solved
+        // Chaos collision. A centre-only blow still owes its moment.
+        const V Turn=M->GetPhysicsAngularVelocityInRadians()+PaidTurn.Get(V::ZeroVector);
+        ReleasePieces(M,Slab,H,Pieces,Travel,Turn,Speed,Panes,Slab.Masonry()&&!PaidTurn?Delta:V::ZeroVector);
+        if(Slab.Glazing()) {
+            // The new solids carry the glass. Shed a flake per fresh
+            // split from the moving lip, without emitting masonry dust.
+            const V Axis=Slab.Angle.Vector();
+            const V Rim=Slab.Center+V::VectorPlaneProject(Slab.ClosestOnPrism(H.ImpactPoint)-Slab.Center,Axis);
+            Eject(Rim,Travel+(Turn^(Rim-Slab.MassCenter())),Pieces.Num()-1,ESpall::Glass,Axis*(Slab.Size.X*.5));
+            return true;
+        }
+        const V Out=H.ImpactNormal;
+        const double Work=StrikeJ>0.?StrikeJ:.00005*Slab.ContactMass*Shock*Shock;
+        const double Release=FMath::SmoothStep(2300.,49000.,Work);
+        const V DustOrigin=H.ImpactPoint+Out*5.;
+        // The break vents through the struck courses. Split the grit
+        // budget across the two lips and the point of first contact.
+        const V Grain=Slab.Angle.Vector();
+        const V Across=(Grain^Out).GetSafeNormal(1.e-6,Slab.Angle.RotateVector(V::RightVector));
+        const V Kick=Travel*.35+Out*172.;
+        // On a loose surround the first nine chips may already have
+        // left the moving jamb, even before a checkpoint was saved.
+        const int SpentGrit=3*CrumbledBeds(Slab,Tune);
+        if(Release>.12) {
+            Eject(DustOrigin,Kick,9-SpentGrit,Slab.Spall());
+            for(int Side:{-1,1}) {
+                const V Drift=Across*Side;
+                V Lip=V::ZeroVector;
+                for(const auto& Chip:Pieces) {
+                    const V Toward=Chip.Center-H.ImpactPoint;
+                    if((Toward|Drift)>(Lip|Drift)) Lip=Toward;
+                }
+                const V Vent=DustOrigin+Lip.GetClampedToMaxSize(48.);
+                Eject(Vent,Kick+Drift*(232.*Release),6,Slab.Spall());
+                Plume(Vent,Travel*.25+Out*124.+Drift*(247.+433.*Release)+Up*65.,158.+171.*Release);
+            }
+        } else Eject(DustOrigin,Kick,21-SpentGrit,Slab.Spall());
+        Plume(H.ImpactPoint,Travel*.17+Out*(113.*Release)+Up*94,223.+148.*Release);
+        UE_LOG(LogTemp,Display,TEXT("Slab split under %.1f cm/s impact over %.2f square metres into %d pieces of %s"),Speed,Slab.Area()*.0001,Pieces.Num(),*Slab.Finish);
+        return true;
+    }
+    return false;
+}
+
+void FStreet::RipCanvas(UPrimitiveComponent* Body,V At,V Delta)
+{
+    const auto* Original=IsValid(Body)&&Body->IsRegistered()?Body->GetBodyInstance():nullptr;
+    if(!Original||!Original->IsInstanceSimulatingPhysics()) return;
+    FPart Panel=Parts.FindChecked(Body);
+    Panel.Center=Body->GetComponentLocation();
+    Panel.Angle=Body->GetComponentRotation();
+    // A mounting can let go during this contact pass. The impulse
+    // paid to the bay has not yet reached the next Chaos step.
+    const auto& RigidBay=Original->GetPhysicsActor()->GetGameThreadAPI();
+    const V Travel=Body->GetPhysicsLinearVelocity()+V(RigidBay.LinearImpulseVelocity())+Delta;
+    // Measure moments in the frame translating with the contents.
+    // The hem offsets the cooked centroid from the drawn pivot.
+    const auto Basis=Original->GetMassSpaceToWorldSpace();
+    const V Inertia=Original->GetBodyInertiaTensor();
+    const V Spin=Body->GetPhysicsAngularVelocityInRadians()+V(RigidBay.AngularImpulseVelocity());
+    const V Momentum=Basis.TransformVectorNoScale(Inertia*Basis.InverseTransformVectorNoScale(Spin));
+    const auto Torn=Panel.TearCanopy(At);
+    check(Torn.Num()==4);
+    Remove(Body);
+    TArray<UPrimitiveComponent*,TInlineAllocator<4>> Released;
+    double Kg=0.;
+    V Centre=V::ZeroVector;
+    for(const auto& Piece:Torn) {
+        auto* Member=Add(Piece,Travel);
+        Released.Add(Member);
+        const double MemberKg=Member->GetMass();
+        Centre+=Member->GetCenterOfMass()*MemberKg;
+        Kg+=MemberKg;
+    }
+    if(!Spin.IsZero()) {
+        // The rails now carry most of the mass at the two edges.
+        // Solve the combined tensor including each centre's orbit.
+        Centre/=Kg;
+        V Column[3]{V::ZeroVector,V::ZeroVector,V::ZeroVector};
+        for(auto* Member:Released) {
+            const auto* Rigid=Member->GetBodyInstance();
+            const auto FrameOfMass=Rigid->GetMassSpaceToWorldSpace();
+            const V Principal=Rigid->GetBodyInertiaTensor();
+            const V Offset=FrameOfMass.GetLocation()-Centre;
+            const double Mass=Member->GetMass();
+            for(int i=0;i<3;i++) {
+                const V Axis=i==0?V::ForwardVector:i==1?V::RightVector:Up;
+                Column[i]+=FrameOfMass.TransformVectorNoScale(Principal*FrameOfMass.InverseTransformVectorNoScale(Axis))+
+                    (Offset^(Axis^Offset))*Mass;
+            }
+        }
+        const auto& [X,Y,Z]=Column;
+        const double Determinant=X|(Y^Z);
+        check(Determinant>0.);
+        V Turn=V(Momentum|(Y^Z),Momentum|(Z^X),Momentum|(X^Y))/Determinant;
+        // A shorter fold must not create spin energy.
+        const double Work=Turn|Momentum;
+        if(Work>(Spin|Momentum)) Turn*=FMath::Sqrt((Spin|Momentum)/Work);
+        for(auto* Member:Released) {
+            Member->SetPhysicsLinearVelocity(Travel+(Turn^(Member->GetCenterOfMass()-Centre)));
+            Member->SetPhysicsAngularVelocityInRadians(Turn);
+        }
+    }
+    CaptureRelease(Released);
+    if(Review) UE_LOG(LogTemp,Display,TEXT("Canvas separated at %.2f s, %.1f kg at %s"),
+        Time,Panel.ContactMass,*At.ToCompactString());
+}
+
+void FStreet::Unbolt(UPrimitiveComponent* Object,FPart& Part)
+{
+    if(Part.ShopSign()) DisconnectSign(Object,Part);
+    if(Part.Soffit()) for(USceneComponent* Child:Object->GetAttachChildren())
+        if(auto* Diffuser=Cast<Mesh>(Child)) Diffuser->SetMaterial(0,Surface(TEXT("streetLensOff")));
+    if(Part.Finish==TEXT("awning_steel")) Object->SetMaterial(2,Surface(TEXT("oxblood")));
+    if(Part.FabricCanopy()&&!CanvasMotion.Contains(Object)) LoadCanvas(Object,Part.Center,V::ZeroVector);
+    Part.ContactMass=Part.Finish==TEXT("cisternPlate")?Part.Kilograms():FixtureMass(Part,Tune);
+    // Install the loose profile before simulation, as on checkpoint load.
+    Part.Kind=FPart::Loose;
+    if(auto* Stock=Displays.Find(Object)) {
+        Stock->Disconnect(Surface(TEXT("streetLensOff")));
+        Part.ContactMass=Stock->Mass;
+    }
+    SetDebrisDrag(Object,Part);
+    Solid(Object,true,Part.ContactMass>0?Part.ContactMass:174,MovingCameraResponse(Part));
+    if(Part.Soffit()&&Part.UV.B>=1&&Part.UV.B<=3) SoffitLights(Part.Site);
+    Dirty=true;
+}
+
+static constexpr double PowderFillSeconds=.32;
+static constexpr float MinimumAirDensity=.002f;
+
+// Under load the rails scour their sockets on the way out. Ordinary
+// support loss, falling hardware and checkpoint restoration do not.
+static void VentSignSeats(FStreet& Street,const FPart& Piece)
+{
+    const auto& Blade=Street.Sites[Piece.Site].Signs[int(Piece.UV.B)];
+    V Lower,Upper;
+    if(!Blade.RailSeats(Lower,Upper)) return;
+    const V Out=Blade.Angle.Vector();
+    auto Vent=[&](V Pin,int Rail) {
+        for(const auto& [Body,Bed]:Street.Parts) {
+            if(Bed.Site!=Piece.Site||Bed.Kind!=FPart::Wall||Bed.Outline.Num()<3||!Bed.Masonry()||
+                (Bed.Angle.Vector()|Out)<.999||!Bed.ClosestOnPrism(Pin).Equals(Pin,.0001)) continue;
+            // A standing shell can include glass in the same prism.
+            if(Bed.HasWindows()&&!Bed.WindowFrame().ContainsByPredicate([&](const FPart& Block) {
+                return Block.ClosestOnPrism(Pin).Equals(Pin,.0001);
+            })) continue;
+            const double Depth=Bed.Size.X*.5-((Pin-Bed.Center)|Out);
+            if(Depth<=0.) continue;
+            // A 45-degree pullout cone flares by its embedded depth
+            // on each side. Clear the mouth during the fill interval.
+            const V Section=Blade.Trim[Rail].Value.GetScale3D()*100.;
+            const double Width=FMath::Sqrt(Section.Y*Section.Z)+2.*Depth;
+            const FLinearColor Powder=Bed.Spall()==ESpall::Brick?FLinearColor(.82f,.48f,.31f):FLinearColor(.72f,.69f,.62f);
+            Street.Plume(Pin+Out*(Depth+.25),Out*(Width/PowderFillSeconds),
+                float(Width/FStreet::FPlume::InitialWidth),0.f,1.f,Powder);
+            if(Street.TitanRun) UE_LOG(LogTemp,Display,TEXT("Sign pullout %.2f rail %d bed %s depth %.2f width %.2f pin %s"),
+                Street.Time,Rail,*Bed.Finish,Depth,Width,*Pin.ToCompactString());
+            break;
+        }
+    };
+    Vent(Lower,Blade.LowerRail);
+    Vent(Upper,Blade.UpperRail);
+}
+
+void FBracketLoad::Release(FStreet& Street,UPrimitiveComponent* Body,double Scale) const
+{
+    auto& Part=Street.Parts.FindChecked(Body);
+    if(Part.ShopSign()) VentSignSeats(Street,Part);
+    Street.Unbolt(Body,Part);
+    Street.Sound(TEXT("buckle1"),Point);
+    if(Part.Finish==TEXT("compressor")) {
+        if(Street.ControlRun||Street.Review) UE_LOG(LogTemp,Display,TEXT("Bracket failure %d load %.2f kN at %s"),
+            Street.Frame-48,Down*Scale*.00001,*Point.ToCompactString());
+    } else if(Part.FireEscape()) {
+        if(Street.Review) UE_LOG(LogTemp,Display,TEXT("Escape torn from wall by %.1f kN"),Down*Scale*.00001);
+    } else {
+        if(Street.ControlRun) UE_LOG(LogTemp,Display,TEXT("Fitting release %d %s %.2f kN"),Street.Frame-48,
+            *Part.Finish,Down*Scale*.00001);
+        if(Street.Review) UE_LOG(LogTemp,Display,TEXT("Awning yielded %.2f under %.0f N at the rail"),Street.Time,FMath::Abs(Edge)*Scale*.01);
+    }
+}
+
+bool FStreet::LoadCanopy(UPrimitiveComponent* Object,V Foot,double Force)
+{
+    const auto* Part=Parts.Find(Object);
+    if(!Part||!FBracketLoad::Supported(*Part)) return false;
+    if(Part->FabricCanopy()&&Force!=0.) LoadCanvas(Object,Foot,-Up*Force);
+    FBracketLoad Bracket;
+    Bracket.Add(*Part,Foot,Force);
+    if(Bracket.Threshold(*Part,Tune)>=1.) return false;
+    Bracket.Release(*this,Object,1.);
+    return true;
+}
+
+// The speed change at a contact includes rotation about the true
+// mass centre. The same point response applies to a pulled fastener
+// and to a section of a freshly broken log.
+struct FPointCompliance {
+    V Spin;
+    double InverseMass;
+    FPointCompliance(UPrimitiveComponent* Body,V At,V Direction,double MinimumKg=1.) {
+        const auto* Rigid=Body->GetBodyInstance();
+        const auto Centre=Rigid->GetMassSpaceToWorldSpace();
+        const V Torque=Centre.InverseTransformVectorNoScale((At-Centre.GetLocation())^Direction);
+        const V Moment=Rigid->GetBodyInertiaTensor().ComponentMax(V(.001));
+        const V Turn=Torque/Moment;
+        Spin=Centre.TransformVectorNoScale(Turn);
+        InverseMass=1./FMath::Max(MinimumKg,double(Body->GetMass()))+(Torque|Turn);
+    }
+};
+
+// A retained plate can rotate about either contact. Solve the closing
+// normal speeds together. Each impulse is applied once at its own lever.
+static void BracePlate(FStreet& Street,FCreature& Driver,FPart Plate,const FHitResult& H,V Velocity,
+    const FPointCompliance& Knuckle)
+{
+    auto* Object=H.GetComponent();
+    auto& Carrier=Street.Player;
+    Plate.Center=Object->GetComponentLocation();
+    Plate.Angle=Object->GetComponentRotation();
+    const V Patch=Object->GetComponentTransform().TransformPosition(Street.GripPatch);
+    const V Palm=Plate.ClosestOnPrism(Patch);
+    const V Face=Plate.Angle.Vector();
+    const V N=((Carrier.Pos()-Palm)|Face)>0.?Face:-Face;
+    const V Axis=Velocity.GetSafeNormal();
+    const V At=H.ImpactPoint;
+    const double Closing=Velocity.Size();
+    if(Closing<=0.) return;
+    const double A=1./Driver.PhysicalMass()+Knuckle.InverseMass;
+    double Punch=Closing/A,Hand=0.;
+    if(V::DistSquared(Patch,Palm)<=FMath::Square(.28*Carrier.Radius())) {
+        const FPointCompliance Heel(Object,Palm,N);
+        const double B=1./Carrier.PhysicalMass()+Heel.InverseMass;
+        const V R=Palm-Object->GetBodyInstance()->GetMassSpaceToWorldSpace().GetLocation();
+        const double C=(Axis|N)/Object->GetMass()+(Knuckle.Spin|(R^N));
+        const double Press=(Object->GetPhysicsLinearVelocityAtPoint(Palm)-Carrier.Body->GetPhysicsLinearVelocity())|N;
+        // A and B include both fighters' inverse masses. The remaining
+        // plate response is positive semidefinite, so B-C*C/A > 0.
+        Hand=FMath::Max(.0,(Press+C*Punch)/(B-C*C/A));
+        Punch=(Closing+C*Hand)/A;
+        if(Punch<0.) {Punch=0.; Hand=FMath::Max(.0,Press/B);}
+    }
+    if(Punch>0.) {
+        Object->AddImpulseAtLocation(Axis*Punch,At);
+        Driver.LoadImpact(-Axis*(Punch/Driver.PhysicalMass()));
+    }
+    if(Hand>0.) {
+        Object->AddImpulseAtLocation(-N*Hand,Palm);
+        Street.GuardImpulse=N*(Hand/Carrier.PhysicalMass());
+    }
+}
+
+static void BreakLog(FStreet& Street,UPrimitiveComponent* Body,const FPart& Piece,V At,V Velocity,double StrikerKg)
+{
+    const FFractureBond Bond(Street,Body);
+    const V Travel=Body->GetPhysicsLinearVelocity();
+    const V Turn=Body->GetPhysicsAngularVelocityInRadians();
+    const V Centre=Body->GetCenterOfMass();
+    const V Axis=Piece.Angle.RotateVector(Up);
+    const V Direction=Velocity.GetSafeNormal();
+    const double Station=(At-Piece.Center)|Axis;
+    FPart Half=Piece;
+    Half.Wear=0.f;
+    Half.Size.Z*=.5;
+    Half.BulkDensity=Body->GetMass()/(2.*Half.Size.X*Half.Area());
+    Street.Remove(Body);
+    // Each half inherits its former rigid motion. A hit on the cut
+    // loads both ends at the same speed. Else only one half is struck.
+    struct FEnd {UPrimitiveComponent* Segment;V Carry,Spin;double Mass;};
+    TArray<FEnd,TInlineAllocator<2>> Ends;
+    UPrimitiveComponent* Segments[2];
+    int NextEnd=0;
+    double ContactMass=0.;
+    for(double Side:{-1.,1.}) {
+        Half.Center=Piece.Center+Axis*(.5*Side*Half.Size.Z);
+        // Only the upper half of a fallen tree carries its branches.
+        if(Piece.Finish==TEXT("bark")) Half.Finish=Side<0.?TEXT("log"):TEXT("bark");
+        auto* Segment=Street.Add(Half,Travel,Turn);
+        Segments[NextEnd++]=Segment;
+        const V Carry=Travel+(Turn^(Segment->GetCenterOfMass()-Centre));
+        if(Station*Side<-.0001) {
+            Segment->SetPhysicsLinearVelocity(Carry);
+            continue;
+        }
+        const FPointCompliance Response(Segment,At,Direction);
+        Ends.Add({Segment,Carry,Response.Spin,1./Response.InverseMass});
+        ContactMass+=Ends.Last().Mass;
+    }
+    const double Advance=Velocity.Size()*StrikerKg/(StrikerKg+ContactMass);
+    for(const auto& End:Ends) {
+        const double Impulse=Advance*End.Mass;
+        End.Segment->SetPhysicsLinearVelocity(End.Carry+Direction*(Impulse/End.Segment->GetMass()));
+        End.Segment->SetPhysicsAngularVelocityInRadians(Turn+End.Spin*Impulse);
+    }
+    Bond.TransferRetired(Street,[&](const FPart& Part) {
+        return Street.Parts.Find(Segments[0])==&Part||Street.Parts.Find(Segments[1])==&Part;
+    });
+}
+
+// Convert only the struck projection. Keep the same collision face
+// for the next strike and transfer any tether before the frame moves.
+bool FStreet::ResolveTrim(FHitResult& Hit)
+{
+    auto* Trim=Hit.GetComponent()==CementTrim?CementTrim:FrameTrim;
+    if(!Trim||Hit.GetComponent()!=Trim||Hit.Item==INDEX_NONE) return false;
+    const auto* Grouped=Buildings.Find(Trim);
+    const int32* Owner=Grouped?Grouped->Find(Hit.Item):nullptr;
+    if(!Owner) return false;
+    const int32 Index=*Owner;
+    FSite& Building=Sites[Index];
+    const bool Rail=Trim==FrameTrim;
+    const int32 Slot=Rail?Building.WindowRailSlot(Trim,Hit.Item):Building.Instances.IndexOfByPredicate([&](const auto& Pair) {
+        return Pair.Key==Trim&&Pair.Value==Hit.Item;
+    });
+    FTransform Pose;
+    if(Slot<Building.RoofEnd||!Trim->GetInstanceTransform(Hit.Item,Pose,true)||
+       Pose.GetScale3D().GetMin()<.001) return false;
+    OpenBuilding(Index);
+    const FDeckCut Treads(Trim,Hit.Item);
+    const FFractureBond Bond(*this,Trim,Hit.Item);
+    if(!Building.RetireTrim(CementTrim,StockLenses,Slot)) return false;
+    FPart Casting;
+    Casting.Site=Index;
+    Casting.Kind=FPart::Wall;
+    Casting.Center=Pose.GetLocation();
+    Casting.Angle=Pose.Rotator();
+    Casting.Size=Pose.GetScale3D()*100.;
+    Casting.Finish=Rail?TEXT("wroughtIron"):TEXT("cement");
+    if(Rail) Casting.BulkDensity=FPart::HollowSteel;
+    auto* NewBody=Add(Casting);
+    Hit.Component=NewBody;
+    Treads.RetainDeckTreads(*this,MakeArrayView(&NewBody,1));
+    Hit.Item=INDEX_NONE;
+    Bond.Transfer(*this,Casting);
+    Dirty=true;
+    return true;
+}
+
+// Resolve only the struck bay. A hand that stops in front of the
+// recessed pane can still reach it later in the stroke. Point impacts
+// already delivered by Chaos remain in the original wall coordinates.
+bool FStreet::ResolveBay(FHitResult& Hit,float PadRadius)
+{
+    ResolveTrim(Hit);
+    while(auto* SectionBody=Hit.GetComponent()) {
+        const FPart* Found=Parts.Find(SectionBody);
+        if(!Found||Found->Kind!=FPart::Wall||!Found->HasWindows()) return true;
+        auto Sections=Found->SplitBays(Tune);
+        if(Sections.IsEmpty()) {
+            TArray<FPart> Panes;
+            Sections=Found->WindowFrame(&Panes);
+            Sections.Append(Panes);
+        }
+        if(Sections.IsEmpty()) return false;
+        const FFractureBond BayBond(*this,SectionBody);
+        const int BaySite=Found->Site;
+        Remove(SectionBody);
+        FHitResult Patch=Hit;
+        Patch.Component=nullptr;
+        double Closest=DBL_MAX;
+        for(auto& Section:Sections) {
+            Section.Kind=FPart::Wall;
+            Section.GlazedBays=0;
+            auto* Leaf=Add(Section);
+            if(PadRadius>0.f) {
+                // A broad wrist can meet the surrounding brick first,
+                // even if its centre line points at glass. The existing
+                // hulls include the recess and any earlier clipped cuts.
+                FHitResult Seat;
+                if(!Leaf->SweepComponent(Seat,Hit.TraceStart,Hit.TraceEnd,FQuat::Identity,
+                    FCollisionShape::MakeSphere(PadRadius))||Seat.Distance>=Closest-.001) continue;
+                Closest=Seat.Distance;
+                Patch=Seat;
+                Patch.Component=Leaf;
+                Patch.bBlockingHit=Hit.bBlockingHit;
+                continue;
+            }
+            const V Relative=Section.Angle.UnrotateVector(Hit.ImpactPoint-Section.Center);
+            const FVector2D Q(Relative.Y+Section.Size.Y*.5,Relative.Z+Section.Size.Z*.5);
+            // Convex sections use counterclockwise winding. Swept
+            // contacts can lie slightly outside the edge of the prism.
+            double Outside=0.;
+            const FVector2D Bounds(Section.Size.Y,Section.Size.Z);
+            auto A=Section.Outline.Last()*Bounds;
+            for(auto Corner:Section.Outline) {
+                const auto B=Corner*Bounds;
+                Outside=FMath::Max(Outside,(Q-A)^(B-A).GetSafeNormal());
+                A=B;
+            }
+            // The frame is published before its glazing. A tie on the
+            // common boundary belongs to that projecting surface.
+            if(Outside>=Closest-.001) continue;
+            Closest=Outside;
+            Patch.Component=Leaf;
+        }
+        BayBond.TransferRetired(*this,[&](const FPart& Piece) {
+            return Piece.Site==BaySite&&Piece.Kind==FPart::Wall;
+        });
+        Hit=Patch;
+    }
+    return false;
+}
+
+// The mounting spindle enters the local infill. A detached piece
+// against the hole or a jamb's bounding box cannot support the bolt.
+static FHitResult DoorBearing(const FStreet& Street,int Site,const FTransform& Mount)
+{
+    const V Out=Mount.GetRotation().GetAxisX(),Start=Mount.GetLocation();
+    for(const auto& [Body,Piece]:Street.Parts) {
+        if(Piece.Site!=Site||Piece.Kind!=FPart::Wall||Piece.Finish!=Street.Sites[Site].Front||
+           (Piece.Angle.Vector()|Out)<.999) continue;
+        // Resolve the bolt on the clipped wall itself, including the
+        // instant Add() has replaced the backing with new prisms.
+        const V Face=Piece.Angle.Vector();
+        const V Pin=V::PointPlaneProject(Start,Piece.Center+Face*(Piece.Size.X*.5),Face);
+        if(!Piece.ClosestOnPrism(Pin).Equals(Pin,.0001)) continue;
+        FHitResult Seat;
+        Seat.Component=Body;
+        Seat.bBlockingHit=true;
+        Seat.Location=Seat.ImpactPoint=Pin;
+        Seat.Normal=Seat.ImpactNormal=Face;
+        return Seat;
+    }
+    return FHitResult();
+}
+
+static void DropDoorFittings(FStreet& Street,int Site,V Normal)
+{
+    if(!Street.Sites.IsValidIndex(Site)) return;
+    auto& Building=Street.Sites[Site];
+    for(int32 First:Building.DoorHardware) if(First!=INDEX_NONE) for(int Slot:{First,First+1}) {
+        const auto& [Pool,Instance]=Building.Instances[Slot];
+        FTransform Mount;
+        if(!Pool->GetInstanceTransform(Instance,Mount,true)||Mount.GetScale3D().GetMin()<.001||
+            (Mount.GetRotation().GetAxisX()|Normal)<.999||DoorBearing(Street,Site,Mount).bBlockingHit) continue;
+        const FFractureBond Bond(Street,Pool,Instance);
+        if(!Building.RetireTrim(Street.CementTrim,Street.StockLenses,Slot)) continue;
+        FPart Fitting;
+        Fitting.Site=Site; Fitting.Kind=FPart::Loose;
+        Fitting.Finish=Slot==First?TEXT("iron"):TEXT("oxidized");
+        Fitting.Center=Mount.GetLocation(); Fitting.Angle=Mount.Rotator();
+        Fitting.Size=Mount.GetScale3D()*100.;
+        // The wall spent the blow. Gravity and subsequent contact
+        // with that moving wall drive the unseated metal.
+        Street.Add(Fitting);
+        Bond.Transfer(Street,Fitting);
+    }
+}
+
+// The two mounting rails enter the masonry at their inboard ends. A
+// detached plug may still fill the hole until the next physics step.
+static void DropUnsupportedSign(FStreet& Street,const FPart& Wall)
+{
+    if(!Street.Sites.IsValidIndex(Wall.Site)||Wall.Outline.Num()<3) return;
+    const auto& Signs=Street.Sites[Wall.Site].Signs;
+    for(int i=0;i<Signs.Num();++i) {
+        const auto& Sign=Signs[i];
+        V Lower,Upper;
+        if((Sign.Angle.Vector()|Wall.Angle.Vector())<.999||!Sign.RailSeats(Lower,Upper)) continue;
+        auto Bears=[&](const FPart& Bed) {
+            return Bed.ClosestOnPrism(Lower).Equals(Lower,.0001)||Bed.ClosestOnPrism(Upper).Equals(Upper,.0001);
+        };
+        if(!Bears(Wall)) continue;
+        UPrimitiveComponent* Cabinet=nullptr;
+        for(const auto& [Body,Piece]:Street.Parts) if(Piece.Site==Wall.Site) {
+            if(Piece.Kind==FPart::Wall&&Piece.Outline.Num()>=3&&Piece.Masonry()&&Bears(Piece)) return;
+            if(Piece.Kind==FPart::Prop&&Piece.ShopSign()&&int(Piece.UV.B)==i) Cabinet=Body;
+        }
+        // The strike already drove the plug. Let the cabinet fall
+        // under gravity without applying that impulse a second time.
+        if(Cabinet) Street.Unbolt(Cabinet,Street.Parts.FindChecked(Cabinet));
+        return;
+    }
+}
+
+// The embedded end of a sill occupies the same bed as the masonry.
+// Fit the loose casting against all surviving stone. Only the stone
+// directly under the strike can take the rest of the blow.
+static FHitResult CastingSeat(const FStreet& Street,FPart& Plug,V At,V Drive)
+{
+    const V Out=Plug.Angle.Vector();
+    const V Front=Plug.Center+Out*(.5*Plug.Size.X);
+    const double Inward=-(Drive|Out);
+    double Depth=Plug.Size.X;
+    FHitResult Back;
+    for(const auto& [Body,Sheet]:Street.Parts) {
+        if(Sheet.Kind!=FPart::Wall||Sheet.Site!=Plug.Site||Sheet.CastWall()||!Sheet.Masonry()||
+           !Sheet.Angle.Equals(Plug.Angle,.0001)) continue;
+        const V Plane=Sheet.Center+Out*(.5*Sheet.Size.X);
+        const double Gap=(Front-Plane)|Out;
+        if(Gap<=0.||Gap>Depth) continue;
+        auto Seat=[&](const FPart& Stone) {
+            V Patch;
+            if(FPart::MortarContact(Plug,Stone,Patch)<=0.) return;
+            if(Gap<Depth) {Depth=Gap;Back=FHitResult();}
+            if(Inward<=UE_SMALL_NUMBER) return;
+            const double Travel=((At-Plane)|Out)/Inward;
+            if(Travel<0.) return;
+            const V Pin=At+Drive*Travel;
+            if(!Plug.ClosestOnPrism(Pin).Equals(Pin,.0001)||!Stone.ClosestOnPrism(Pin).Equals(Pin,.0001)) return;
+            Back.Component=Body;
+            Back.bBlockingHit=true;
+            Back.Location=Back.ImpactPoint=Pin;
+            Back.Normal=Back.ImpactNormal=Out;
+        };
+        if(Sheet.HasWindows()) {
+            for(const auto& Cell:Sheet.WindowFrame()) Seat(Cell);
+        } else Seat(Sheet);
+    }
+    if(Depth<Plug.Size.X) {
+        // Keep the original load and exterior face. Never spawn the
+        // released hull inside the bearing and let Chaos eject it.
+        const double Kg=Plug.Kilograms();
+        Plug.Center=Front-Out*(.5*Depth);
+        Plug.Size.X=Depth;
+        Plug.BulkDensity=Kg/(Depth*Plug.Area());
+    }
+    return Back;
+}
+
+// Budget the existing flakes by the length of the released edges.
+// Each split has two moving lips. The original rebate is not a cut.
+struct FGlassLips {
+    struct FLip { V A,B,Motion,Spin; double Length; };
+    TArray<FLip> Lips;
+    double CutLength=0.;
+    V HalfSheet=V::ZeroVector;
+
+    void Gather(const FPart& Parent,const FPart& Shard,V Travel,V Spin,V Hub) {
+        if(Parent.Outline.Num()<3||Shard.Outline.Num()<3) return;
+        HalfSheet=Shard.Angle.Vector()*(Shard.Size.X*.5);
+        auto Corner=[&](FVector2D Q) {
+            return Shard.Center+Shard.Angle.RotateVector(V(0.,Q.X-.5,Q.Y-.5)*Shard.Size);
+        };
+        V A=Corner(Shard.Outline.Last());
+        for(auto Q:Shard.Outline) {
+            const V B=Corner(Q);
+            const V Mid=Parent.Angle.UnrotateVector((A+B)*.5-Parent.Center);
+            const FVector2D Probe(.5+Mid.Y/Parent.Size.Y,.5+Mid.Z/Parent.Size.Z);
+            bool Perimeter=false;
+            FVector2D Start=Parent.Outline.Last();
+            for(auto End:Parent.Outline) {
+                if(FMath::Abs((Probe-Start)^(End-Start))<1.e-8&&!Start.Equals(End,1.e-8)) {Perimeter=true;break;}
+                Start=End;
+            }
+            const double Length=V::Dist(A,B);
+            if(!Perimeter&&Length>.001) {
+                Lips.Add({A,B,Travel+(Spin^(A-Hub)),Spin,Length});
+                CutLength+=Length;
+            }
+            A=B;
+        }
+    }
+
+    void Shed(FStreet& Street,int Flakes) const {
+        int NextFlake=0;
+        double Run=0.;
+        for(const auto& Lip:Lips) {
+            while(NextFlake<Flakes) {
+                const double Along=(NextFlake+.5)*CutLength/Flakes-Run;
+                if(Along>=Lip.Length) break;
+                const V Offset=(Lip.B-Lip.A)*(Along/Lip.Length);
+                Street.Eject(Lip.A+Offset,Lip.Motion+(Lip.Spin^Offset),1,ESpall::Glass,HalfSheet);
+                ++NextFlake;
+            }
+            Run+=Lip.Length;
+        }
+    }
+};
+
+void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg,UPrimitiveComponent* Striker,
+    const FPanePulse* Pulse)
+{
+    UPrimitiveComponent* Object=H.GetComponent();
+    if(!Object||Force<=0) return;
+    const V At=H.ImpactPoint;
+    V Axis=Velocity.GetSafeNormal();
+    if(const auto* Id=SignalParts.Find({Object,H.Item})) {
+        auto& Signal=Crossings[*Id];
+        if(Signal.Slots.IsEmpty()) return;
+        if(Signal.Carries(Object,H.Item)) {
+            // A lateral blow can tear the wire out of its clips
+            // without knocking down either supporting mast.
+            if(Force>=Tune.MastBreak*.21) {
+                DisconnectSignal(Signal,false,true,Dir(Velocity),false);
+                Dirty=true;
+            }
+            return;
+        }
+        Signal.LoadSocket(At,Force,Tune.MastBreak);
+        Dirty=true;
+        if(Signal.Wear>=Tune.MastBreak) DisconnectSignal(Signal,true,false,Dir(Velocity),false);
+        return;
+    }
+    FPart* Found=Parts.Find(Object);
+    double StrikeSpeedSq=Velocity.SizeSquared();
+    // Only the closing part of a swipe drives into the road. Spend
+    // the same fraction of work on intact tiles and on exposed beds.
+    // Keep the full direction for the outgoing spray of chips.
+    if(Object==Asphalt||(Found&&Found->Kind==FPart::Road)) {
+        const double Closing=FMath::Clamp(-(Axis|H.ImpactNormal),0.,1.);
+        if(Closing==0.) return;
+        const double Share=Closing*Closing;
+        Force*=Share;
+        StrikeSpeedSq*=Share;
+    }
+    const double PunchWork=FMath::Min(38000.*Force,.00005*StrikerKg*StrikeSpeedSq);
+    if(Object==Asphalt) {
+        if(Force>Tune.AsphaltBreak&&H.ImpactNormal.Z>.62) Crater(H.Item,At,Velocity,PunchWork);
+        return;
+    }
+    if(Object==CementTrim||Object==FrameTrim) {
+        FHitResult Casting=H;
+        if(ResolveTrim(Casting)) {
+            Impact(Casting,Velocity,Force,StrikerKg,Striker);
+            return;
+        }
+    }
+    if(auto* Pool=Buildings.Find(Object)) {
+        if(auto* Site=Pool->Find(H.Item)) {
+            auto& Building=Sites[*Site];
+            for(int32 First:Building.DoorHardware) if(First!=INDEX_NONE) for(int Slot:{First,First+1}) {
+                const auto& [PoolBody,Instance]=Building.Instances[Slot];
+                if(PoolBody!=Object||Instance!=H.Item) continue;
+                FTransform Mount;
+                if(!PoolBody->GetInstanceTransform(Instance,Mount,true)||Mount.GetScale3D().GetMin()<.001) return;
+                OpenBuilding(*Site);
+                // Transmit one load through the fitting, even on an
+                // already opened site. A second world ray hits itself.
+                const FHitResult Seat=DoorBearing(*this,*Site,Mount);
+                if(Seat.bBlockingHit) Impact(Seat,Velocity,Force,StrikerKg,Striker);
+                else DropDoorFittings(*this,*Site,Mount.GetRotation().GetAxisX());
+                return;
+            }
+            if(Object==StockLenses) {
+                // A glass bank can fail even in a shop whose envelope
+                // has already been opened. Its metal tray is a separate
+                // instance and still bears on the ceiling.
+                const double Closing=-(Velocity|H.ImpactNormal);
+                if(Closing<Tune.GlassShock||PunchWork<=0.) return;
+                const int32 Slot=Building.Instances.IndexOfByPredicate([&](const auto& Pair) {
+                    return Pair.Key==Object&&Pair.Value==H.Item;
+                });
+                FTransform DiffuserPose;
+                if(!StockLenses->GetInstanceTransform(H.Item,DiffuserPose,true)||DiffuserPose.GetScale3D().GetMin()<.001) return;
+                OpenBuilding(*Site);
+                if(!Building.RetireTrim(CementTrim,StockLenses,Slot)) return;
+                if(Anchor==Object&&Strand.Instance==H.Item) FFractureBond::Release(*this);
+                const V Lower=V::PointPlaneProject(At,DiffuserPose.TransformPosition(V(0.,0.,-50.)),Up);
+                const double Area=DiffuserPose.GetScale3D().X*DiffuserPose.GetScale3D().Y*10000.;
+                Eject(Lower-Up*12.,-Up*FMath::Min(Closing,155.),13,ESpall::Glass,V::ZeroVector,Area);
+                Sound(TEXT("shatter2"),At,.6f);
+                Dirty=true;
+                return;
+            }
+            const bool Hardware=!Building.RoofResolved&&At.Z>Building.Center.Z+Building.Size.Z+9.;
+            if(Building.Open&&!Hardware) return;
+            UE_LOG(LogTemp,Display,TEXT("Structural impact at site %d"),*Site);
+            OpenBuilding(*Site);
+            if(Hardware) {
+                const FFractureBond FixtureBond(*this,Anchor);
+                Building.UnbatchRoof();
+                for(const auto& Detail:Building.Roof) Add(Detail);
+                Building.Roof.Reset();
+                FixtureBond.TransferRetired(*this,[&](const FPart& Piece) {
+                    return Piece.Site==*Site&&Building.Equipment(Piece);
+                });
+            }
+            // Only transfer this hit to the material that replaced the envelope.
+            // A world trace here can hit the incoming body a second time.
+            FHitResult Member;
+            FCollisionQueryParams Query;
+            for(auto& [M,Part]:Parts) if(Part.Site!=*Site) Query.AddIgnoredComponent(M);
+            for(auto* Vehicle:Vehicles) Query.AddIgnoredComponent(Vehicle);
+            World->LineTraceSingleByChannel(Member,At-Axis*57,At+Axis*115,ECC_Camera,Query);
+            auto* Original=Parts.Find(Member.GetComponent());
+            if(Original&&Original->Site==*Site) Impact(Member,Velocity,Force,StrikerKg,Striker);
+        }
+        return;
+    }
+    if(Object==Scout.Body) {Hurt(Scout,Force*28,Velocity,At);return;}
+    if(Object==Rival.Body || Object==Player.Body) {
+        Hurt(Object==Player.Body?Player:Rival,Force*28,Velocity,At); return;
+    }
+    for(auto& Hm:Crowd) {
+        if(Hm.Body==Object&&!Hm.Down) {Injure(Hm,Velocity,At);return;}
+        if(Hm.Down&&Hm.Bones.Contains(Object)) {
+            if(Striker&&(Striker==Player.Body||Striker==Rival.Body||Striker==Scout.Body)) {
+                // MeetStroke paid the normal impulse against this pre-cut
+                // joint. Apply it once after any loss of moving mass.
+                const double JointKg=PointMass(*Object->GetBodyInstance(),At,Axis);
+                const V Delivered=Velocity*(JointKg*StrikerKg/(JointKg+StrikerKg));
+                Injure(Hm,Velocity,At);
+                Object->AddImpulseAtLocation(Delivered,At);
+                return;
+            }
+            Object->AddImpulseAtLocation(Velocity*FMath::Min(21.f,Object->GetMass()),At);
+            Injure(Hm,Velocity,At);
+            return;
+        }
+    }
+    if(!Found) {
+        if(Object->IsSimulatingPhysics()) {
+            double Mass=Object->GetMass();
+            const auto StrikeImpulse=Velocity*(Mass*StrikerKg/(Mass+StrikerKg));
+            Object->AddImpulseAtLocation(StrikeImpulse,At);
+            if(Coachwork.Contains(Object)) {
+                // Yield from the work at the contact patch. The entire
+                // chassis gets only the strike's actual momentum.
+                VehicleContact(Object,At,Velocity*FMath::Sqrt(Mass*StrikerKg));
+            }
+        }
+        Sound(TEXT("metal1"),At,.7f); return;
+    }
+    if(Found->Kind==FPart::Wall&&Found->HasWindows()) {
+        FHitResult Patch=H;
+        if(ResolveBay(Patch,0.f)) Impact(Patch,Velocity,Force,StrikerKg,Striker);
+        return;
+    }
+    if(Found->Kind==FPart::Prey||Found->Kind==FPart::Bird) {
+        const bool Running=Found->Kind==FPart::Prey;
+        const V Impulse=Running?FellAnimal(Object,Velocity,At,H.ImpactNormal,StrikerKg):FellBird(H,Velocity);
+        if(Striker) for(auto* Hunter:{&Player,&Rival,&Scout}) if(Striker==Hunter->Body) {
+            const V Recoil=-Impulse/Hunter->PhysicalMass();
+            Hunter->LoadImpact(Recoil);
+            // Only the player's own catch slows the street. Measure
+            // how much of the striking speed reaches the body along
+            // the blow. A glancing hit barely interrupts the stride.
+            if(Running&&Hunter==&Player&&StrikeSpeedSq>0.) {
+                const float Arrest=FMath::Clamp(float(-(Recoil|Velocity)/StrikeSpeedSq),0.f,1.f);
+                if(Arrest>0.f) ImpactPause(.098f*Arrest,1.f-.71f*Arrest);
+                Shake=FMath::Max(Shake,.16f*Arrest);
+            }
+            break;
+        }
+        return;
+    }
+    if(Found->Kind==FPart::Hanging||Found->Kind==FPart::Retained) {
+        Found->Wear+=Force;
+        if(Found->Wear>Tune.Threshold(*Found)) {
+            LoseBearing(Object,{}); // The blow supplies the impulse at its point of contact.
+            Object->AddImpulseAtLocation(Velocity*83,At);
+        }
+        return;
+    }
+    if(Found->Kind==FPart::FallingSpan) {
+        if(Force>.65*Tune.BendScale(*Found)) Shatter(Object,Object->GetPhysicsLinearVelocity()*.64+Velocity*.19,Velocity.Size()*.63,&H);
+        return;
+    }
+    if(Found->Finish==TEXT("roofTank")) {
+        if(Force>.58f) BurstTower(Object,At);
+        else if(Object->IsSimulatingPhysics()) Object->AddImpulseAtLocation(Velocity*StrikerKg,At);
+        return;
+    }
+    if(Found->Kind==FPart::Meat) {Object->AddImpulse(Velocity,NAME_None,true);return;}
+    if(Found->Kind==FPart::Column)
+        UE_LOG(LogTemp,Display,TEXT("Column hit %.2f s at site %d at %s. Speed %.0f cm/s, incoming %.2f, prior %.2f"),
+            Time,Found->Site,*Found->Center.ToCompactString(),Velocity.Size(),Force,Found->Wear);
+    if(Found->Kind==FPart::Timber) {
+        ImpactAnchored(Object,At,Velocity,Force,StrikerKg);
+        return;
+    }
+    if(Found->Finish==TEXT("bough")) {
+        const double Kg=Object->GetMass();
+        Object->AddImpulseAtLocation(Velocity*(Kg*StrikerKg/(StrikerKg+Kg)),At);
+        return;
+    }
+    if(Found->Kind==FPart::Loose&&Found->Product()) {
+        const double Kg=Found->ContactMass;
+        const double Reduced=Kg*StrikerKg/(StrikerKg+Kg);
+        const double Work=.00005*Reduced*FMath::Square(Velocity|H.ImpactNormal);
+        CrushProduct(CastChecked<Skin>(Object),*Found,H.ImpactNormal,Work);
+        Object->AddImpulseAtLocation(Velocity*Reduced,At);
+        return;
+    }
+    double SpentJ=0.;
+    if(Found->Kind==FPart::Prop&&Found->Finish==TEXT("register")) {
+        SpentJ=BendRegister(CastChecked<Skin>(Object),*Found,At,Axis,PunchWork);
+        Force=FMath::Max(0.f,Force-float(SpentJ/38000.));
+    }
+    const bool Bearing=Found->Kind==FPart::Column||Found->Kind==FPart::Pier||Found->Kind==FPart::Post;
+    Found->Wear+=Bearing?Found->SupportDamage(Velocity,H.ImpactNormal,StrikerKg,Tune):Force;
+    Dirty=true;
+    const float Threshold=Tune.Threshold(*Found);
+    // An unbolted case still takes the stroke, even when its seams hold.
+    if(Found->Kind==FPart::Loose&&Found->Finish==TEXT("display")) {
+        const double Kg=Object->GetMass();
+        const double Reduced=Kg*StrikerKg/(Kg+StrikerKg);
+        if(Force>=Threshold) Dismantle(Object,H,Velocity*Reduced,.00005*Reduced*Velocity.SizeSquared());
+        else {
+            Object->AddImpulseAtLocation(Velocity*Reduced,At);
+            DropProducts(Object,At,4);
+        }
+        return;
+    }
+    auto StrikeFree=[&]() {
+        // A hand and a projectile use different damage scales. Spend
+        // only the fraction of this blow left after the last bolt fails.
+        const double FreeShare=Force>0.f?FMath::Clamp(double(Found->Wear-Threshold)/Force,0.,1.):0.;
+        const double AvailableJ=FMath::Max(0.,PunchWork-SpentJ)*FreeShare;
+        const bool Shelf=Found->Finish==TEXT("display");
+        if(Found->ShopSign()) VentSignSeats(*this,*Found);
+        Unbolt(Object,*Found);
+        if(Shelf) DropProducts(Object,At,11);
+        if(AvailableJ<=0.) return;
+
+        // The tall base resists lifting. Preserve that directional
+        // limit, then use the inertia of the actual remaining body.
+        const V Drive=Shelf?Flat(Velocity)*39.+Up*FMath::Clamp(Velocity.Z*17.,-8400.,8400.):Velocity;
+        const V Along=Drive.GetSafeNormal();
+        const FPointCompliance Response(Object,At,Along);
+        // Stock already left the shelves with its reaction on the case.
+        // The extra work of J along a moving point is v J + J² / (2 m).
+        const double Prior=Shelf?(Object->GetPhysicsLinearVelocityAtPoint(At)|Along):0.;
+        const double Closing=FMath::Max(0.,(Velocity|Along)-Prior)*StrikerKg/(1.+StrikerKg*Response.InverseMass);
+        const double ByWork=(FMath::Sqrt(Prior*Prior+20000.*AvailableJ*Response.InverseMass)-Prior)/Response.InverseMass;
+        const double Push=FMath::Min(Closing,ByWork);
+        Object->AddImpulseAtLocation(Along*(Shelf?FMath::Min(Push,Drive.Size()):Push),At);
+    };
+    if(Found->FireEscape()||Found->ShopSign()||Found->Finish==TEXT("wroughtIron")) {
+        if((Found->Kind==FPart::Prop||Found->Kind==FPart::Wall)&&Found->Wear>=Threshold) {
+            StrikeFree();
+            Sound(TEXT("buckle1"),At);
+        } else if(Found->Kind==FPart::Loose) {
+            const double Kg=Found->ContactMass;
+            Object->AddImpulseAtLocation(Velocity*(Kg*StrikerKg/(Kg+StrikerKg)),At);
+        }
+        return;
+    }
+    const bool CabinetSheet=Object!=Held&&Found->CabinetSkin();
+    if(Found->Kind==FPart::Loose&&(Found->Soffit()||CabinetSheet)) {
+        // A loose tray rotates away from an off-centre hit. Only the
+        // energy lost normal to the skin can tear the folded sheet.
+        const V Direction=CabinetSheet?-H.ImpactNormal:Axis;
+        const double ClosingSpeed=CabinetSheet?FMath::Max(0.,Velocity|Direction):Velocity.Size();
+        const FPointCompliance Response(Object,At,Direction,CabinetSheet?0.:1.);
+        const double Impulse=ClosingSpeed*StrikerKg/(1.+StrikerKg*Response.InverseMass);
+        const double Work=.00005*Impulse*ClosingSpeed*(CabinetSheet?1.:FMath::Square(Axis|H.ImpactNormal));
+        if(CabinetSheet?(Work>0.&&Object->GetMass()>=FPart::MinSplitMass):Work>Tune.SoffitTear) {
+            FPart Tray=*Found;
+            Tray.Center=Object->GetComponentLocation();
+            Tray.Angle=Object->GetComponentRotation();
+            // The broad face is local YZ in the polygon solver. Transfer
+            // the sheet mass, including its folded edges, at full scale.
+            FPart Plate=Tray;
+            if(!CabinetSheet) {
+                Plate.Angle=(Tray.Angle.Quaternion()*Rot(90,0,0).Quaternion()).Rotator();
+                Swap(Plate.Size.X,Plate.Size.Z);
+                Plate.Outline={{0,0},{1,0},{1,1},{0,1}};
+                Plate.Finish=TEXT("iron");
+                Plate.UV=FLinearColor(1,1,0,0);
+            }
+            Plate.BulkDensity=Object->GetMass()/(Plate.Area()*Plate.Size.X);
+            // Split across the short span at the strike. A glancing
+            // load tears diagonally. Leave a folded lip at each end.
+            V Local=Plate.Angle.UnrotateVector(At-Plate.Center);
+            V Drive=Plate.Angle.UnrotateVector(Axis);
+            double Width=Plate.Size.Z,Length=Plate.Size.Y;
+            const bool AcrossZ=CabinetSheet&&Width>Length;
+            if(AcrossZ) {Swap(Width,Length);Swap(Local.Y,Local.Z);Swap(Drive.Y,Drive.Z);}
+            const double Bias=FMath::Clamp(.53*Drive.Z+.42*Local.Z/Width,-.48,.48);
+            const double Lip=.5*Width*FMath::Abs(Bias)+2.*Plate.Size.X;
+            const double Mid=FMath::Clamp(.5*Length+Local.Y+Bias*Local.Z,Lip,Length-Lip);
+            FVector2D Bend(Mid,.5*Width),Along(1.,Bias);
+            if(AcrossZ) {Swap(Bend.X,Bend.Y);Swap(Along.X,Along.Y);}
+            const auto Leaves=CabinetSheet&&Length<=2.*Lip?TArray<FPart>{}:Plate.Cells({Bend-Along,Bend+Along});
+            double CutWork=Tune.SoffitTear;
+            if(CabinetSheet&&Leaves.Num()==2) {
+                // Use the common length of the surviving clipped edges.
+                // The folded gauge encloses air. Scale the tray work by
+                // the mass of sheet stock crossing the tear per cm.
+                V Seam=At;
+                const double Cut=FPart::SharedCut(Leaves[0],Leaves[1],0.,Seam);
+                CutWork*=Cut*Plate.Size.X*Plate.BulkDensity/(FPart::SoffitWidth*FPart::SoffitStock);
+            }
+            if(Leaves.Num()==2&&Work>CutWork&&(!CabinetSheet||CutWork>0.)) {
+                const V Travel=Object->GetPhysicsLinearVelocity()+Direction*(Impulse/Object->GetMass());
+                const V Turn=Object->GetPhysicsAngularVelocityInRadians()+Response.Spin*Impulse;
+                const double Speed=FMath::Sqrt(20000.*(Work-CutWork)/Object->GetMass());
+                ReleasePieces(Object,Tray,H,Leaves,Travel,Turn,Speed,{});
+                if(!CabinetSheet&&Tray.UV.B>=1&&Tray.UV.B<=3) {
+                    const V Offset=Tray.Angle.RotateVector(V(35.,(Tray.UV.B-2.)*48.5,-9.));
+                    Eject(Tray.Center+Offset,Travel+(Turn^Offset),12,ESpall::Glass);
+                }
+                Sound(TEXT("buckle1"),At);
+                if(Review) UE_LOG(LogTemp,Display,TEXT("%s tear %.3f work %.1f J at %s"),
+                    CabinetSheet?TEXT("Cabinet"):TEXT("Soffit"),Time,Work,*At.ToCompactString());
+                return;
+            }
+        }
+        Object->AddImpulseAtLocation(Direction*Impulse,At);
+        return;
+    }
+    if(Found->Kind==FPart::Loose&&(Found->FabricCanopy()||Found->FoldedCanvas()||Found->CanopyRail())) {
+        const double Kg=Found->ContactMass;
+        const double Share=StrikerKg/(StrikerKg+Kg);
+        const V Delta=Velocity*Share;
+        // A direct blow loads the fabric over the take-up of the seam.
+        // Transfer momentum once, including when the tubes come away.
+        const double Work=.00005*Kg*Share*Velocity.SizeSquared();
+        if(Found->FabricCanopy()&&Work>Tune.CanvasTear)
+            RipCanvas(Object,At,Delta);
+        else Object->AddImpulseAtLocation(Delta*Kg,At);
+        return;
+    }
+    // A cut can retire the entire receiver while the hook remains
+    // on one untouched face. Test only direct replacements, never
+    // another object immediately behind the missing material.
+    using FSurvivors=TArray<UPrimitiveComponent*,TInlineAllocator<3>>;
+    auto RecoverPin=[&](const FFractureBond& Bond,const FSurvivors& Replacements) {
+        Bond.TransferRetired(*this,[&](const FPart& Piece) {
+            for(auto* Body:Replacements) if(Parts.Find(Body)==&Piece) return true;
+            return false;
+        });
+    };
+    if(Found->RollingDoor()) {
+        Sound(TEXT("buckle1"),At);
+        if(Found->Kind==FPart::Loose) {
+            const double Mass=Found->Kilograms();
+            Object->AddImpulseAtLocation(Velocity*(Mass*StrikerKg/(StrikerKg+Mass)),At);
+        } else if(Found->Wear>=Threshold) {
+            const auto Sheets=Found->TearDoor(At,Found->Wear/Threshold);
+            const FFractureBond SheetBond(*this,Object);
+            FSurvivors Slats;
+            Remove(Object);
+            for(const auto& Sheet:Sheets) {
+                auto* Panel=Add(Sheet);
+                Slats.Add(Panel);
+                if(Sheet.Kind==FPart::Loose) {
+                    const double Mass=Sheet.Kilograms();
+                    Panel->AddImpulseAtLocation(Velocity*(Mass*StrikerKg/(StrikerKg+Mass)),At);
+                }
+            }
+            RecoverPin(SheetBond,Slats);
+        }
+        return;
+    }
+    if(Found->Kind==FPart::Loose&&Found->TimberStock()) {
+        // The grain follows local Z. A short offcut still moves when hit.
+        if(Found->Wear>=Threshold&&Found->Size.Z>=95.&&Found->Size.Z>FMath::Max(Found->Size.X,Found->Size.Y)) {
+            FPart Stem=*Found;
+            Stem.Center=Object->GetComponentLocation();
+            Stem.Angle=Object->GetComponentRotation();
+            BreakLog(*this,Object,Stem,At,Velocity,StrikerKg);
+            Sound(TEXT("buckle1"),At);
+        } else {
+            // Resolve the impulse now. A second strike in this step can
+            // split the same log and must inherit its travel and spin.
+            const FPointCompliance Response(Object,At,Axis);
+            const double Impulse=Velocity.Size()*StrikerKg/(1.+StrikerKg*Response.InverseMass);
+            Object->SetPhysicsLinearVelocity(Axis*(Impulse/Object->GetMass()),true);
+            Object->SetPhysicsAngularVelocityInRadians(Response.Spin*Impulse,true);
+        }
+        return;
+    }
+    const bool Chipping=Force>Tune.ChipThreshold(*Found);
+    if(Chipping&&!Found->Glazing()) {
+        // Keep chipped masonry with the other persistent fragments.
+        // A temporary rigid-body cube used to disappear after a second.
+        Eject(At-Axis*6.,-Axis*280.,13,Found->Spall());
+        Plume(At,-Axis*166+Up*68,Random.FRandRange(78,203));
+    }
+    Sound(TEXT("spall1"),At);
+    // The undamaged bed and the supported area around the first crater
+    // have the same bond strength. Only a narrow cut lip has a free edge.
+    // Light strikes can remove concrete cover while the inner section
+    // remains continuous. The two shoulders stay bolted to that column.
+    if((Found->Kind==FPart::Column||Found->Kind==FPart::Pier)&&Found->Wear<Threshold&&Chipping) {
+        FPart Post=*Found;
+        V Face=Post.Angle.UnrotateVector(H.ImpactNormal);
+        if(FMath::Abs(Face.Z)>.6) return;
+        const int FaceAxis=FMath::Abs(Face.X)>FMath::Abs(Face.Y)?0:1;
+        const double Depth=FMath::Min(Post.Size[FaceAxis]-31.,(5.+Force*13.)*Tune.CoverDepth);
+        if(Depth<2.) return;
+        V Local=V::ZeroVector;Local[FaceAxis]=FMath::Sign(Face[FaceAxis]);
+        const V Out=Post.Angle.RotateVector(Local);
+        const double Height=Post.Size.Z;
+        const double Cut=FMath::Clamp(At.Z-Post.Center.Z+Height*.5,0.,Height);
+        const double Span=FMath::Clamp(22.+Force*77.,23.,87.);
+        const double Low=FMath::Max(0.,Cut-Span),High=FMath::Min(Height,Cut+Span);
+        FPart Layer=Post;
+        Layer.Kind=FPart::Prop;Layer.Finish=TEXT("jacket");Layer.Wear=0;
+        Layer.Center+=Out*((Post.Size[FaceAxis]-Depth)*.5);
+        Layer.Size[FaceAxis]=Depth;
+        Post.Center-=Out*(Depth*.5);
+        Post.Size[FaceAxis]-=Depth;
+        const FFractureBond ShoulderBond(*this,Object);
+        FSurvivors FixedFaces;
+        Remove(Object);
+        FixedFaces.Add(Add(Post));
+        auto JacketPiece=[&](double A,double B,bool Knocked) {
+            if(B-A<.001) return;
+            FPart Strip=Layer;
+            Strip.Size.Z=B-A;
+            Strip.Center+=Up*((B+A-Height)*.5);
+            if(!Knocked) {FixedFaces.Add(Add(Strip));return;}
+            Strip.Kind=FPart::Loose;Strip.Finish=TEXT("cement");
+            Strip.Outline={{0,0},{1,0},{1,1},{0,1}};
+            for(auto& Piece:Strip.Crack(At,Velocity.Size(),Tune,Scatter))
+                Add(Piece,Out*199.+Up*103.+Scatter.VRand()*113.,Scatter.VRand()*5.);
+        };
+        JacketPiece(0,Low,false);JacketPiece(Low,High,true);JacketPiece(High,Height,false);
+        RecoverPin(ShoulderBond,FixedFaces);
+        Eject(At,Out*215.+Up*99.,19);
+        return;
+    }
+    // A held slab struck by a live arm still has two contacts when
+    // its bonds survive. A projectile does not own the other wrist.
+    FCreature* Puncher=Object==Held&&Striker&&Found->Kind==FPart::Loose&&Found->Outline.Num()>=3&&Found->Masonry()?
+        (Striker==Rival.Body?&Rival:Striker==Scout.Body?&Scout:nullptr):nullptr;
+    TOptional<FPointCompliance> Knuckle;
+    if(Puncher) Knuckle.Emplace(Object,At,Axis);
+    if(Found->Wear<Threshold) {
+        if(Puncher) BracePlate(*this,*Puncher,*Found,H,Velocity,*Knuckle);
+        // A small knock can leave the pane seated. Keep one origin in
+        // its own frame, even when a later blow strikes the other side.
+        if(Found->Kind==FPart::Wall&&Found->Glazing()&&Found->Scars.IsEmpty()&&
+           Found->Wear>=.18*Threshold&&PunchWork>0.&&
+           (Found->Finish==TEXT("sash")||(Found->Outline.Num()==4&&
+            !Found->Outline.ContainsByPredicate([](FVector2D Pt){return (Pt.X>0.&&Pt.X<1.)||(Pt.Y>0.&&Pt.Y<1.);})))) {
+            Found->Scars.Add({Found->Angle.UnrotateVector(At-Found->Center),PunchWork});
+            WallMesh(*Found,CastChecked<Skin>(Object));
+        }
+        return;
+    }
+    FPart P=*Found;
+    if(P.Kind==FPart::Wall&&P.Finish==TEXT("sash")) {
+        const FFractureBond SashBond(*this,Object);
+        Remove(Object);
+        // Transfer load through the strike patch. The nearest point
+        // on a long wedge takes a turning impulse while the rim lags.
+        // Include rotational mass so a narrow tip cannot gain energy.
+        const V Plane=P.Angle.Vector();
+        const V Drive=Velocity*.16+Plane*(.84*(Velocity|Plane));
+        // A broad wrist bears on more than the centre of the star.
+        // Use the radius of the actual sphere sweep on the new sash.
+        // Ray strikes still spread through the glass around the point.
+        const double PadReach=H.IsValidBlockingHit()&&!H.TraceStart.Equals(H.TraceEnd)?
+            (H.Location-H.ImpactPoint)|H.Normal:0.;
+        const double Reach=FMath::Max(.23*FMath::Min(P.Size.Y,P.Size.Z),PadReach);
+        TArray<FPart> Retained;
+        P.OpenSash(At,Reach,Retained);
+        FSurvivors Fixed;
+        for(auto& Piece:Retained) Fixed.Add(Add(Piece));
+        RecoverPin(SashBond,Fixed);
+        const auto Shards=P.Crack(At,Velocity.Size(),Tune,Scatter);
+        const double Transfer=.65*StrikerKg/(StrikerKg+P.Kilograms());
+        FGlassLips SashCuts;
+        SashCuts.Lips.Reserve(Shards.Num()*3);
+        // The middle is still travelling into the room while the rim
+        // bends against the frame. Exchange balanced impulses across
+        // the actual shared cuts. The release work scales with the
+        // reduced mass at the pane, even for a very light striker.
+        const auto Opening=FPart::Release(Shards,At,Drive.GetSafeNormal(),
+            Drive.Size()*Transfer,V::ZeroVector,V::ZeroVector);
+        for(int i=0;i<Shards.Num();i++) {
+            const FPart& Shard=Shards[i];
+            const V Near=Shard.ClosestOnPrism(At);
+            const double Range=V::VectorPlaneProject(Near-At,Plane).Size();
+            const double Falloff=1./(1.+FMath::Square(Range/Reach));
+            const V Hub=Shard.MassCenter();
+            const V Arm=(Near-Hub)*(.91-.58*Falloff);
+            const V Torque=Arm^Drive.GetSafeNormal();
+            const V Turn=Shard.Moment(Torque,true);
+            const double Kg=Shard.Kilograms();
+            const double StrokeShare=Transfer*Falloff/(1.+Kg*(Turn|Torque));
+            const V Travel=Drive*StrokeShare+Opening[i].Velocity;
+            const V Spin=Turn*(Kg*Drive.Size()*StrokeShare)+Opening[i].Spin;
+            Add(Shard,Travel,Spin);
+            SashCuts.Gather(P,Shard,Travel,Spin,Hub);
+        }
+        SashCuts.Shed(*this,23);
+        Sound(TEXT("shatter2"),At);
+        UE_LOG(LogTemp,Display,TEXT("Single sash lost at site %d, %d glazing polygons"),P.Site,Shards.Num());
+        return;
+    }
+    // A remnant smaller than the punch zone pulls out at its existing
+    // seams. A larger wall can lose a local plug, even after prior cuts.
+    const double CutArea=P.Kind==FPart::Wall?PunchWork/(P.Size.X*(P.Spall()==ESpall::Brick?Tune.BrickBonds:Tune.StoneBonds)):0.;
+    const bool Infill=P.Kind==FPart::Wall&&!P.Glazing()&&!P.Outline.IsEmpty()&&
+        (P.Masonry()||P.Area()>1.62*CutArea);
+    if(P.Kind==FPart::Loose||P.Kind==FPart::Floor||Infill) {
+        V Propelled=Velocity*.38, Spin=V::ZeroVector;
+        if(P.Kind==FPart::Loose) {
+            P.Center=Object->GetComponentLocation();P.Angle=Object->GetComponentRotation();
+            // The stroke supplies a finite impulse. A 40 kg lintel must
+            // respond differently from a multi-tonne slab, even unbroken.
+            const double Kg=FMath::Max(1.,double(Object->GetMass()));
+            V Delta=Velocity*(StrikerKg/(StrikerKg+Kg));
+            bool Split=(P.IsAwning()?P.Size.Y:P.Size.GetMax())>=95&&Force>=.66f;
+            OrientMasonry(P);
+            double StrikeJ=P.Masonry()?PunchWork*Kg/(Kg+StrikerKg):0.;
+            TOptional<V> PaidTurn;
+            if(Knuckle) {
+                // Both possible outcomes use the same incoming normal
+                // speed and lever. The carrier catches the pieces later.
+                const double Share=1./(1.+StrikerKg*Knuckle->InverseMass);
+                const double Impulse=Velocity.Size()*StrikerKg*Share;
+                StrikeJ=PunchWork*Share;
+                Delta=Axis*(Impulse/Kg);
+                PaidTurn=Knuckle->Spin*Impulse;
+            }
+            double JointReserve=0.;
+            if(P.Masonry()) {
+                const double Intact=CourseWork(P,Tune);
+                const double Saved=P.DamagedWork(At);
+                const double Limit=FMath::Max(0.,Intact-Saved);
+                Split=Kg>=FPart::MinSplitMass&&StrikeJ>0.&&StrikeJ>=Limit;
+                // A paid crack can still stop when the proposed tip is
+                // too small to release without adding rigid mass.
+                const double Paid=FMath::Min(StrikeJ,Limit);
+                if(Kg>=FPart::MinSplitMass&&Paid>0.) {
+                    const double Retained=P.Spall()==ESpall::Brick?Tune.JointFatigue:Tune.SlabFatigue;
+                    JointReserve=Paid*Retained*FMath::Min(1.,2.*FMath::Sqrt(Paid/Intact));
+                }
+                if(Review&&Demolition) UE_LOG(LogTemp,Display,TEXT("Course impact %.2f %s kg %.1f energy %.1f limit %.1f break %d at %s"),
+                    Time,*P.Finish,Kg,StrikeJ,Limit,int(Split),*At.ToCompactString());
+            }
+            if(!Split||!P.Outline.IsEmpty()) {
+                if(Split&&BreakLoose(Object,H,FMath::Sqrt(Delta.Size()*Velocity.Size()),Delta,0.,StrikeJ,PaidTurn)) {
+                    if(Puncher) Puncher->LoadImpact(-Delta*(Kg/Puncher->PhysicalMass()));
+                    return;
+                }
+                if(JointReserve>0.) Found->MarkCourse(P.Angle.UnrotateVector(At-P.Center),JointReserve);
+                if(Puncher) BracePlate(*this,*Puncher,P,H,Velocity,*Knuckle);
+                else Object->AddImpulseAtLocation(Delta*Kg,At);
+                return;
+            }
+            Propelled=Object->GetPhysicsLinearVelocity()+Delta;
+            Spin=Object->GetPhysicsAngularVelocityInRadians();
+        }
+        if(Infill||(P.Kind==FPart::Floor&&P.Deck())) {
+            // Local punching shear also works in a vertical wall. A
+            // large remnant keeps its clipped shape on subsequent hits.
+            const double Width=Infill?FMath::Clamp(FMath::Sqrt(CutArea/PI),9.,198.):
+                FMath::Clamp(166.*FMath::Sqrt(Force),48.,217.);
+            TArray<FPart> Pieces;
+            // The outer wythe and the backing can still bridge each
+            // other's joints. Leave the far side of the jamb attached
+            // until the punch can afford the entire laminated section.
+            const double ReleaseArea=P.Facing.IsEmpty()?1.62*CutArea:CutArea;
+            bool Unseat=Infill&&P.Area()<=ReleaseArea;
+            if(Unseat&&P.CastWall()) {
+                // A thin projecting course can have less volume than
+                // the punch budget and still span several punch widths.
+                // Keep its distant bearing until the loaded region reaches it.
+                const V LocalHit=P.Angle.UnrotateVector(At-P.Center);
+                const FVector2D CenterOfLoad(LocalHit.Y,LocalHit.Z);
+                for(const auto& Corner:P.Outline) {
+                    const FVector2D Q((Corner.X-.5)*P.Size.Y,(Corner.Y-.5)*P.Size.Z);
+                    if((Q-CenterOfLoad).SizeSquared()>ReleaseArea/PI) {Unseat=false;break;}
+                }
+            }
+            if(Unseat) {
+                // A previous blow already opened the joints around this
+                // remnant. The same crushing work still acts on the plug.
+                auto& Remnant=Pieces.Add_GetRef(P);
+                Remnant.Kind=FPart::Loose;
+                Remnant.TornEdges.Reset();
+                Remnant.Wear=0;
+            } else if(Infill&&P.Finish==TEXT("brick")&&P.Facing.StartsWith(TEXT("loft")))
+                Pieces=P.PunchBrick(At,Width,Scatter);
+            else Pieces=P.PunchPlate(At,Width,Scatter);
+            if(Pieces.IsEmpty()) return;
+            const FFractureBond PlateBond(*this,Object);
+            const FDeckCut FormerPlate(P.Kind==FPart::Floor?Object:nullptr);
+            Remove(Object);
+            if(Infill&&(!P.Facing.IsEmpty()||P.CastWall())) {
+                // Existing neighbours are outside this punch's partition.
+                // Expose only the newly opened interval. Their mass, hull,
+                // attachment and component identity survive the cut.
+                for(auto& [Component,Neighbour]:Parts) {
+                    if(Neighbour.Kind!=FPart::Wall||Neighbour.Site!=P.Site) continue;
+                    bool Opened=false;
+                    for(const auto& Cut:Pieces) if(Cut.Kind==FPart::Loose) Opened|=Neighbour.ExposeCut(Cut);
+                    if(auto* SurfaceMesh=Cast<Skin>(Component);SurfaceMesh&&Opened) {
+                        WallMesh(Neighbour,SurfaceMesh);
+                        if(MasonryRun) UE_LOG(LogTemp,Display,TEXT("Newly exposed bed at site %d with %d torn edges"),
+                            P.Site,Neighbour.TornEdges.Num());
+                    }
+                }
+            }
+            // The central plug and the edge stones share one strike.
+            // Treat them as a single mass until the bonds separate.
+            double Detached=0.;
+            for(const auto& Piece:Pieces) if(Piece.Kind==FPart::Loose) Detached+=Piece.Kilograms();
+            const double Ratio=StrikerKg/(StrikerKg+Detached);
+            V Through=Velocity*Ratio;
+            const double Surplus=Unseat?FMath::Max(0.,1.-P.Area()/CutArea):1.;
+            const double Arrest=V::Distance(Through,Velocity)*FMath::Sqrt(Surplus);
+            TArray<FPart> ReleaseGroup;
+            bool Fracturing=false;
+            const double CrushSpeed=460.*Tune.BendScale(P);
+            TArray<UPrimitiveComponent*,TInlineAllocator<8>> StandingDeck;
+            for(auto& Piece:Pieces) {
+                if(Piece.Kind!=FPart::Loose) {
+                    auto* Member=Add(Piece);
+                    if(Piece.Kind==FPart::Floor) StandingDeck.Add(Member);
+                    continue;
+                }
+                const bool Crushed=Infill&&Arrest>CrushSpeed&&Piece.Area()>2.2*FMath::Square(P.Size.X);
+                if(MasonryRun&&Unseat) UE_LOG(LogTemp,Display,TEXT("Unseated %s %.1f kg work %.1f J surplus %.2f arrest %.1f cm/s"),
+                    *Piece.Finish,Piece.Kilograms(),PunchWork,Surplus,Arrest);
+                if(Crushed||Arrest>Tune.BreakingSpeed(Piece)) {
+                    Fracturing=true;
+                    auto Chunks=FractureSection(Piece,At,Arrest,Tune,Scatter);
+                    if(Chunks.Num()>1) {ReleaseGroup.Append(MoveTemp(Chunks));continue;}
+                }
+                ReleaseGroup.Add(MoveTemp(Piece));
+            }
+            // The loosened aggregate has to pass its own cut. Apply
+            // the same physical seam width that the release impulse
+            // below already assumes. The compacted edge keeps its mass.
+            if(Infill&&P.ShopInfill()) {
+                const double Pressure=FMath::SmoothStep(.0,CrushSpeed,Arrest);
+                for(auto& Chunk:ReleaseGroup) Chunk.CompactJoint(Tune.JointCrush*Pressure);
+            }
+            TArray<FPart::FRelease> Releases;
+            FHitResult BehindPlug;
+            double BackWork=0.;
+            if(ReleaseGroup.Num()==1&&Fracturing) Add(ReleaseGroup[0],Through);
+            else if(ReleaseGroup.Num()==1) {
+                if(P.CastWall()) BehindPlug=CastingSeat(*this,ReleaseGroup[0],At,Axis);
+                auto* Plug=Add(ReleaseGroup[0],V::ZeroVector,V::ZeroVector);
+                // The whole plug pivots at an off-centre strike. Pay for
+                // translation and spin with the same closing impulse.
+                const FPointCompliance Response(Plug,At,Axis);
+                const double Impulse=Velocity.Size()*StrikerKg/(1.+StrikerKg*Response.InverseMass);
+                Plug->AddImpulseAtLocation(Axis*Impulse,At);
+                // The powder follows the escaping mass, not its fast tip.
+                Through=Axis*(Impulse/FMath::Max(.001f,Plug->GetMass()));
+                if(BehindPlug.bBlockingHit&&StrikerKg>0.) {
+                    // The gate and volume measure the same opening.
+                    // Pay the larger, then reserve half J*v for the
+                    // departing plug, including off-centre rotation.
+                    const double Debond=38000.*FMath::Clamp(double(Threshold-P.Wear+Force),.0,double(Force));
+                    const double Cut=ReleaseGroup[0].Area()*P.Size.X*Tune.StoneBonds;
+                    const double Left=PunchWork-FMath::Max(Cut,Debond)-.00005*Impulse*Velocity.Size();
+                    const double SpeedLeft=FMath::Max(.0,Velocity.Size()-Impulse/StrikerKg);
+                    BackWork=FMath::Min(Left,.00005*StrikerKg*SpeedLeft*SpeedLeft)*FMath::Square(Axis|BehindPlug.ImpactNormal);
+                }
+            } else if(!ReleaseGroup.IsEmpty()) {
+                const double Budget=FMath::Min(Arrest,Velocity.Size()*FMath::Sqrt(.45*Ratio/.121));
+                Releases=FPart::Release(ReleaseGroup,At,H.ImpactNormal,Budget,Through,V::ZeroVector,Tune.JointCrush);
+                for(int i=0;i<ReleaseGroup.Num();i++) {
+                    const auto& Chunk=ReleaseGroup[i];
+                    Add(Chunk,Releases[i].Velocity,Releases[i].Spin);
+                    if(MasonryRun) UE_LOG(LogTemp,Display,TEXT("Wall fragment %.2f kg, facing %d, depth %.1f, out %.1f cm/s"),
+                        Chunk.Kilograms(),!Chunk.Facing.IsEmpty(),Chunk.Size.X,Releases[i].Velocity|P.Angle.Vector());
+                }
+            }
+            PlateBond.Transfer(*this,P);
+            if(!StandingDeck.IsEmpty()) FormerPlate.RetainDeckTreads(*this,StandingDeck);
+            if(Infill&&P.Finish.StartsWith(TEXT("repair"))) DropDoorFittings(*this,P.Site,P.Angle.Vector());
+            if(Infill&&!P.Facing.IsEmpty()) DropUnsupportedSign(*this,P);
+            bool BackOutlet=false;
+            if(BackWork>0.) if(const auto* Backing=Parts.Find(BehindPlug.GetComponent())) {
+                const float Share=float(BackWork/38000.);
+                BackOutlet=Backing->Wear+Share>=Tune.Threshold(*Backing);
+                Impact(BehindPlug,-BehindPlug.ImpactNormal*FMath::Sqrt(20000.*BackWork/StrikerKg),Share,StrikerKg,Striker);
+            }
+            // Vent through the opened face. Weight the centre by the
+            // volume of released material. Pull two more outlets towards the
+            // opposite broken edges, on the outside of the wall.
+            const V Out=H.ImpactNormal;
+            const auto Mineral=P.Spall();
+            const bool Clay=Mineral==ESpall::Brick;
+            const double DustWork=FMath::SmoothStep(640.,19500.,PunchWork);
+            if(!BackOutlet&&Infill&&Detached>0.&&DustWork>0.) {
+                const V Across=P.Angle.RotateVector(V::RightVector);
+                const V Side=V::VectorPlaneProject(Across,Out).GetSafeNormal(1.e-6,Up);
+                const V VentSpeed=Out*(141.+202.*DustWork)-Axis*69.;
+                const double Reach=FMath::Clamp(Width,22.,129.);
+                const FLinearColor Powder=Clay?FLinearColor(.82f,.48f,.31f):FLinearColor(.72f,.69f,.62f);
+                V Middle=V::ZeroVector,InwardMomentum=V::ZeroVector,InnerCentre=V::ZeroVector;
+                double Area=0.,InwardMass=0.;
+                for(int i=0;i<ReleaseGroup.Num();++i) {
+                    const auto& Chip=ReleaseGroup[i];
+                    const V Offset=V::VectorPlaneProject(Chip.Center-At,Out);
+                    // Layers of a laminated wall may overlap in projection.
+                    const double Projected=Chip.Area()*Chip.Size.X/P.Size.X;
+                    Middle+=Offset*Projected;
+                    Area+=Projected;
+                    const V Flight=Releases.IsEmpty()?Through:Releases[i].Velocity;
+                    if((Flight|Out)<0.) {
+                        const double Kg=Chip.Kilograms();
+                        InwardMass+=Kg;
+                        InwardMomentum+=Flight*Kg;
+                        InnerCentre+=Offset*Kg;
+                    }
+                }
+                Middle/=FMath::Max(Area,1.);
+                const V Hub=At+Out*9.;
+                // Contact scuffs a layer from the street side. Further
+                // fines travel with the mass that carried them through
+                // the opening. The same powder now fills two half spaces.
+                const float Yield=1.f+float(DustWork)*(Clay?5.7f:3.3f);
+                // The core entrains powder as it leaves the throat.
+                // Until it clears one wall thickness much of the dust
+                // still exits through the two freshly broken shoulders.
+                const double InwardSpeed=-(InwardMomentum|Out)/FMath::Max(.001,InwardMass);
+                const double TravelDuringFill=InwardSpeed*PowderFillSeconds/FMath::Sqrt(Yield);
+                const double Passed=TravelDuringFill/(P.Size.X+TravelDuringFill);
+                const float InteriorYield=(Yield-1.f)*float(FMath::Min(1.,InwardMass/Detached)*Passed);
+                const float StreetYield=Yield-InteriorYield;
+                const double CentreSize=Reach*1.97+58.,FlankSize=Reach*1.32+41.;
+                Eject(Hub,VentSpeed+Up*77.,13,Mineral);
+                Plume(Hub+Middle.GetClampedToMaxSize(Reach),VentSpeed*.61+Up*76.,
+                    CentreSize,0.f,StreetYield,Powder);
+                for(double Sign:{-1.,1.}) {
+                    // Vent at the torn contour nearest the strike on
+                    // each side. The centre of a long chip can be far
+                    // from the mortar joint it just exposed.
+                    const V Aim=Side*(Sign*Reach*1.4);
+                    V Edge=V::ZeroVector;
+                    double Nearest=DBL_MAX;
+                    for(const auto& Chip:ReleaseGroup) {
+                        const V Rim=Chip.Outline.Num()>=3?Chip.ClosestOnPrism(At+Aim):Chip.Center;
+                        const V Offset=V::VectorPlaneProject(Rim-At,Out);
+                        const double Gap=V::DistSquared(Offset,Aim);
+                        if(Gap<Nearest) {Nearest=Gap;Edge=Offset;}
+                    }
+                    const V Vent=Hub+Edge;
+                    const V Jet=VentSpeed*.68+Edge.GetSafeNormal()*(114.+217.*DustWork);
+                    Eject(Vent,Jet,8,Mineral);
+                    Plume(Vent,Jet,FlankSize,0.f,StreetYield*.76f,FMath::Lerp(Powder,FLinearColor(.85f,.79f,.68f),.51f));
+                }
+                if(InteriorYield>0.f) {
+                    const V Rear=At-Out*(P.Size.X+9.)+InnerCentre/InwardMass;
+                    const V Stream=InwardMomentum/InwardMass;
+                    // Plume merging measures powder as fines times
+                    // projected area. Retain that total after the split.
+                    const double RearArea=(CentreSize*CentreSize+2.*.76*FlankSize*FlankSize)*InteriorYield/Yield;
+                    Plume(Rear,Stream,FMath::Sqrt(RearArea),0.f,Yield,Powder);
+                    if(MasonryRun) UE_LOG(LogTemp,Display,TEXT("Dust transfer %.1f of %.1f kg, normal %.1f cm/s, exterior %.3f of %.3f"),
+                        InwardMass,Detached,Stream|Out,StreetYield,Yield);
+                }
+            } else if(!BackOutlet) {
+                Eject(At+Out*17.,-Axis*124.+Up*111.,29,Mineral);
+                Plume(At+Out*25.,-Axis*131.,Infill?Width*1.6:211.);
+            }
+            Sound(TEXT("spall1"),At);
+            UE_LOG(LogTemp,Display,TEXT("Local %s failure, %.0f kg released from %.0f kg at %s"),
+                Infill?TEXT("wall"):TEXT("deck"),Detached,P.Kilograms(),*At.ToCompactString());
+            Dirty=true;
+            return;
+        }
+        if(P.Finish==TEXT("tabletop")||P.Finish==TEXT("compressor")||P.Finish==TEXT("register")||P.Finish==TEXT("booth")) {
+            P.BulkDensity=Object->GetMass()/(P.Size.X*P.Area());
+            P.Finish=P.Finish==TEXT("booth")?TEXT("oxblood"):TEXT("iron");
+        }
+        if(!P.Outline.IsEmpty()) {
+            TArray<FPart> Halves=P.Divide(P.Size.Y>P.Size.Z?2:1,P.Size.Y>P.Size.Z?1:2,Scatter);
+            if(Halves.Num()<2) {Object->AddImpulse(Velocity,NAME_None,true);return;}
+            Remove(Object);
+            for(auto& Piece:Halves) Add(Piece,Velocity*.38,Random.VRand()*3);
+            return;
+        }
+        if(P.Kind==FPart::Floor&&P.Finish==TEXT("cement")) {Shatter(Object,Velocity*.38,Velocity.Size()*.47,&H);return;}
+        const FFractureBond SplitBond(*this,Object);
+        Remove(Object);
+        int AxisId=!P.IsAwning()&&P.Size.X>P.Size.Y?0:1;
+        if(P.Size.Z>P.Size[AxisId]) AxisId=2;
+        const bool MetalSheet=P.Finish==TEXT("cisternPlate");
+        const bool Grille=P.Finish==TEXT("ventCap");
+        const bool Joined=MetalSheet||Grille||P.Finish==TEXT("roofVent")||P.IsAwning()||P.BulkDensity>0.;
+        P.Size[AxisId]*=Joined?.5:.49; P.Kind=FPart::Loose;
+        for(int s:{-1,1}) {
+            FPart Half=P;
+            V Offset=V::ZeroVector;Offset[AxisId]=s*P.Size[AxisId]*(Joined?.5:.51);
+            if(MetalSheet&&AxisId==2&&s>0) Half.UV.A+=Half.Size.Z;
+            if(Grille) {Half.UV.B+=Offset.X;Half.UV.A+=Offset.Y;}
+            Half.Center+=P.Angle.RotateVector(Offset);
+            Add(Half,Propelled+(Spin^P.Angle.RotateVector(Offset)),Spin+Random.VRand()*2);
+        }
+        SplitBond.Transfer(*this,P);
+        return;
+    }
+    if(P.Kind==FPart::Post) {
+        ReleasePost(Object,*Found);
+        Object->AddImpulseAtLocation(Velocity*47,At);
+        Redistribute(P.Site);
+        Sound(TEXT("buckle1"),At);
+        return;
+    }
+    if(P.Kind==FPart::Prop) {
+        if(P.Finish==TEXT("cistern")) {Rupture(Object,At);return;}
+        if(P.Finish==TEXT("jacket")) {
+            // A side strip has the whole core behind it. At a shoe
+            // or head the bar continues through the concrete instead.
+            UPrimitiveComponent* StemBody=nullptr;
+            for(const auto& [Member,Core]:Parts) if(Core.Site==P.Site&&
+                (Core.Kind==FPart::Column||Core.Kind==FPart::Pier)&&Core.Angle.Equals(P.Angle,.001)&&
+                Core.Size.X<P.Size.X&&Core.Size.Y<P.Size.Y&&
+                V::DistSquared2D(P.Center,Core.Center)<.0001&&
+                FMath::IsNearlyEqual(FMath::Abs(P.Center.Z-Core.Center.Z),.5*(Core.Size.Z+P.Size.Z),.01)) {
+                StemBody=Member;
+                break;
+            }
+            Remove(Object);
+            P.Kind=FPart::Loose;P.Finish=TEXT("cement");
+            if(StemBody) {
+                const FFractureBond BarPin(*this,StemBody);
+                FPart Bar=Parts.FindChecked(StemBody);
+                Remove(StemBody);
+                Bar.Center+=Up*(FMath::Sign(P.Center.Z-Bar.Center.Z)*P.Size.Z*.5);
+                Bar.Size.Z+=P.Size.Z;
+                FSurvivors Standing;
+                Standing.Add(Add(Bar));
+                RecoverPin(BarPin,Standing);
+                // Only the four sides leave. The two shorter strips fit
+                // between the long strips and share their impact budget.
+                TArray<FPart> Cover;
+                double CoverKg=0.;
+                for(int Face:{0,1}) for(int Side:{-1,1}) {
+                    auto& Piece=Cover.Add_GetRef(P);
+                    Piece.Wear=0.f;
+                    if(Face==1) Piece.Size.X=Bar.Size.X;
+                    Piece.Size[Face]=.5*(P.Size[Face]-Bar.Size[Face]);
+                    V Offset=V::ZeroVector;
+                    Offset[Face]=Side*.5*(Bar.Size[Face]+Piece.Size[Face]);
+                    Piece.Center+=P.Angle.RotateVector(Offset);
+                    OrientMasonry(Piece);
+                    CoverKg+=Piece.Kilograms();
+                }
+                const V Travel=Velocity*(StrikerKg/(StrikerKg+CoverKg));
+                const double LostSpeed=(Velocity-Travel).Size()*FMath::Sqrt(StrikerKg/CoverKg);
+                const auto Motion=FPart::Release(Cover,At,H.ImpactNormal,LostSpeed,Travel,V::ZeroVector,0.,Travel);
+                for(int i=0;i<Cover.Num();++i) Add(Cover[i],Motion[i].Velocity,Motion[i].Spin);
+                return;
+            }
+            Add(P,Velocity*(StrikerKg/(StrikerKg+P.Kilograms())),Scatter.VRand()*3.);
+            return;
+        }
+        if(Sites.IsValidIndex(P.Site)&&Sites[P.Site].Equipment(P)) {
+            UnseatRoof(P.Site,Velocity,V::ZeroVector,&P,StrikerKg,Striker);
+            return;
+        }
+        bool Hydrant=P.Finish==TEXT("hydrant");
+        if(Hydrant) Bursts.AddDefaulted_GetRef().Open(*this,P.Center,89.e6f);
+        StrikeFree();
+        if(P.Finish==TEXT("cisternPlate"))
+            for(auto& Wave:Bursts) if(V::Dist2D(P.Center,Wave.Origin)<600) Wave.VesselWall(*this);
+        Sound(TEXT("buckle1"),At);
+        return;
+    }
+    if(P.Kind==FPart::Road) {
+        const FFractureBond RoadBond(*this,Object);
+        P.Wear=0;
+        BreakRoad(P,At,Velocity,PunchWork,Object);
+        RoadBond.Transfer(*this,P);
+        return;
+    }
+    Remove(Object);
+    const float TotalWork=P.Wear;
+    P.Wear=0;
+    if(P.Kind==FPart::Wall) {
+        double R=FMath::Clamp(Force*148.,24.,220.);
+        bool Pane=P.Glazing();
+        if(!Pane) Eject(At-Axis*16,Velocity*.37,27,P.Spall());
+        if(Pane) Sound(TEXT("shatter2"),At);
+        UE_LOG(LogTemp,Display,TEXT("Fractured wall at site %d with force %.2f"),P.Site,Force);
+        // A body pays one impulse at its footprint. The distant ring is
+        // also released, but gravity and subsequent collisions move it.
+        TArray<FPart> Pressed;
+        TOptional<V> ShopFocus;
+        FGlassLips ShopCuts;
+        auto ReleasePiece=[&](const FPart& Piece,V Travel,V Turn) {
+            if(ShopFocus)
+                ShopCuts.Gather(P,Piece,Travel,Turn,Turn.IsZero()?Piece.Center:Piece.MassCenter());
+            Add(Piece,Travel,Turn);
+        };
+        auto FreePanel=[&](FPart& Piece,V Travel,V Turn) {
+            // A secondary cut can split a long wedge or reorder its
+            // corners. Keep the two rays only on the piece that still
+            // contains their common tip. Store them with the fragment.
+            if(ShopFocus) {
+                const V Tip=Piece.Angle.UnrotateVector(*ShopFocus-Piece.Center);
+                const int Sides=Piece.Outline.Num();
+                for(int i=0;i<Sides;++i) {
+                    const auto& Point=Piece.Outline[i];
+                    const V Corner(0.,(Point.X-.5)*Piece.Size.Y,(Point.Y-.5)*Piece.Size.Z);
+                    if(!Tip.Equals(Corner,.001)) continue;
+                    Piece.TornEdges={i,(i+Sides-1)%Sides};
+                    break;
+                }
+            }
+            if(!Pane||!Pulse) {ReleasePiece(Piece,Travel,Turn);return;}
+            if(Piece.Outline.Num()>=3) {
+                const V Nearest=Piece.ClosestOnPrism(At);
+                const V Offset=V::VectorPlaneProject(Nearest-At,P.Angle.Vector());
+                if(Offset.SizeSquared()>FMath::Square(Pulse->Radius)) {ReleasePiece(Piece,V::ZeroVector,V::ZeroVector);return;}
+            }
+            Pressed.Add(Piece);
+        };
+        auto DriveGlass=[&]() {
+            if(Pressed.IsEmpty()) return;
+            double Kg=0.;
+            for(const auto& Piece:Pressed) Kg+=Piece.Kilograms();
+            // The frame absorbs any impulse a small remnant cannot
+            // take. Only leftover work can turn or separate the cuts.
+            const double Budget=20000.*Pulse->Joules/Kg;
+            const V Drive=(Pulse->Impulse/Kg).GetClampedToMaxSize(FMath::Sqrt(Budget));
+            const double Lost=FMath::Sqrt(FMath::Max(0.,Budget-Drive.SizeSquared()));
+            const auto Opening=FPart::Release(Pressed,At,P.Angle.Vector(),Lost,Drive,V::ZeroVector,0.,Drive);
+            for(int i=0;i<Pressed.Num();++i) ReleasePiece(Pressed[i],Opening[i].Velocity,Opening[i].Spin);
+        };
+        // A ragged edge is already a complete fracture polygon. Release it
+        // intact rather than re-cutting and duplicating its bounding rectangle.
+        bool Rect=P.Outline.Num()==4;
+        for(auto& Point:P.Outline)
+            if((Point.X>0&&Point.X<1)||(Point.Y>0&&Point.Y<1)) Rect=false;
+        if(!Rect||FMath::Max(P.Size.Y,P.Size.Z)<111) {
+            if(Pane) Eject(At-Axis*16,Velocity*.37,61,P.Spall());
+            P.ReleasePanel();
+            V Flight=Velocity*.32;
+            FreePanel(P,Flight,Random.VRand()*FMath::Min(3.4,(Flight.Size()*1.47+116.)/P.Size.GetMax()));
+            DriveGlass();
+            if(P.Finish.StartsWith(TEXT("repair"))) DropDoorFittings(*this,P.Site,P.Angle.Vector());
+            return;
+        }
+        // Split in wall space. Survivors and detached material inherit the same facade coordinates.
+        const V Local=P.Angle.UnrotateVector(At-P.Center)+P.Size*.5;
+        // A tempered glass door releases across its entire frame once
+        // accumulated load exceeds the threshold. Laminated side panes
+        // hold on to the regions outside a smaller impact.
+        if(Pane) {
+            double Reach=FMath::Sqrt(FMath::Max(0.f,TotalWork))*384.;
+            R=FMath::Max(R,Reach);
+            if((P.UV.B<.5f&&P.UV.B+P.UV.R>.5f)||Reach>=FMath::Min(P.Size.Y,P.Size.Z)*.81) R=P.Size.GetMax();
+        }
+        const bool Scored=Pane&&!P.Scars.IsEmpty();
+        const V Origin=Scored?P.Scars[0].Local+P.Size*.5:Local;
+        double L=FMath::Clamp(Local.Y-R,0.,P.Size.Y),Right=FMath::Clamp(Local.Y+R,0.,P.Size.Y);
+        double B=FMath::Clamp(Local.Z-R,0.,P.Size.Z),T=FMath::Clamp(Local.Z+R,0.,P.Size.Z);
+        // A remote blow in a laminated panel can leave the first
+        // fracture on a standing strip. Keep its origin in world space.
+        const bool OpensStar=Scored&&Origin.Y>=L&&Origin.Y<=Right&&Origin.Z>=B&&Origin.Z<=T;
+        const double StarWork=Scored?P.Scars[0].Joules:0.;
+        if(Scored) P.Scars.Reset();
+        auto Slice=[&](double X0,double Z0,double X1,double Z1){
+            if(X1-X0<2||Z1-Z0<2) return;
+            FPart S=P;S.Size=V(P.Size.X,X1-X0,Z1-Z0);
+            S.Center+=P.Angle.RotateVector(V(0,(X1+X0-P.Size.Y)*.5,(Z1+Z0-P.Size.Z)*.5));
+            if(Scored&&!OpensStar&&Origin.Y>=X0&&Origin.Y<X1&&Origin.Z>=Z0&&Origin.Z<Z1)
+                S.Scars.Add({Origin-V(.5*P.Size.X,.5*(X0+X1),.5*(Z0+Z1)),StarWork});
+            S.UV=FLinearColor(P.UV.R*S.Size.Y/P.Size.Y,P.UV.G*S.Size.Z/P.Size.Z,P.UV.B+P.UV.R*X0/P.Size.Y,P.UV.A+P.UV.G*(1-Z1/P.Size.Z));
+            Add(S);
+        };
+        Slice(0,0,L,P.Size.Z); Slice(Right,0,P.Size.Y,P.Size.Z);
+        Slice(L,0,Right,B); Slice(L,T,Right,P.Size.Z);
+        const double Short=FMath::Min(Right-L,T-B);
+        const double Long=FMath::Max(Right-L,T-B);
+        int N=PaneDivisions(Short);
+        FVector2D Points[5][5];
+        for(int x=0;x<=N;x++) for(int y=0;y<=N;y++) {
+            double U=x==0||x==N?x:x+Random.FRandRange(-.21,.21);
+            double W=y==0||y==N?y:y+Random.FRandRange(-.21,.21);
+            Points[x][y]=FVector2D(L+(Right-L)*U/N,B+(T-B)*W/N);
+        }
+        auto Patch=[&](TArray<FVector2D> Polygon,bool Loose) {
+            FPart S=P;
+            S.Outline=MoveTemp(Polygon);
+            FBox2D Rect(S.Outline);
+            FVector2D Mid=Rect.GetCenter(),Span=Rect.GetSize();
+            if(Span.X<1||Span.Y<1) return;
+            // The glass is cleaved along the visible star. Shrinking
+            // each wedge around its own centre fans the tips apart
+            // before the first physics step and loses pane area.
+            S.Size=V(P.Size.X,Span.X,Span.Y)*(Loose&&!Pane?.969:1.);
+            S.Center+=P.Angle.RotateVector(V(0,Mid.X-P.Size.Y*.5,Mid.Y-P.Size.Z*.5));
+            S.UV=FLinearColor(P.UV.R*Span.X/P.Size.Y,P.UV.G*Span.Y/P.Size.Z,P.UV.B+P.UV.R*Rect.Min.X/P.Size.Y,P.UV.A+P.UV.G*(1-Rect.Max.Y/P.Size.Z));
+            for(auto& C:S.Outline) C=(C-Rect.Min)/Span;
+            if(Loose) {
+                S.ReleasePanel();
+                V Toss=Velocity*Random.FRandRange(.11,.47)+Random.VRand()*186;
+                if(Random.FRand()<.22f) Toss=-Velocity*.13+Random.VRand()*90;
+                if(Pane) {
+                    const V Out=(S.Center-At).GetSafeNormal();
+                    Toss=Velocity*Random.FRandRange(.05,.29)+Random.VRand()*109+Out*91.;
+                    // Secondary cracks cross the radial cuts. Keep the
+                    // outlines and the pane's UVs on both sides of each cut.
+                    const int Cuts=FMath::Clamp(FMath::CeilToInt(S.Area()/1190.),1,5);
+                    if(Cuts>1) {
+                        bool Along=S.Size.Y>S.Size.Z;
+                        for(auto& Shard:S.Divide(Along?Cuts:1,Along?1:Cuts,Scatter)) {
+                            V Diverge=(Shard.Center-S.Center).GetSafeNormal()*Scatter.FRandRange(28.,139.);
+                            FreePanel(Shard,Toss+Diverge,Scatter.VRand()*Scatter.FRandRange(4.,15.));
+                        }
+                        return;
+                    }
+                }
+                const double Rate=FMath::Min(6.8,(Toss.Size()*.84+180.)/S.Size.GetMax());
+                FreePanel(S,Toss,Random.VRand()*Rate);
+            } else Add(S);
+        };
+        // A shared edge belongs to both the broken piece and its remaining lip.
+        for(int s=0;s<4;s++) {
+            if((s==0&&B<=0)||(s==1&&Right>=P.Size.Y)||(s==2&&T>=P.Size.Z)||(s==3&&L<=0)) continue;
+            auto Edge=[&](int i)->FVector2D& {
+                if(s==0) return Points[i][0];
+                if(s==1) return Points[N][i];
+                if(s==2) return Points[N-i][N];
+                return Points[0][N-i];
+            };
+            const FVector2D Inward=(Edge(N)-Edge(0)).GetRotated(90).GetSafeNormal();
+            FVector2D Prev=Edge(0);
+            for(int i=1;i<=N;i++) {
+                FVector2D Outer=Edge(i);
+                if(i<N) Edge(i)+=Inward*Random.FRandRange(.12,Pane?.29:.42)*FMath::Min(Right-L,T-B)/N;
+                TArray<FVector2D> Lip{Prev,Outer};
+                if(i<N) Lip.Add(Edge(i));
+                if(i>1) Lip.Add(Edge(i-1));
+                Patch(MoveTemp(Lip),false);
+                Prev=Outer;
+            }
+        }
+        if(Pane) {
+            // Rays run from the strike to the actual edge of the opening.
+            // Each pair shares a ring vertex, so no shard is emitted twice.
+            TArray<FVector2D> Rim;
+            for(int i=0;i<N;i++) Rim.Add(Points[i][0]);
+            for(int i=0;i<N;i++) Rim.Add(Points[N][i]);
+            for(int i=N;i>0;i--) Rim.Add(Points[i][N]);
+            for(int i=N;i>0;i--) Rim.Add(Points[0][i]);
+            const V CentreHit=OpensStar?Origin:Local;
+            const FVector2D Focus(FMath::Clamp(CentreHit.Y,L+(Right-L)*.12,Right-(Right-L)*.12),
+                FMath::Clamp(CentreHit.Z,B+(T-B)*.12,T-(T-B)*.12));
+            FRandomStream Pattern(GetTypeHash(P.Size));
+            ShopFocus=P.Center+P.Angle.RotateVector(V(0.,Focus.X-P.Size.Y*.5,Focus.Y-P.Size.Z*.5));
+            ShopStar(Rim,Focus,OpensStar?Pattern:Scatter,[&](TArray<FVector2D> Cell){Patch(MoveTemp(Cell),true);});
+            DriveGlass();
+            ShopCuts.Shed(*this,61);
+        } else if(N==1&&Long>140.) {
+            // Long, narrow returns have no room for a second row.
+            // Cut once along their length for every 1.15 m of material.
+            const int Pieces=FMath::CeilToInt(Long/115.);
+            for(int k=0;k<Pieces;k++) {
+                double A=double(k)/Pieces,C=double(k+1)/Pieces;
+                double X0=L,X1=Right,Z0=B,Z1=T;
+                if(Right-L>T-B) { X0+=A*Long;X1=L+C*Long; }
+                else { Z0+=A*Long;Z1=B+C*Long; }
+                Patch({{X0,Z0},{X1,Z0},{X1,Z1},{X0,Z1}},true);
+            }
+        } else {
+            for(int x=0;x<N;x++) for(int y=0;y<N;y++)
+                Patch({Points[x][y],Points[x+1][y],Points[x+1][y+1],Points[x][y+1]},true);
+        }
+        if(P.Finish.StartsWith(TEXT("repair"))) DropDoorFittings(*this,P.Site,P.Angle.Vector());
+    } else {
+        // A network of long tensile cracks and a compact group at
+        // contact. Keep the concrete in complementary convex pieces.
+        // A remaining jacket loses its anchor with the core.
+        TArray<UPrimitiveComponent*,TInlineAllocator<8>> Coats;
+        for(auto& [M,Part]:Parts) if(Part.Site==P.Site&&Part.Finish==TEXT("jacket")&&
+            V::DistSquared2D(Part.Center,P.Center)<72.*72.) Coats.Add(M);
+        for(auto* M:Coats) {
+            auto Strip=Parts[M];
+            Remove(M);
+            Strip.Kind=FPart::Loose;Strip.Finish=TEXT("cement");
+            Add(Strip,Velocity*.064+Scatter.VRand()*71,Scatter.VRand()*3.);
+        }
+        FPart Pier=P;
+        Pier.Kind=FPart::Loose;
+        Pier.Outline={{0,0},{1,0},{1,1},{0,1}};
+        const V Local=Pier.Angle.UnrotateVector(At-Pier.Center);
+        const double Level=FMath::Clamp(Local.Z+Pier.Size.Z*.5,19.,Pier.Size.Z-19.);
+        TArray<FVector2D> Cracks;
+        // Keep the head and foot of the column in long sections.
+        // Crushing is concentrated at the knuckle, not at every storey.
+        if(Level>38.) Cracks.Emplace(Scatter.FRandRange(.12,.88)*Pier.Size.Y,Level*.37);
+        if(Pier.Size.Z-Level>38.) Cracks.Emplace(Scatter.FRandRange(.12,.88)*Pier.Size.Y,FMath::Lerp(Level,Pier.Size.Z,.61));
+        for(int i=0;i<3;i++) Cracks.Emplace((i+.5)*Pier.Size.Y/3,Level+Scatter.FRandRange(-17.,17.));
+        for(auto& Piece:Pier.Cells(Cracks)) {
+            const double Gap=FMath::Abs(Piece.Center.Z-At.Z);
+            const double Direct=FMath::Exp(-Gap*.031)*StrikerKg/(StrikerKg+Piece.Kilograms());
+            const V Away=Dir(Piece.Center-At)*FMath::Min(133.,Direct*316.);
+            Add(Piece,Velocity*Direct+Away,Scatter.VRand()*(.65+Direct*6.));
+        }
+        Eject(At-Axis*6,-Axis*218+Up*139,27);
+        if(P.Kind==FPart::Column) Collapse(P.Site);
+        else if(P.Kind==FPart::Pier||P.Kind==FPart::Post) Redistribute(P.Site);
+    }
+}
+
+FStreet::FPlume* FStreet::Plume(V P,V Drift,float Size,float Surge,float Fines,FLinearColor Albedo,double BedShare)
+{
+    // Combine neighbouring puffs transported by the same current.
+    // Later impacts at street level must be able to displace the fine
+    // powder from the upper storeys even during the peak collapse.
+    // A wide mortar cloud high in a wall has no pressure wave.
+    // Only the momentum delivered to a bearing layer drives one.
+    const double Seconds=(1.-.31*RainIntensity())*(DustNoise.FRandRange(2.4,5.3)+Surge*9.4);
+    // Sharing a swept patch reduces only the loose grains. The unit
+    // of fresh fracture powder does not come from the road.
+    const double Grains=1.+(FPlume::SourceLoad(Surge)*Fines-1.)*BedShare;
+    if(Plumes.Num()>=96) {
+        int Fade=INDEX_NONE;
+        double Weakest=FMath::Square(double(Size))*Grains;
+        for(int i=0;i<Plumes.Num();i++) {
+            auto& Other=Plumes[i];
+            const double Gap=.48*FMath::Min(Size,double(Other.Radius));
+            const double Aligned=Other.Velocity|Drift;
+            // Keep the jets that sweep in different directions. Merging
+            // two with a wide crossing angle stalled the leading edge.
+            if(V::DistSquared(Other.Center,P)<Gap*Gap&&Aligned>0.&&
+               FMath::Abs(Other.Surge-Surge)<.24f&&
+               Aligned*Aligned>.57*Other.Velocity.SizeSquared()*Drift.SizeSquared()) {
+                // The merged radius conserves projected area. Weight the
+                // two velocities by those same areas, so minor chips
+                // cannot stop the advancing cloud from a heavy impact.
+                const double Area=double(Size)*Size;
+                const double CombinedArea=Area+FMath::Square(double(Other.Radius));
+                const double Share=Area/CombinedArea;
+                Other.Center=FMath::Lerp(Other.Center,P,Share);
+                Other.Velocity=FMath::Lerp(Other.Velocity,Drift,Share);
+                Other.Surge=FMath::Lerp(Other.Surge,Surge,float(Share));
+                Other.Fines=FMath::Lerp(Other.Fines,Fines,float(Share));
+                Other.Grains=FMath::Lerp(Other.Grains,Grains,Share);
+                Other.Albedo=FMath::Lerp(Other.Albedo,Albedo,float(Share*Grains/Other.Grains));
+                Other.Age*=1.-Share;
+                Other.RollTravel*=1.-Share;
+                Other.ArcTravel*=1.-Share;
+                // The extent is bounded per volume. Keep the powder
+                // inside that footprint when two large waves join.
+                Other.Radius=FMath::Min(632.f,float(FMath::Sqrt(CombinedArea)));
+                Other.Grains*=CombinedArea/FMath::Square(double(Other.Radius));
+                Other.Life=FMath::Max(Other.Life,float(Seconds));
+                // A combined cloud keeps its area-weighted drift.
+                Other.LiftFace.Reset();
+                return nullptr;
+            }
+            const double Left=FMath::Square(double(Other.Radius)*(1.-Other.Age/Other.Life))*Other.Grains;
+            if(Left<Weakest) {Weakest=Left;Fade=i;}
+        }
+        if(Plumes.Num()>=246) {
+            if(Fade==INDEX_NONE) return nullptr;
+            Plumes.RemoveAtSwap(Fade);
+        }
+    }
+    Plumes.Add({P,Drift,0,float(Seconds),Size,float(DustNoise.FRandRange(-180.,180.)),Surge,Fines,Albedo,Grains});
+    return &Plumes.Last();
+}
+double FStreet::FAirCell::Column(V From,V To) const
+{
+    const FTransform& AirFrame=Bounds->GetComponentTransform();
+    const V A=AirFrame.InverseTransformPosition(From)*.02;
+    const V D=AirFrame.InverseTransformVector(To-From)*.02;
+    const double L2=D.SizeSquared();
+    if(L2<1.e-12) return 0.;
+    const double Along=-(A|D)/L2;
+    const double Height=1.-(A+D*Along).SizeSquared();
+    if(Height<=0.) return 0.;
+    const double Half=FMath::Sqrt(Height/L2);
+    const double Left=FMath::Max(-Half,-Along),Right=FMath::Min(Half,1.-Along);
+    if(Right<=Left) return 0.;
+    const double Mean=Height-L2*(Left*Left+Left*Right+Right*Right)/3.;
+    return Extinction*.01*V::Dist(From,To)*(Right-Left)*Mean;
+}
+
+void FStreet::DepositAir(V At,double Radius,float FogDensity,float Age,float Seed,float Height,
+                         FLinearColor Albedo,FLinearColor Glow,V Surge,V Sweep)
+{
+    if(FogDensity<=MinimumAirDensity||Radius<3.) return;
+    if(LitVolumes==Air.Num()) {
+        auto* Volume=NewObject<Mesh>(Pawn);
+        Volume->SetMobility(EComponentMobility::Movable);
+        Volume->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Volume->SetGenerateOverlapEvents(false);
+        Volume->SetStaticMesh(AirBounds);
+        Volume->SetAffectDistanceFieldLighting(false);
+        Volume->SetVisibleInRayTracing(false);
+        Volume->SetCastShadow(false);
+        auto* Density=Mat::Create(Aerosol,Pawn);
+        Volume->SetMaterial(0,Density);
+        Volume->RegisterComponent();
+        Air.Add({Volume,Density});
+    }
+    auto& Cell=Air[LitVolumes++];
+    // A ground impulse ejects an arc of dust. Its cross-section rolls
+    // outwards while its span grows with the distance travelled. The
+    // pieces of the front meet before the surrounding air slows them.
+    // Current flow sets the volume. The swept air sets its aspect
+    // and heading so a braking nose cannot spin the whole roll around.
+    const V Out=(Sweep.IsZero()?Surge:Sweep).GetSafeNormal2D(1.e-6,V::ForwardVector);
+    const double Advance=Surge.Size2D()*Age;
+    const double Span=Radius+FMath::Min(1.95*Radius,.81*Advance);
+    const double Arc=Sweep.IsZero()?Span:Radius+FMath::Min(1.95*Radius,.81*Sweep.Size2D());
+    // Trade depth for width at fixed area, height and extinction.
+    const double DepthScale=Span==Arc?1.:FMath::Sqrt(Span/Arc);
+    const V Bounds=V(Radius*DepthScale,Span/DepthScale,Radius*Height)*.02;
+    Cell.Bounds->SetWorldTransform(FTransform(Out.Rotation(),At,Bounds));
+    Cell.Density->SetVectorParameterValue(TEXT("CurrentArc"),FLinearColor(Out.X,Out.Y,Radius/Arc));
+    Cell.Density->SetVectorParameterValue(TEXT("Hub"),FLinearColor(At.X,At.Y,At.Z,1./(Radius*DepthScale)));
+    // At fixed height the rolling jet occupies Span/Radius times
+    // its source volume. Spreading sideways entrains air, so the
+    // extinction integrated across the entire arc stays constant.
+    Cell.Extinction=FogDensity*(Radius/Span);
+    Cell.Density->SetVectorParameterValue(TEXT("Flow"),FLinearColor(Cell.Extinction,Age,Seed,Height/DepthScale));
+    Cell.Density->SetVectorParameterValue(TEXT("Albedo"),Albedo);
+    const V Key=Sun?-Sun->GetForwardVector():Up;
+    Cell.Density->SetVectorParameterValue(TEXT("Dayward"),FLinearColor(Key.X,Key.Y,Key.Z));
+    Cell.Density->SetVectorParameterValue(TEXT("Airflow"),FLinearColor(AirDrift.X,AirDrift.Y,AirDrift.Z,Time));
+    Cell.Density->SetVectorParameterValue(TEXT("Radiance"),Glow);
+    // Estimate a second diffuse bounce from the sunlit face of a
+    // travelling dust front. Integrate the available light over the
+    // intercepted column. The material attenuates it toward the lee.
+    const double Depth=Cell.Extinction*Radius*DepthScale*.01;
+    const double Incoming=Sun&&Arc>Radius?Sun->Intensity*(1.-FMath::Exp(-Depth))*
+        FMath::SmoothStep(.04,.53,1.-Radius/Arc)*.16/(4.*PI):0.;
+    const auto SunBounce=Incoming>0.?Sun->GetLightColor()*Albedo*Albedo*float(Incoming):FLinearColor::Black;
+    Cell.Density->SetVectorParameterValue(TEXT("ScatteredSun"),SunBounce);
+    Cell.Bounds->SetVisibility(true);
+}
+
+void FStreet::DustStep(float Dt)
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_Street_DustStep);
+    if(!Aerosol) return;
+    const int Previous=LitVolumes;
+    LitVolumes=0;
+    for(int i=Plumes.Num()-1;i>=0;i--) {
+        auto& Cloud=Plumes[i];
+        if(Cloud.Age+Dt>=Cloud.Life) Plumes.RemoveAtSwap(i);
+    }
+    const V Wind=WindAtStreet();
+    AirDrift+=(Wind*.51+Up*77.)*Dt;
+    struct FCoreFlow { V Centre,Velocity; double Radius; };
+    TArray<FCoreFlow,TInlineAllocator<3>> Cores;
+    for(const auto* G:{&Player,&Rival,&Scout}) if(G->Body&&G->Body->IsPhysicsCollisionEnabled())
+        Cores.Add({G->Pos(),G->Body->GetPhysicsLinearVelocity(),G->Radius()});
+    struct FDustLeg { float LifeRatio; double Front,Crest,Turnover,Rise; };
+    auto FlyDust=[&](FPlume& Cloud) -> FDustLeg {
+        bool Seated=false;
+        if(!Cloud.LiftFace.IsExplicitlyNull()) {
+            // Heave queues the load before Chaos. Show the powder at
+            // the seat immediately, then shed it with the first solved
+            // chord of that exact point, including any turn or arrest.
+            if(Cloud.Age<=0.f) Seated=true;
+            else {
+                auto* Face=Cloud.LiftFace.Get();
+                const V To=Face&&Face->IsRegistered()?
+                    Face->GetComponentTransform().TransformPosition(Cloud.LiftPoint):Cloud.Center;
+                Cloud.Velocity=((To-Cloud.Center)/Cloud.Age).GetClampedToMaxSize(Cloud.Velocity.Size());
+                Cloud.LiftFace.Reset();
+            }
+        }
+        Cloud.Age+=Dt;
+        float T=Cloud.Age/Cloud.Life;
+        const float Fine=Cloud.Surge;
+        const double Roll=FMath::Sin(Cloud.Roll+T*9.);
+        const double Front=Fine*(1.-FMath::SmoothStep(1.3,3.8,double(Cloud.Age)));
+        // Fast air squeezed out at contact rolls upwards, then the
+        // rising powder joins the same crosswind as the falling rain.
+        // The foot of the wave outruns its crest. As the jet slows
+        // it rolls back over the low sheet and lifts a cap of powder.
+        const double Crest=FMath::SmoothStep(.12,1.06,double(Cloud.Age));
+        // The lip needs to sweep through fresh air to overturn. Once
+        // it has travelled a source diameter the full roll is possible.
+        // Deflected or stalled jets keep their previous entrainment.
+        const V FromJet=Cloud.Center;
+        double Turnover=0.;
+        if(Front>0.) {
+            // The shallow jet outruns its cap. While its horizontal
+            // pressure head exceeds the height above street grade, it
+            // spreads forward before rolling up. The slower, higher
+            // release can already rise behind it. Keep the powder in
+            // the sheet until drag or a wall arrests the outward flow.
+            const double Slip2=(Cloud.Velocity-Wind*.36).SizeSquared2D();
+            const double Head=2.*Tune.Gravity*FMath::Max(.0,Cloud.Center.Z);
+            const double RollFree=Head>=Slip2?1.:FMath::SmoothStep(.0,Slip2,Head);
+            Turnover=RollFree*FMath::SmoothStep(.0,2.*Cloud.Radius,Cloud.RollTravel);
+        }
+        const double Rise=Front*Crest*Turnover;
+        const V Current=Wind*(.29+.48*FMath::SmoothStep(32.,479.,Cloud.Center.Z))+
+            V(Roll*44,0,39+Roll*26-Fine*32+Rise*(264.+Roll*113.));
+        if(!Seated) {
+            Cloud.Velocity=FMath::VInterpTo(Cloud.Velocity,Current,Dt,1.08f-.58f*Front);
+            Cloud.Velocity.Z=FMath::Lerp(Cloud.Velocity.Z,Current.Z,1.-FMath::Exp(-1.6*Rise*Dt));
+            Cloud.Velocity.Z=FMath::Max(Cloud.Velocity.Z,(58.-Cloud.Center.Z)*3.1);
+        }
+        // A fracture vent can hit an intact return even when there
+        // is no collapse wave. The sideways flow continues and part
+        // of the normal kinetic energy feeds the rising sheet.
+        double Remaining=Seated?0.:Dt;
+        if(Remaining>0.) {
+            const FCollisionObjectQueryParams Walls(ECC_TO_BITFIELD(ECC_WorldStatic)|ECC_TO_BITFIELD(ECC_WorldDynamic));
+            for(int Bounce=0;Bounce<2;++Bounce) {
+                FHitResult Face;
+                const V To=Cloud.Center+Cloud.Velocity*Remaining;
+                const bool HitWall=World->LineTraceSingleByObjectType(Face,Cloud.Center,To,Walls)&&!Face.bStartPenetrating;
+                // Air expelled from a break meets the moving shoulder
+                // before it can expand into the street. Follow the first
+                // contact in the same interval as the wall trace.
+                const FCoreFlow* Blocker=nullptr;
+                double Stop=HitWall?Face.Time*Remaining:Remaining;
+                V Normal=V::ZeroVector;
+                for(const auto& Core:Cores) {
+                    const V Offset=Cloud.Center-Core.Centre+Core.Velocity*Remaining;
+                    const V Relative=Cloud.Velocity-Core.Velocity;
+                    const double Closing=-(Offset|Relative);
+                    if(Closing<=0.) continue;
+                    const double Gap=Offset.SizeSquared()-FMath::Square(Core.Radius);
+                    if(Gap>2.*Stop*Closing) continue;
+                    const double Discriminant=Closing*Closing-Relative.SizeSquared()*Gap;
+                    if(Discriminant<=0.) continue;
+                    const double Entry=FMath::Max(.0,Gap/(Closing+FMath::Sqrt(Discriminant)));
+                    if(Entry>=Stop) continue;
+                    Normal=(Offset+Relative*Entry).GetSafeNormal();
+                    Stop=Entry;
+                    Blocker=&Core;
+                }
+                if(Blocker) {
+                    Cloud.Center+=Cloud.Velocity*Stop;
+                    Remaining-=Stop;
+                    // A wall vent can open just inside a moving shoulder.
+                    // Start the deflected parcel at the contact surface,
+                    // unless solid masonry closes that side of the gap.
+                    const V CoreAtContact=Blocker->Centre-Blocker->Velocity*Remaining;
+                    const double Depth=Blocker->Radius-((Cloud.Center-CoreAtContact)|Normal);
+                    if(Depth>.01) {
+                        const V Rim=Cloud.Center+Normal*(Depth+.01);
+                        FHitResult Backing;
+                        if(!World->LineTraceSingleByObjectType(Backing,Cloud.Center,Rim,Walls)) Cloud.Center=Rim;
+                        else if(!Backing.bStartPenetrating) Cloud.Center+=Normal*FMath::Max(.0,double(Backing.Distance)-.01);
+                    } else Cloud.Center+=Normal*.01;
+                    const V Relative=Cloud.Velocity-Blocker->Velocity;
+                    const V Along=V::VectorPlaneProject(Relative,Normal);
+                    const V Tangent=Along.GetSafeNormal(1.e-6,V::VectorPlaneProject(Up,Normal).GetSafeNormal());
+                    Cloud.Velocity=Blocker->Velocity+Tangent*FMath::Sqrt(Along.SizeSquared()+.42*FMath::Square(Relative|Normal));
+                    continue;
+                }
+                if(!HitWall) break;
+                const V Out=Face.ImpactNormal;
+                const double Speed=-(Cloud.Velocity|Out);
+                if(Speed<=0.) break;
+                Cloud.Center=Face.ImpactPoint+Out*.25;
+                Cloud.Velocity+=Out*Speed;
+                const V Along=V::VectorPlaneProject(Up,Out).GetSafeNormal();
+                const double Lift=Cloud.Velocity|Along;
+                Cloud.Velocity+=Along*(FMath::Sqrt(Lift*Lift+.42*Speed*Speed)-Lift);
+                Remaining*=1.-Face.Time;
+                if(Remaining<=0.) break;
+            }
+        }
+        Cloud.Center+=Cloud.Velocity*Remaining;
+        if(Front>0.&&Dt>0.) {
+            const V Travel=Flat(Cloud.Center-FromJet-Wind*(.36*Dt));
+            Cloud.RollTravel+=Travel.Size2D();
+            Cloud.ArcTravel+=Travel;
+        }
+        return {T,Front,Crest,Turnover,Rise};
+    };
+    // Free parcels share the scene before the next solve. DepositAir
+    // publishes only non-colliding volumes. Keep lift transforms, floor
+    // materials and publication on the game thread in the original order.
+    TArray<FDustLeg,TInlineAllocator<256>> Paths;
+    if(Plumes.Num()>=64) {
+        Paths.SetNumUninitialized(Plumes.Num());
+        ParallelFor(TEXT("PowderTravel"),Plumes.Num(),16,[&](int32 i) {
+            if(Plumes[i].LiftFace.IsExplicitlyNull()) Paths[i]=FlyDust(Plumes[i]);
+        });
+    }
+    for(int32 i=0;i<Plumes.Num();++i) {
+        auto& Cloud=Plumes[i];
+        const FDustLeg Path=!Paths.IsEmpty()&&Cloud.LiftFace.IsExplicitlyNull()?Paths[i]:FlyDust(Cloud);
+        const float T=Path.LifeRatio,Fine=Cloud.Surge;
+        const double Front=Path.Front,Crest=Path.Crest,Turnover=Path.Turnover,Rise=Path.Rise;
+        // A fast ground jet entrains air along its path. Its leading
+        // billow grows as the sheet rolls up, before settling into the
+        // same wind-driven suspension as powder from higher floors.
+        const double RollUp=Front*FMath::SmoothStep(.04,1.08,double(Cloud.Age));
+        const double Diameter=Cloud.Radius*(FPlume::InitialWidth+2.24*FMath::Sqrt(T)+RollUp*1.03);
+        // Plume radius and vertical roll define a volume in centimetres.
+        // Optical depth is the integral of extinction along the view ray.
+        const double Radius=.5*Diameter;
+        constexpr double SourceAspect=.89;
+        // Even a small ground pulse starts as a shallow sheet.
+        // Strength governs expansion, powder and roll, while age
+        // controls how long the flow stays attached to the bed.
+        const double Skimming=Fine>0.f?Front/Fine:0.;
+        const double Height=SourceAspect+Rise*.92-Skimming*.58;
+        // The dust pushed through a fresh split is already airborne
+        // when the cores start to move. Denser vents fill sooner.
+        const double FillTime=(PowderFillSeconds-.214*Front)/FMath::Sqrt(Cloud.Fines);
+        const double Column=Cloud.Grains*FMath::SmoothStep(.0,FillTime,double(Cloud.Age))*(1.-T)*(1.-T*(1.-Fine*.66));
+        // The impact supplies powder. As the jet turns upward, the
+        // same powder occupies a taller cross section. Density already
+        // divides by radius below. DepositAir accounts for lateral spread.
+        // Ejection determines how much powder has entered the air.
+        // Keep that inventory in the shallower, denser sheet when
+        // there has not been enough travel to lift its crest.
+        const double Filled=SourceAspect+Front*(Crest*.92-.58);
+        const double Dilution=FMath::Min(Filled,FMath::Square(Cloud.Radius/Diameter)*SourceAspect)/Height;
+        // The swept bed already supplied the loose grains. Losing the
+        // pressure head changes their distribution, not their extinction.
+        const double Optical=Tune.DustDensity*Column*.122*Dilution;
+        if(Radius<3.) continue;
+        V Hub=Cloud.Center+Up*(.109*RollUp*Diameter*Turnover);
+        const double Vertical=Radius*Height;
+        double Stretch=Height,Density=Optical*100./Radius;
+        // Both fracture powder and a jet can outgrow their clearance above
+        // the street. Sample the live road or walk, including holes
+        // through to the subgrade. Loose bodies are PhysicsBody and
+        // cannot drag the floor up with them. Skip airborne powder.
+        const double Bottom=Hub.Z-Vertical;
+        // A bed below the hub retains at least half the vertical span,
+        // so a parcel below half the visibility threshold needs no trace.
+        if(2.*Density>MinimumAirDensity&&Bottom<90.&&Hub.Z>-90.&&Pavement) {
+            const V From(Hub.X,Hub.Y,FMath::Min(Hub.Z,90.));
+            const V To(Hub.X,Hub.Y,FMath::Max(Bottom,-90.));
+            FHitResult Bed;
+            if(World->LineTraceSingleByObjectType(Bed,From,To,FCollisionObjectQueryParams(ECC_WorldDynamic))&&
+               !Bed.bStartPenetrating&&Bed.ImpactNormal.Z>.5) {
+                auto* SurfaceBody=Bed.GetComponent();
+                if(IsPavement(SurfaceBody)) {
+                    // Hold the upper surface and both horizontal axes.
+                    // The inverse height change preserves the full
+                    // extinction column, including the buried portion.
+                    const double Half=.5*(Vertical+Hub.Z-Bed.ImpactPoint.Z);
+                    Stretch=Half/Radius;
+                    Density*=Vertical/Half;
+                    Hub.Z=Bed.ImpactPoint.Z+Half;
+                }
+            }
+        }
+        DepositAir(Hub,Radius,Density,
+            Cloud.Age,Cloud.Roll,Stretch,Cloud.Albedo,FLinearColor::Black,
+            Flat(Cloud.Velocity-Wind*.36)*Front,Cloud.ArcTravel*Front);
+    }
+    DrawFires(Dt);
+    for(const auto& Stream:Bursts) Stream.SprayCloud(*this);
+    for(int k=LitVolumes;k<Previous;k++) Air[k].Bounds->SetVisibility(false);
+    if((Stress||Demolition)&&LitVolumes&&Frame%12==0)
+        UE_LOG(LogTemp,Display,TEXT("Fog grid %.2f deposits %d suspended %d"),Time,LitVolumes,Plumes.Num());
+}
+
+void FStreet::Splatter(V P,V Velocity,double SourceSpan)
+{
+    // A cut supplies a finite swath. Scale wet dimensions together,
+    // keeping the ballistic paths and random draws independent of size.
+    constexpr float PoolWidth=61.f;
+    const float Fraction=float(FMath::Min(1.,SourceSpan/(PoolWidth*1.6)));
+    for(int i=0;i<30&&Spray.Num()<164;++i) {
+        V D=Velocity*.36+Random.VRand()*Random.FRandRange(85,490)+Up*175;
+        float R=Random.FRandRange(1.2,6)*Fraction;
+        // Publish the drop once with its final filter. The physics
+        // body is ready immediately, even during a fracture batch.
+        auto* M=PrepareShape(TEXT("Sphere"),TEXT("blood"),P,V(R,R,R*Random.FRandRange(1,3.8)),FRotationMatrix::MakeFromZ(D).Rotator());
+        M->SetCollisionProfileName(TEXT("PhysicsActor")); M->SetCollisionResponseToAllChannels(ECR_Ignore);
+        M->SetCollisionResponseToChannel(ECC_WorldDynamic,ECR_Block);
+        M->SetSimulatePhysics(true);
+        M->RegisterComponentWithWorld(World,FractureBatch);
+        M->SetPhysicsLinearVelocity(D);
+        Spray.Emplace(M,Random.FRandRange(.32,.93));
+    }
+    FHitResult H;
+    const FCollisionQueryParams Bed(SCENE_QUERY_STAT(BloodImpact),false);
+    World->LineTraceSingleByChannel(H,P+Up*45,P-Up*1000,ECC_Camera,Bed);
+    if(H.bBlockingHit&&H.ImpactNormal.Z>.78) {
+        for(int i=0;i<12;i++) {
+            FPart Mark; Mark.Kind=FPart::Stain; Mark.Finish=TEXT("blood");
+            V Offset=Flat(Random.VRand())*i*10;
+            FHitResult Ground;
+            World->LineTraceSingleByChannel(Ground,H.ImpactPoint+Offset+Up*17,H.ImpactPoint+Offset-Up*17,ECC_Camera,Bed);
+            if(!Ground.bBlockingHit||Ground.ImpactNormal.Z<.78) continue;
+            Mark.Center=Ground.ImpactPoint+Ground.ImpactNormal*(.14+i*.008);
+            float R=(i?Random.FRandRange(3,29):PoolWidth)*Fraction;
+            Mark.Size=V(R*(1.6+i*.155),R,.23);
+            Mark.Angle=FRotationMatrix::MakeFromZX(Ground.ImpactNormal,Velocity).Rotator();
+            Add(Mark);
+        }
+    }
+}
+
+// A pressure jet and its local spall cloud draw powder from the
+// impact, not from the point tens of centimetres above it where the
+// air starts rolling. Sample the contact once, before the piece breaks.
+static bool FloodedImpact(TConstArrayView<FFlood> Waves,V At)
+{
+    for(const auto& Wave:Waves) {
+        int Cell=Wave.CellAt(At);
+        if(Cell==INDEX_NONE) continue;
+        // A narrow wall occupies a whole cell to seal the flow solver.
+        // On this footprint use the closest open face within one grid
+        // interval. Never search through a dry cell or across a corner.
+        if(Wave.Bed[Cell]>=1499.f) {
+            const int Middle=Cell;
+            double Best=FMath::Square(FFlood::Width);
+            for(int K:{Middle-1,Middle+1,Middle-FFlood::N,Middle+FFlood::N}) {
+                if(K<0||K>=FFlood::Cells||FMath::Abs(K%FFlood::N-Middle%FFlood::N)>1||Wave.Bed[K]>=1499.f) continue;
+                const double Gap=V::DistSquared2D(At,Wave.AtCell(K));
+                if(Gap<Best) {Best=Gap;Cell=K;}
+            }
+        }
+        if(Wave.Bed[Cell]<1499.f&&Wave.H[Cell]>1.f&&Wave.Bed[Cell]+Wave.H[Cell]>At.Z) return true;
+    }
+    return false;
+}
+
+void FStreet::ProcessContacts(float Dt)
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_Street_ProcessContacts);
+    // Keep every new collision body available to the following hits.
+    // Publish its scene proxy with the surviving pieces at scope exit.
+    // Exit in reverse order. Time only the existing proxy batch destructor
+    // after the fracture guard and all the contact temporaries are gone.
+    double ProxyStart=0.;
+    ON_SCOPE_EXIT { if(Stress) Cost.ProxyClose+=FPlatformTime::Seconds()-ProxyStart; };
+    FRegisterComponentContext Registration(World);
+    ON_SCOPE_EXIT { if(Stress) ProxyStart=FPlatformTime::Seconds(); };
+    TGuardValue<FRegisterComponentContext*> BatchScope(FractureBatch,&Registration);
+    for(int i=Spray.Num()-1;i>=0;i--) if((Spray[i].Value-=Dt)<0) {
+        Spray[i].Key->DestroyComponent(); Spray.RemoveAtSwap(i);
+    }
+    for(int i=Fresh.Num()-1;i>=0;i--) {
+        auto* Body=Fresh[i];
+        auto& Part=Parts[Body];
+        Part.Wear=FMath::Min(1.f,Part.Wear+Dt*(1.94f+Wet*1.12f));
+        double Fill=FMath::SmoothStep(0.,1.,double(Part.Wear));
+        Body->SetWorldScale3D(V(.27+.73*Fill,.27+.73*Fill,1));
+        if(Part.Wear>=1.f) Fresh.RemoveAtSwap(i);
+    }
+    FailureFront();
+    FragmentDt=Dt;
+    if(Stress) Cost.Hits+=Contacts.Num();
+    DustStep(Dt);
+    auto Pending=MoveTemp(Contacts);
+    // A walking capsule is kinematic. Pay the person before another
+    // contact fractures the span or the chassis absorbs collision work.
+    // Once down, the ten dynamic bones receive their own Chaos reports.
+    for(auto& Fall:Pending) {
+        if(Fall.Approach<=0.) continue;
+        auto* Capsule=Cast<UCapsuleComponent>(Fall.Hit.GetComponent());
+        if(!Capsule||Capsule->IsSimulatingPhysics()) continue;
+        auto* Slab=Fall.Object;
+        const auto* Span=Parts.Find(Slab);
+        const bool Vehicle=Coachwork.Contains(Slab);
+        const bool Core=Slab==Player.Body||Slab==Rival.Body||Slab==Scout.Body;
+        if(!IsValid(Slab)||(!Core&&!Vehicle&&(!Span||Span->Kind!=FPart::FallingSpan))) continue;
+        auto* Walker=Crowd.FindByPredicate([Capsule](const FPedestrian& P){return P.Body==Capsule;});
+        if(!Walker||Walker->Escaped) continue;
+        const V At=Fall.Hit.ImpactPoint;
+        const V Into=-Fall.Hit.ImpactNormal;
+        const double Arrival=Fall.Approach;
+        const double Closing=Arrival-(Walker->WalkStep|Into)/FMath::Max(.0001,double(Dt));
+        if(Vehicle||Core||!Span->HasWindows()) Fall.Approach=0.;
+        if(Walker->Down||Closing<=0.) continue;
+        const FPointCompliance Response(Slab,At,Into);
+        const double NormalImpulse=FMath::Abs(Fall.Impulse|Into);
+        const double Mass=64.-Walker->LostKg();
+        const double Delivered=FMath::Min(NormalImpulse,Closing/(Response.InverseMass+1./Mass));
+        const double Transfer=Delivered/Mass;
+        // A body panel only sees the work of the coupled impact. Even
+        // below knockdown speed the walker is not an immovable wall.
+        if(Vehicle) {
+            Fall.Approach=Closing;
+            Fall.Impulse=-Into*Delivered;
+        }
+        const bool Knockdown=Transfer>=Tune.KnockdownSpeed;
+        if(!Knockdown&&(!Core||Into.Z>=-.51||
+            At.Z<Capsule->GetComponentLocation().Z+Capsule->GetScaledCapsuleHalfHeight_WithoutHemisphere()||
+            (!Walker->Soles[0].Support.IsValid()&&!Walker->Soles[1].Support.IsValid()))) continue;
+        // The event may include static weight and reactions elsewhere.
+        // Return at most the lost speed at this point, and never let it
+        // overtake the struck body. Preserve spin on off-centre hits.
+        const double Remaining=FMath::Max(0.,Slab->GetPhysicsLinearVelocityAtPoint(At)|Into);
+        const double Stopped=FMath::Min(NormalImpulse,(Arrival-Remaining)/Response.InverseMass);
+        // A planted walker cannot support an overhead core if even the
+        // stopped vertical impulse exceeds the standing knockdown budget.
+        // Transfer only the coupled speed. This loss of footing cannot cut.
+        if(!Knockdown&&-Into.Z*Stopped<Mass*Tune.KnockdownSpeed) continue;
+        const double Restore=Stopped-Delivered;
+        if(Restore>0.) {
+            Slab->SetPhysicsLinearVelocity(Into*(Restore/Slab->GetMass()),true);
+            Slab->SetPhysicsAngularVelocityInRadians(Response.Spin*Restore,true);
+        }
+        Fall.Impulse=-Into*Delivered;
+        if(Knockdown) Injure(*Walker,Into*Transfer,At,EKick::Transferred);
+        else Injure(*Walker,Into*Transfer,{},EKick::Transferred);
+    }
+    TSet<UPrimitiveComponent*> Used;
+    bool HeardStone=false;
+    auto Animal=[&](UPrimitiveComponent* C)->FCreature* {
+        return !C?nullptr:C==Player.Body?&Player:C==Rival.Body?&Rival:C==Scout.Body?&Scout:nullptr;
+    };
+    // A pin on a surviving jamb follows the masonry through the recook.
+    auto ReplacePanes=[&](UPrimitiveComponent* Shell,const FPart& FramePart,V Travel,V Turn) {
+        const FFractureBond SashAnchor(*this,Shell);
+        Remove(Shell);
+        auto* Open=Add(FramePart,Travel,Turn);
+        SashAnchor.Transfer(*this,FramePart);
+        CaptureRelease(MakeArrayView(&Open,1));
+        return Open;
+    };
+    TArray<UPrimitiveComponent*,TInlineAllocator<4>> OpenBays;
+    // Both a falling course and a loose surround can open a bed
+    // without severing the frame. Use the actual turning shell and
+    // project out of any missing window onto the fired face.
+    auto ShedCourses=[&](UPrimitiveComponent* Shell,const FPart& Piece,const FHitResult& Strike,double Shock,int PriorBeds) {
+        const int Opened=CrumbledBeds(Piece,Tune)-PriorBeds;
+        if(Opened<=0) return;
+        FPart Panel=Piece;
+        Panel.Center=Shell->GetComponentLocation();
+        Panel.Angle=Shell->GetComponentRotation();
+        const V Joint=Panel.SpallSite(Strike.ImpactPoint,Panel.WindowFrame());
+        const V Flow=Shell->GetPhysicsLinearVelocityAtPoint(Joint);
+        const double Slip=FMath::Min(Shock,FMath::Sqrt(2.*Tune.Gravity*Panel.CourseHeight()));
+        ShedBed(Joint,Panel.Angle.Quaternion(),Flow,Slip,Opened);
+        if(Review&&Piece.Kind==FPart::FallingSpan) UE_LOG(LogTemp,Display,TEXT("Mortar release %.3f beds %d wear %.3f speed %.1f height %.1f"),
+            Time,Opened,Piece.Wear,Slip,Joint.Z);
+    };
+    // The pane can fail before the mortar both in flight and in a pile.
+    // Use the contact work at the rim even when the centre keeps moving.
+    auto ShedPanes=[&](UPrimitiveComponent* Shell,FPart& Piece,const FHitResult& Strike,double Shock) {
+        if(!Piece.GlazedBays||!Piece.HasWindows()||Shock<Tune.GlassShock) return false;
+        FPart FramePart=Piece;
+        FramePart.Center=Shell->GetComponentLocation();
+        FramePart.Angle=Shell->GetComponentRotation();
+        TArray<FPart> Panes;
+        FramePart.WindowFrame(&Panes);
+        const V Turn=Shell->GetPhysicsAngularVelocityInRadians();
+        FramePart.GlazedBays&=FramePart.IntactGlass(Panes,Strike.ImpactPoint,Turn,Shock,Tune.GlassShock);
+        const uint8 BrokenGlass=Piece.GlazedBays&~FramePart.GlazedBays;
+        if(!BrokenGlass) return false;
+        const V Travel=Shell->GetPhysicsLinearVelocity();
+        for(const auto& Pane:Panes) if(Pane.GlazedBays&BrokenGlass) {
+            const V Flow=Travel+(Turn^(Pane.Center-FramePart.Center));
+            Eject(Pane.Center,Flow+Strike.ImpactNormal*155.,13,ESpall::Glass);
+        }
+        Used.Add(Shell);
+        if(FramePart.Kind==FPart::Loose) {
+            // Later bearing reactions in this solve still address Shell.
+            // Spend the pane now so a sill fracture cannot shed it twice.
+            Piece.GlazedBays=FramePart.GlazedBays;
+            OpenBays.Add(Shell);
+            return true;
+        }
+        // FailureFront measures displacement from the original bearing.
+        const V Seat=Piece.Center;
+        auto* Open=ReplacePanes(Shell,FramePart,Travel,Turn);
+        Parts.FindChecked(Open).Center=Seat;
+        if(Review||Stress) UE_LOG(LogTemp,Display,TEXT("Sash released in flight %.2f shock %.1f height %.1f"),Time,Shock,FramePart.Center.Z);
+        return true;
+    };
+    // The static solver applied the full reaction to the striker.
+    // Once the fasteners give, the released mass can only absorb a
+    // reduced fraction. Restore the remaining normal impulse.
+    auto RetainedShare=[](UPrimitiveComponent* Fixture,UPrimitiveComponent* Other,V At,V Impulse) {
+        // The end of a freed branch can spin about its own centre.
+        // Match the speed at the contact, including that rotation.
+        const FPointCompliance Response(Fixture,At,Impulse.GetSafeNormal());
+        return 1./(1.+Other->GetMass()*Response.InverseMass);
+    };
+    auto ReleaseFixture=[&](UPrimitiveComponent* Fixture,UPrimitiveComponent* Other,V At,V Impulse) {
+        if(!IsValid(Other)||!Other->IsSimulatingPhysics()) return 1.;
+        const double Ratio=RetainedShare(Fixture,Other,At,Impulse);
+        Other->AddImpulseAtLocation(Impulse*(1.-Ratio),At);
+        Fixture->AddImpulseAtLocation(Impulse*Ratio,At);
+        return Ratio;
+    };
+    // A held shoulder takes several solver receipts per game frame.
+    // Keep their centre of pressure and net normal load. A sharp
+    // arrest already drives the tissue and owns that whole response.
+    struct FSidePress {
+        FCreature* AnimalBody;
+        V Centre=V::ZeroVector,Reaction=V::ZeroVector,Incoming=V::ZeroVector;
+        double Weight=0.;
+        bool Struck=false;
+    };
+    FSidePress Flanks[]={{&Player},{&Rival},{&Scout}};
+    auto LoadFlank=[](FCreature& G,V Contact,V Normal,double Lost,bool Broken) {
+        const FTransform& SkinFrame=G.Hide->GetComponentTransform();
+        const V Axis=SkinFrame.InverseTransformVectorNoScale(-Normal);
+        const V Mid(0,0,1.02);
+        const V ToSurface=SkinFrame.InverseTransformPosition(Contact)-Mid;
+        const V Patch=Mid+ToSurface.GetSafeNormal(.07,Axis)*.9;
+        G.Tissue.Strike(Patch,Axis,FMath::Min(Broken?21.:15.8,Lost*.014));
+        return Patch;
+    };
+    FLampDebris FreedLamps;
+    TArray<UPrimitiveComponent*,TInlineAllocator<2>> FreedCanopies;
+    TArray<TPair<UPrimitiveComponent*,V>,TInlineAllocator<2>> TornBays;
+    TArray<UPrimitiveComponent*,TInlineAllocator<2>> FreedBrackets;
+    for(int Report=0;Report<Pending.Num();++Report) {
+        auto& [M,H,J,Approach,CrushJ,PressFold,LandingPads,Descent]=Pending[Report];
+        auto* Part=Parts.Find(M);
+        if(!IsValid(M)) continue;
+        // Contacts already groups the manifold per opposing body and
+        // solver step. A second bearing can still load an unbroken web.
+        // Keep the first strike's effects and damage to its target single.
+        const bool LaterBlow=Used.Contains(M);
+        if(LaterBlow&&(!Part||Part->Kind!=FPart::Loose||Approach<=0.||
+            ((Part->BendLimit==DBL_MAX||!Part->Masonry())&&!Displays.Contains(M)))) continue;
+        if(CrushJ>0.) {
+            if(Part) CrushProduct(CastChecked<Skin>(M),*Part,H.ImpactNormal,CrushJ,PressFold);
+            continue;
+        }
+        // Either side of the solved pair may arrive first. Resolve the
+        // bracket before the shoulder uses the static stopping impulse.
+        FCreature* Landed=Animal(M);
+        auto* FittingBody=Landed?H.GetComponent():M;
+        const auto* FittingPart=Landed?Parts.Find(FittingBody):Part;
+        if(FittingPart&&FittingPart->Kind==FPart::Prop&&FittingPart->CanopyFitting()&&
+           IsValid(FittingBody)&&!Used.Contains(FittingBody)) {
+            // The centre of pressure sets the bending moment at the
+            // fasteners. Keep opposing loads separate. On release
+            // restore all components of the lost impulse, including
+            // lateral speed on a glancing blow to a diagonal brace.
+            double Total[2]{};
+            V Moment[2]{};
+            for(const auto& Load:Pending) if(Load.Object==FittingBody) {
+                const int Face=Load.Impulse.Z>0.;
+                const double Push=FMath::Abs(Load.Impulse.Z);
+                Total[Face]+=Push;
+                Moment[Face]+=Load.Hit.ImpactPoint*Push;
+            }
+            for(int Face=0;Face<2;Face++) if(Total[Face]>0.) {
+                const double Down=(Face?-1.:1.)*Total[Face]/FMath::Max(.0001,double(Dt));
+                const V At=Moment[Face]/Total[Face];
+                if(Review&&Down>5000.) UE_LOG(LogTemp,Display,TEXT("Canvas bearing %.3f %.1f N from %s at %s"),
+                    Time,Down*.01,*GetNameSafe(Landed?M:H.GetComponent()),*At.ToCompactString());
+                if(!LoadCanopy(FittingBody,At,Down)) continue;
+                FreedCanopies.Add(FittingBody);
+                double SeamWork=Tune.CanvasTear;
+                V TearAt=V::ZeroVector;
+                for(const auto& Load:Pending) if(Load.Object==FittingBody) {
+                    auto* Striker=Load.Hit.GetComponent();
+                    const double Kept=ReleaseFixture(FittingBody,Striker,Load.Hit.ImpactPoint,Load.Impulse);
+                    if(!FittingPart->FabricCanopy()||Load.Approach<=0.||!IsValid(Striker)) continue;
+                    const auto* SeamDriver=Striker->GetBodyInstance();
+                    if(!SeamDriver||!SeamDriver->IsInstanceSimulatingPhysics()) continue;
+                    // Bound each independent strike by the kinetic energy
+                    // available at the point, after the bracket refund.
+                    const double Arrest=FMath::Abs(Load.Impulse|Load.Hit.ImpactNormal)*Kept;
+                    const double OtherKg=PointMass(*SeamDriver,Load.Hit.ImpactPoint,Load.Hit.ImpactNormal);
+                    const double ClothKg=PointMass(FittingBody->BodyInstance,Load.Hit.ImpactPoint,Load.Hit.ImpactNormal);
+                    if(!(OtherKg>0.&&ClothKg>0.)) continue;
+                    const double Budget=Load.Approach*OtherKg*ClothKg/(OtherKg+ClothKg);
+                    const double Work=.00005*FMath::Min(Arrest,Budget)*Load.Approach;
+                    if(Work>SeamWork) {SeamWork=Work;TearAt=Load.Hit.ImpactPoint;}
+                }
+                if(SeamWork>Tune.CanvasTear) TornBays.Emplace(FittingBody,TearAt);
+                break;
+            }
+            Used.Add(FittingBody);
+            if(!Landed) continue;
+        }
+        // Both sides received this impulse in Chaos. Processing one side
+        // may already have destroyed its component. Its opposite still
+        // has to absorb its own share of the impact.
+        const bool Gone=!IsValid(H.GetComponent());
+        const bool Vehicle=Coachwork.Contains(M);
+        if(Gone&&!Vehicle&&(!Part||(Part->Kind!=FPart::Loose&&Part->Kind!=FPart::FallingSpan))) continue;
+        if(Landed) {
+            // ReleaseFixture has already paid both rigid bodies. Only
+            // the part the panel kept can twist or injure the animal.
+            if(FreedCanopies.Contains(H.GetComponent()))
+                J*=RetainedShare(H.GetComponent(),M,H.ImpactPoint,J);
+            // Both reports of a solved pair share Chaos's impulse. The
+            // normal already points into the body receiving this report.
+            if((J|H.ImpactNormal)<.0) J=-J;
+            // A cross-street line is a flexible support whether it is
+            // struck by the belly or pulled by the adhesive pad. Chaos
+            // has already delivered the impulse of a rigid obstacle.
+            // When the clips tear, return the part they cannot carry.
+            const double Step=FMath::Max(.0001,double(Dt));
+            if(PullWire(H.GetComponent(),H.Item,-J/Step)) {
+                const V Excess=J-J.GetClampedToMaxSize(Tune.CableLimit*100000.*Step);
+                M->AddImpulseAtLocation(-Excess,H.ImpactPoint);
+                J-=Excess;
+            }
+            // The solver has stopped the animal against a fixed light.
+            // Pay for the socket once, then match the velocity of the
+            // struck point on the moving section, including rotation.
+            double Through=1.;
+            bool PaidSocket=false;
+            if(const int* Id=SignalParts.Find({H.GetComponent(),H.Item})) {
+                auto& Signal=Crossings[*Id];
+                if(Signal.Lamp) {
+                    const double Work=.00005*FMath::Square(J|H.ImpactNormal)/M->GetMass();
+                    if(Work>160.) {
+                        PaidSocket=true;
+                        const double Force=Work/15000.;
+                        const double Left=Signal.LoadSocket(H.ImpactPoint,Force,Tune.MastBreak);
+                        Dirty=true;
+                        if(Signal.Wear>=Tune.MastBreak) {
+                            Through=FMath::Sqrt(Left/Force);
+                            DisconnectSignal(Signal,true,false,V::ZeroVector,false,&FreedLamps);
+                            if(TitanRun) UE_LOG(LogTemp,Display,TEXT("Streetlight released %.2f work %.1f J at %s"),
+                                Time,Work,*H.ImpactPoint.ToCompactString());
+                        }
+                    }
+                } else if(Signal.ArmBegin!=INDEX_NONE&&Signal.Slots.IndexOfByPredicate([&](const auto& Piece){
+                    return Piece.Key==H.GetComponent()&&Piece.Value==H.Item;
+                })>=Signal.ArmBegin) {
+                    // Contacts combines manifolds per solver time. A stop
+                    // against the same fixed instance can span substeps.
+                    // Keep the line of action and each striker separate.
+                    const V StopAxis=J.GetSafeNormal();
+                    double PulseWeight=J.Size();
+                    for(int i=Report+1;i<Pending.Num();++i) {
+                        auto& Next=Pending[i];
+                        if(!Next.Object) continue;
+                        if(Next.Object!=M) break;
+                        if(Next.Hit.GetComponent()!=H.GetComponent()||Next.Hit.Item!=H.Item) continue;
+                        const V Pulse=(Next.Impulse|Next.Hit.ImpactNormal)<0.?-Next.Impulse:Next.Impulse;
+                        if(!V::Coincident(StopAxis,Pulse.GetSafeNormal())) break;
+                        const double Weight=Pulse.Size();
+                        PulseWeight+=Weight;
+                        H.Location=H.ImpactPoint=FMath::Lerp(V(H.ImpactPoint),V(Next.Hit.ImpactPoint),Weight/PulseWeight);
+                        J+=Pulse;
+                        Next.Object=nullptr;
+                    }
+                    const V PriorRate=Signal.AngularRate;
+                    const auto Exchange=Signal.StrikeArm(H.ImpactPoint,-J,M->GetMass());
+                    if(!Exchange.Refund.IsNearlyZero()) M->AddImpulseAtLocation(Exchange.Refund,H.ImpactPoint);
+                    J+=Exchange.Refund;
+                    if(Exchange.Work>160.) {
+                        PaidSocket=true;
+                        const double Left=Signal.LoadSocket(H.ImpactPoint,Exchange.Work/15000.,Tune.MastBreak);
+                        Dirty=true;
+                        if(Signal.Wear>=Tune.MastBreak) {
+                            const FSocketRelease Shear{-J,PriorRate,15000.*Left};
+                            DisconnectSignal(Signal,true,false,V::ZeroVector,false,nullptr,&Shear);
+                        }
+                    }
+                    if(ControlRun) UE_LOG(LogTemp,Display,TEXT("Signal strike %d returned %.2f work %.1f J"),
+                        Frame-48,Exchange.Refund.Size(),Exchange.Work);
+                }
+            }
+            if(!FreedLamps.IsEmpty()) if(auto* Loose=FreedLamps.FindRef({H.GetComponent(),H.Item})) {
+                const double Share=ReleaseFixture(Loose,M,H.ImpactPoint,-J*Through);
+                J*=1.-Through*(1.-Share);
+            }
+            double HeldFraction=0.;
+            if(auto* Branch=SnapFork(H.GetComponent(),H.ImpactPoint,-J/Step,&HeldFraction)) {
+                const double LooseShare=ReleaseFixture(Branch,M,H.ImpactPoint,-J*(1.-HeldFraction));
+                const double Share=HeldFraction+(1.-HeldFraction)*LooseShare;
+                if(ControlRun) UE_LOG(LogTemp,Display,TEXT("Branch impulse %d arrest %.2f returned %.2f Ns"),
+                    Frame-48,J.Size()*.01*Share,J.Size()*.01*(1.-Share));
+                J*=Share;
+            }
+            const auto* Fixture=Parts.Find(H.GetComponent());
+            // Later substeps in this batch were solved against the same
+            // fixed bracket. Share their impulses at their own contacts.
+            if(FreedBrackets.Contains(H.GetComponent()))
+                J*=ReleaseFixture(H.GetComponent(),M,H.ImpactPoint,-J);
+            else if(Fixture&&(Fixture->FireEscape()||Fixture->ShopSign()||Fixture->Finish==TEXT("compressor"))&&Fixture->Kind==FPart::Prop) {
+                const double Pressure=J.Size()/FMath::Max(.0001,double(Dt));
+                if(LoadCanopy(H.GetComponent(),H.ImpactPoint,Pressure)) {
+                    FreedBrackets.Add(H.GetComponent());
+                    const V Reaction=(J|H.ImpactNormal)>0.?-J:J;
+                    const double Share=ReleaseFixture(H.GetComponent(),M,H.ImpactPoint,Reaction);
+                    if(TitanRun&&Fixture->ShopSign()) UE_LOG(LogTemp,Display,TEXT("Sign bracket released %.2f load %.1f N at %s"),
+                        Time,Pressure*.01,*H.ImpactPoint.ToCompactString());
+                    J*=Share;
+                }
+            }
+            if((ControlRun||MasonryRun||TitanRun)&&Landed==&Player&&J.Size()>4400.) {
+                const auto* Block=Parts.Find(H.GetComponent());
+                UE_LOG(LogTemp,Display,TEXT("Contact at %d with %s slot %d at %s impulse %s normal %s"),
+                    Frame-48,Block?*Block->Finish:*GetNameSafe(H.GetComponent()),H.Item,
+                    *H.ImpactPoint.ToCompactString(),*J.ToCompactString(),*H.ImpactNormal.ToCompactString());
+            }
+            if(SidewalkRun&&Landed==&Player) {
+                auto* Obstacle=Parts.Find(H.GetComponent());
+                if(Obstacle&&Obstacle->Kind==FPart::Timber) UE_LOG(LogTemp,Display,
+                    TEXT("Player struck standing tree %.2f at %s, impulse %.1f Ns"),Time,*H.ImpactPoint.ToCompactString(),J.Size()*.01);
+            }
+            double Stop=FMath::Abs(J.Z)/FMath::Max(1.f,M->GetMass());
+            // A second blow from the now loose branch or fixture still
+            // turns an airborne animal. Apply the same sensitivity to
+            // that measured impulse as to the initial yielding blow.
+            const bool FeetClear=LandingPads.IsSet()?LandingPads.GetValue()==0:Landed->Plants.IsEmpty();
+            const bool FreeFall=FeetClear&&!(Landed==&Player&&Strand.Climbing);
+            const bool CoreStop=Landed->UsesPads()&&!Landed->Curl&&!Landed->Squeeze&&
+                !(Landed==&Rival&&Counter.Turning())&&J.SizeSquared()>FMath::Square(M->GetMass()*FCreature::CoreStopSpeed(FreeFall||HeldFraction>0.));
+            if(CoreStop) {
+                // Use the impulse remaining after a fastener or branch
+                // yields. The core has already changed linear velocity.
+                // A planted hand can move the centre of pressure well
+                // away from the contact on the collision sphere.
+                const V Change=J/M->GetMass();
+                const double Radius=Landed->FreeRadius();
+                V BalanceArm=H.ImpactPoint-Landed->Pos();
+                V SupportArm=V::ZeroVector;
+                double Total=0.;
+                for(const auto& Leg:Landed->Plants) {
+                    if(!Leg.Floor.IsValid()||Leg.Index<6||Leg.Index>=10) continue;
+                    if(LandingPads.IsSet()&&!(LandingPads.GetValue()&(1<<Leg.Index))) continue;
+                    const double Weight=FMath::Max(.0,Leg.Normal|Change)*Landed->PlantShare(Leg.Index);
+                    Total+=Weight;
+                    SupportArm+=(Leg.Point-Landed->Pos())*Weight;
+                }
+                if(Total>0.) BalanceArm=FMath::Lerp(BalanceArm,SupportArm/Total,.68);
+                // The heavy shoulder girdle sits ahead of the sphere.
+                const auto& Surface=Landed->Hide->GetComponentTransform();
+                // The torso can hang sideways or head down. Use its
+                // actual mass offset in flight, not the camera heading.
+                BalanceArm-=Radius*(FreeFall?Surface.TransformVectorNoScale(V(.18,0.,.13)):
+                    .18*Landed->Facing+.13*Up);
+                // Use the physical sphere's moment about the impact
+                // axis. m*r^2 is the inertia of a hoop and suppresses
+                // much of the actual recoil. Chaos includes SpinInertia.
+                const V Torque=BalanceArm^J;
+                const V Axis=Torque.GetSafeNormal();
+                const double Inertia=Axis|M->ScaleByMomentOfInertia(Axis);
+                const V Twist=(Torque/FMath::Max(1.,Inertia)).GetClampedToMaxSize(6.6);
+                Landed->TurnBody(Twist);
+                if(FreeFall) {
+                    // The struck girdle changes course with the core.
+                    // The opposite girdle still carries the incoming
+                    // velocity. Let the spine spring arrest this motion.
+                    const V Offset=Surface.InverseTransformPosition(H.ImpactPoint)-Up;
+                    const V Carry=Surface.InverseTransformVectorNoScale(-Change)/Radius;
+                    const double Front=FMath::SmoothStep(-.56,.54,Offset.X);
+                    Landed->HipRate+=(Carry*(Front*.94)).GetClampedToMaxSize(7.);
+                    // TurnBody rolls and pitches the trunk. Apply yaw
+                    // around the hanging shoulder so that it does not
+                    // stay locked to the view through a sideways hit.
+                    if(Landed==&Player) Strand.TurnRate.Z+=FMath::RadiansToDegrees(Twist.Z);
+                }
+                // The first yielding branches can slow a limb before
+                // the main landing impulse. Propagate that local
+                // compression from the hit, even on a glancing blow.
+                // Larger stops and ordinary tread contacts are handled
+                // by the landing and side-impact paths below.
+                if(FeetClear&&Stop<242.&&
+                    (H.ImpactNormal.Z>=.51||HeldFraction>0.)) {
+                    const V ToHit=Surface.InverseTransformPosition(H.ImpactPoint)-Up;
+                    const V Direction=Surface.InverseTransformVectorNoScale(-Change.GetSafeNormal());
+                    const V Patch=Up+ToHit.GetSafeNormal(1.e-6,Direction)*.86;
+                    Landed->Tissue.Strike(Patch,Direction,FMath::Min(7.5,Change.Size()/Radius*2.7));
+                }
+                const double SwingSpeed=Landed->SwingFeet(LoadScan(Landed->Anatomy)[0],-Change,-Twist.Z,Time,false);
+                if(H.ImpactNormal.Z>.51&&Stop>245.) {
+                    const V Carry=Flat(M->GetPhysicsLinearVelocity()-Change);
+                    const V Tip=Twist^Up;
+                    Landed->CatchStep(Carry+Tip*(Radius*.58)+Up*Stop);
+                }
+                if((ControlRun||MasonryRun)&&Landed==&Player) UE_LOG(LogTemp,Display,TEXT("Impact rotation %d change %.2f omega %.2f free heel %.2f supports %d"),
+                    Frame-48,Change.Size(),Twist.Size(),SwingSpeed,Landed->Plants.Num());
+            }
+            if(Landed->Curl>.38f&&FMath::Abs(H.ImpactNormal.Z)<.46) {
+                const V Out=Dir(H.ImpactNormal);
+                const double SpeedLost=FMath::Abs(J|Out)/FMath::Max(1.f,M->GetMass());
+                if(SpeedLost>307.) {
+                    const V Axis=Landed->Hide->GetComponentQuat().UnrotateVector(-Out);
+                    Landed->Tissue.Strike(Up+Axis*.86,Axis,FMath::Min(21.,SpeedLost*.014));
+                    Landed->Load=FMath::Max(Landed->Load,.83f);
+                    // Chaos has already exchanged momentum with a car.
+                    // Its own contact below pays for the crush once.
+                    if(!Coachwork.Contains(H.GetComponent())) {
+                        M->AddImpulse(Out*(FMath::Min(1290.,SpeedLost)*Landed->Curl*.58),NAME_None,true);
+                        const double Work=.5*M->GetMass()*FMath::Square(SpeedLost*.01);
+                        if(!PaidSocket) Impact(H,-Out*SpeedLost,FMath::Min(1.38,Work/15000.),M->GetMass());
+                    }
+                    Used.Add(M);
+                    Sound(TEXT("land1"),H.ImpactPoint);
+                    continue;
+                }
+            }
+            // The solver has already changed the core's velocity. Even
+            // when the wall breaks, apply the arrest to the same patch
+            // of flesh and give the planted legs one chance to brace.
+            if(FMath::Abs(H.ImpactNormal.Z)<.46) {
+                const double SpeedLost=FMath::Abs(J|H.ImpactNormal)/FMath::Max(1.f,M->GetMass());
+                const double Work=.5*M->GetMass()*FMath::Square(SpeedLost*.01);
+                const double Threshold=Landed->Form==2?9200.:double(Tune.CrushWork);
+                auto* Obstacle=H.GetComponent();
+                // A fixed surface can arrest the planted stride without
+                // breaking. Carry the same resolved stop from the swinging
+                // limbs to the shoulder and hips before a recovery step.
+                const bool TreadStop=CoreStop&&!Landed->Plants.IsEmpty();
+                // A drive under rubble can take the brittle cover off a
+                // support without crushing its centre. Static loads can
+                // produce a large solver impulse without any closing work.
+                const bool Cramped=Landed->Squeeze>0.f||Landed->Trapped;
+                const auto* Pier=Cramped&&Approach>0.&&Work<=Threshold?Parts.Find(Obstacle):nullptr;
+                const double DriveSpeed=Pier?FMath::Min(SpeedLost,Approach):SpeedLost;
+                const double DriveWork=Pier?.00005*M->GetMass()*DriveSpeed*DriveSpeed:Work;
+                const double CoverLimit=20400.;
+                const bool Spall=Pier&&(Pier->Kind==FPart::Column||Pier->Kind==FPart::Pier)&&
+                    DriveWork>CoverLimit*Tune.ChipThreshold(*Pier);
+                const bool SteadyPress=SpeedLost>0.&&!Cramped&&!Landed->Curl&&Landed->UsesPads()&&
+                    (Approach>0.||!Landed->Plants.IsEmpty())&&!(Landed==&Rival&&Counter.Turning());
+                const bool FixedSurface=(Work>Threshold||TreadStop||Spall||SteadyPress)&&Obstacle&&!Obstacle->IsSimulatingPhysics()&&
+                    (Buildings.Contains(Obstacle)||Parts.Contains(Obstacle));
+                const bool Crush=(Work>Threshold||Spall)&&FixedSurface;
+                const bool SideTransfer=TreadStop&&FixedSurface;
+                const bool Brace=SpeedLost>179.&&Landed->Curl<=.38f&&
+                    Obstacle!=Player.Body&&Obstacle!=Rival.Body&&Obstacle!=Scout.Body;
+                auto& Flank=Flanks[Landed==&Player?0:Landed==&Rival?1:2];
+                if(Crush||Brace||SideTransfer) {
+                    Flank.Struck=true;
+                    const V Recoil=H.ImpactNormal*SpeedLost;
+                    const V Patch=LoadFlank(*Landed,H.ImpactPoint,H.ImpactNormal,SpeedLost,Crush);
+                    const double Arrest=FMath::SmoothStep(179.,928.,SpeedLost);
+                    Landed->Load=FMath::Max(Landed->Load,Crush?.89f:float(.67*Arrest));
+                    if(Brace||SideTransfer) {
+                        if(Brace) Landed->CatchStep(Recoil);
+                        if(Landed->UsesPads()&&!Landed->Plants.IsEmpty()) {
+                            const double Back=FMath::Max(0.,-(Recoil|Landed->Facing));
+                            Landed->HipRate.X=FMath::Max(-13.,Landed->HipRate.X-.78*Back/Landed->FreeRadius());
+                            // A side stop catches the ribs first. Let
+                            // the planted hips carry their lateral speed
+                            // until the regular spine spring arrests it.
+                            const double Across=Recoil|(Up^Landed->Facing);
+                            Landed->HipRate.Y-=FMath::Clamp(Across/Landed->FreeRadius(),-7.,7.);
+                        }
+                        if(Landed==&Player) Shake=FMath::Max(Shake,float(.117*Arrest));
+                    }
+                    if(SpeedLost>518.&&!Crush) Sound(TEXT("land1"),H.ImpactPoint,.58f);
+                    if((SidewalkRun||TitanRun)&&Landed==&Player) UE_LOG(LogTemp,Display,
+                        TEXT("Shoulder load %.2f arrest %.1f cm/s, %.3f yield at %s hip %.3f %.3f"),
+                        Time,SpeedLost,Arrest,*Patch.ToCompactString(),Landed->HipRate.X,Landed->HipRate.Y);
+                } else if(SteadyPress&&FixedSurface) {
+                    Flank.Centre+=H.ImpactPoint*SpeedLost;
+                    Flank.Reaction+=H.ImpactNormal*SpeedLost;
+                    Flank.Incoming+=H.ImpactNormal*FMath::Clamp(Approach,0.,SpeedLost);
+                    Flank.Weight+=SpeedLost;
+                }
+                if(Crush) {
+                    if(TitanRun) {
+                        const auto* Struck=Parts.Find(H.GetComponent());
+                        const auto* Grouped=Buildings.Find(H.GetComponent());
+                        const bool Structure=Struck?(Struck->Kind==FPart::Wall||Struck->Kind==FPart::Column||
+                            Struck->Kind==FPart::Pier||Struck->Kind==FPart::Post):
+                            Grouped&&Grouped->Contains(H.Item)&&
+                            (H.GetComponent()==CementTrim||!Sites[Grouped->FindChecked(H.Item)].Open);
+                        if(Structure&&Landed==&Player&&!ProfileRun&&ShoulderSight.Step!=Frame)
+                            ShoulderSight={Frame,H.ImpactPoint,H.ImpactNormal};
+                        UE_LOG(LogTemp,Display,TEXT("Shoulder contact %.2f %s %s work %.1f J at %s"),Time,
+                            Structure?TEXT("structure"):TEXT("fixture"),Struck?*Struck->Finish:*GetNameSafe(H.GetComponent()),
+                            Work,*H.ImpactPoint.ToCompactString());
+                    }
+                    Impact(H,-H.ImpactNormal*DriveSpeed,FMath::Min(1.54,DriveWork/CoverLimit),M->GetMass(),M);
+                    Sound(TEXT("land1"),H.ImpactPoint);
+                    Used.Add(M);
+                    continue;
+                }
+            }
+            if(H.ImpactNormal.Z<-.47) {
+                auto* Above=Parts.Find(H.GetComponent());
+                if(Above&&(Above->Kind==FPart::FallingSpan||Above->Kind==FPart::Loose)) {
+                    // This is the impulse measured on the small body. A
+                    // heavy span may hardly slow down while crushing it.
+                    double StressLevel=FMath::Clamp((Stop-80.)/720.,0.,1.);
+                    Landed->Pressure=FMath::Max(Landed->Pressure,float(StressLevel));
+                    if(Stop>143) Landed->Tissue.Strike(Up*1.86,Up,4.+13.*StressLevel);
+                    if(Stop>360&&Landed->Stun<=0) {
+                        Used.Add(M);
+                        Hurt(*Landed,FMath::Min(34.,(Stop-360.)*.045),-Up*FMath::Min(610.,Stop),H.ImpactPoint,true);
+                    }
+                }
+                continue;
+            }
+            if(H.ImpactNormal.Z<.51) continue;
+            // A kerb can arrest most of a fall before the road finishes
+            // the stop. Brace for that work without increasing damage.
+            const double PaidFall=Descent.WorkSpeed(Stop);
+            const double CatchSpeed=FMath::Max(Stop,PaidFall);
+            if(CatchSpeed>=242.&&(Landed->UsesPads()||Landed->Form==2)) {
+                // How far would the limbs travel if they had to absorb
+                // this vertical velocity under the street's gravity?
+                // A drop through half a body radius needs a visible brace.
+                const double Drop=.5*CatchSpeed*CatchSpeed/(Tune.Gravity*Landed->FreeRadius());
+                const double Stroke=FMath::Sqrt(FMath::Clamp(Drop/1.82,0.,1.));
+                const float Yield=float(.14+.39*Stroke);
+                Landed->LandingLoad=FMath::Max(Landed->LandingLoad,Yield);
+                // The underside can hit an exposed ramp before a paw plants
+                // on the road. Do not spend the same film twice in one step.
+                if(Wet>.27&&FreeFall&&PaidFall>=242.&&J.Z>0.&&IsPavement(H.GetComponent())&&
+                   !Impacts.ContainsByPredicate([&](const FSplash& D) {
+                       return D.Age==0.f&&D.Kick>0.f&&V::DistSquared(D.At,H.ImpactPoint)<=FMath::Square(double(D.Radius));
+                   })) {
+                    const V WetArrival(Descent.ArrivalXY.X,Descent.ArrivalXY.Y,Descent.BeforeZ);
+                    const V WetDrive=Flat(V::VectorPlaneProject(WetArrival,H.ImpactNormal));
+                    const double WetNormal=FMath::Clamp(-(WetArrival|H.ImpactNormal),0.,PaidFall);
+                    WetStep({H.GetComponent(),H.ImpactPoint,H.ImpactNormal,INDEX_NONE,H.Item},
+                        WetDrive-Up*WetNormal,Landed->FreeRadius(),Landed->PhysicalMass());
+                }
+                if(CounterRun&&Landed==&Rival)
+                    UE_LOG(LogTemp,Display,TEXT("Landing arrest %.3f speed %.1f cm/s drop %.2f radii load %.3f"),Time,CatchSpeed,Drop,Yield);
+            }
+            if(Stop<242.) continue;
+            Landed->Load=FMath::Max(Landed->Load,float(FMath::Clamp((Stop-185.)/655.,0.,1.)));
+            // Without a planted pad, the body's actual point of impact
+            // carries the reaction. Transfer the existing wave there,
+            // in the frame of the tilted torso, before the next pose.
+            V PatchAxis=-Up,PatchRay=-Up;
+            if(FreeFall&&Landed->UsesPads()&&!Landed->Curl&&!Landed->Squeeze&&H.GetComponent()->IsSimulatingPhysics()) {
+                const auto& Surface=Landed->Hide->GetComponentTransform();
+                PatchAxis=Surface.InverseTransformVectorNoScale(-H.ImpactNormal);
+                PatchRay=Surface.InverseTransformVectorNoScale(H.ImpactPoint-Landed->Pos()).GetSafeNormal(1.e-6,PatchAxis);
+            }
+            if(Stop<805) {
+                Landed->Tissue.Strike(Up+PatchRay*.76,PatchAxis,Stop*.014);
+                Used.Add(M);
+                continue;
+            }
+            Used.Add(M);
+            // The impulse measures the relative velocity lost on this
+            // particular landing, including a yielding vehicle or a jump.
+            double SpeedLoss=Stop*(Landed->Form==1?.68:Landed->Form==0?.86:1.);
+            if(Landed->Form==2) {
+                // A bent strut absorbs some of the impact. A missing foot
+                // or one which never reached the ground cannot cushion it.
+                double Absorbed=0.;
+                for(const auto& Leg:Landed->Plants) {
+                    if(!Leg.Floor.IsValid()||Leg.Normal.Z<.51) continue;
+                    const double Stroke=FMath::Clamp(1.71*Landed->Radius()-Landed->Pos().Z+Leg.Point.Z,0.,Landed->Radius()*.72);
+                    Absorbed+=Stroke*Leg.Normal.Z*1.14;
+                }
+                const double Taken=FMath::Min(Stop*.24,Absorbed);
+                SpeedLoss-=Taken;
+                // The extending tripod damps upward recoil with its
+                // remaining stroke. Never counteract a deliberate vault.
+                const double Rebound=FMath::Max(0.,M->GetPhysicsLinearVelocity().Z);
+                if(Landed->Preload<=0.&&Rebound>0.)
+                    M->AddImpulse(-Up*FMath::Min(Taken,Rebound),NAME_None,true);
+            }
+            // Animate integrates the change of velocity once on the
+            // solved body. Only the local belly wave originates here.
+            Landed->Tissue.Strike(Up+PatchRay*.88,PatchAxis,FMath::Min(17.,SpeedLoss*.016));
+            double Work=.5*M->GetMass()*FMath::Square(Stop*.01);
+            if(SpeedLoss>1350) Hurt(*Landed,FMath::Min(41.,(SpeedLoss-1350)*.043),Up*174,H.ImpactPoint,true);
+            if(!PaidSocket&&Work>9200&&!Coachwork.Contains(H.GetComponent())&&H.GetComponent()!=Player.Body&&H.GetComponent()!=Rival.Body&&H.GetComponent()!=Scout.Body)
+                Impact(H,-H.ImpactNormal*(J.Size()/M->GetMass()),FMath::Min(1.54,Work/20400.),M->GetMass(),M);
+            if(Landed==&Player) Shake=FMath::Min(.32,Work/104000.);
+            Sound(TEXT("land1"),H.ImpactPoint);
+            continue;
+        }
+        bool Body=false;
+        if(!Part&&(Buildings.Contains(H.GetComponent())||Parts.Contains(H.GetComponent())))
+            for(auto& Human:Crowd) {
+                const int Limb=Human.Bones.IndexOfByKey(M);
+                if(Limb==INDEX_NONE) continue;
+                Body=true;
+                const double ForceSpeed=FMath::Abs(J|H.ImpactNormal)/FMath::Max(1.f,M->GetMass());
+                const double SpeedLost=LimbArrest(ForceSpeed,Approach);
+                if(Review&&ForceSpeed>180.) UE_LOG(LogTemp,Display,
+                    TEXT("Limb hit %.3f id %d bone %d impulse speed %.1f closing %.1f arrest %.1f depth %.1f on %s at %s"),
+                    Time,int(&Human-Crowd.GetData()),Limb,ForceSpeed,Approach,
+                    SpeedLost,H.PenetrationDepth,
+                    *GetNameSafe(H.GetComponent()),*H.ImpactPoint.ToCompactString());
+                if(SpeedLost>694.) Injure(Human,H.ImpactNormal*FMath::Min(1700.,SpeedLost*.72),H.ImpactPoint);
+                break;
+            }
+        if(!Part&&!Body&&!Vehicle) continue;
+        if(Vehicle) {
+            // The door absorbs local contact work even when a light
+            // attacker barely moves the chassis. The impulse has already
+            // moved both bodies. Convert the lost work to a yield speed
+            // for the cage only. Sustained static weight has no closing speed.
+            const double BodyKg=FMath::Max(1.f,M->GetMass());
+            // Only the adjacent frame bays engage in a short fold.
+            // Cap their combined length at two body widths. A longer
+            // wheelbase still resists the impulse with its full mass,
+            // without making the same sheet of steel harder to crush.
+            const FCoachwork& Cage=Coachwork.FindChecked(M);
+            const double LocalKg=BodyKg*FMath::Min(1.,2.*Cage.Extent.Y/Cage.Extent.X);
+            const double WorkSpeed=FMath::Sqrt(FMath::Abs(J|H.ImpactNormal)*Approach/LocalKg);
+            if(Review&&WorkSpeed>Tune.CarYield) UE_LOG(LogTemp,Display,
+                TEXT("Frame work %.3f %s kg %.1f local %.1f work %.1f J at %s"),
+                Time,*Cage.Model,BodyKg,LocalKg,.00005*LocalKg*WorkSpeed*WorkSpeed,
+                *M->GetComponentTransform().InverseTransformPosition(H.ImpactPoint).ToCompactString());
+            VehicleContact(M,H.ImpactPoint,J.GetSafeNormal()*(BodyKg*WorkSpeed));
+            if(Gone) continue;
+            if(J.Size()<68.*325) continue;
+            if(!Parts.Contains(H.GetComponent())&&!Buildings.Contains(H.GetComponent())) continue;
+        }
+        if(Body&&Parts.Contains(H.GetComponent())&&Parts[H.GetComponent()].Kind!=FPart::Wall) continue;
+        const double Kg=FMath::Max(.08f,M->GetMass());
+        if(Part&&Part->Kind==FPart::Meat&&J.Size()/Kg>105)
+            LoadTissue(M,H.ImpactPoint,-H.ImpactNormal,FMath::Min(15.,J.Size()*.027/Kg));
+        const bool Launched=ClearedLaunch(M)&&H.GetComponent()!=Player.Body;
+        auto SpendThrow=[&]() {
+            UE_LOG(LogTemp,Display,TEXT("Projectile struck %s after %.1f cm at %s"),*GetNameSafe(H.GetComponent()),V::Dist(LaunchPoint,M->GetComponentLocation()),*H.ImpactPoint.ToCompactString());
+            if(Breach&&ReleaseView.Piece.Get()==M)
+                UE_LOG(LogTemp,Display,TEXT("Throw spent %d receiver %u point %.4f %.4f %.4f"),
+                    Frame,H.GetComponent()?H.GetComponent()->GetUniqueID():0u,
+                    H.ImpactPoint.X,H.ImpactPoint.Y,H.ImpactPoint.Z);
+            if(ReleaseView.Piece.Get()==M) {
+                ReleaseView.HitAt=Time;
+                ReleaseView.Contact=H.ImpactPoint;
+            }
+            LaunchedDebris=nullptr;
+        };
+        // A static roof load can dwarf the cabinet's own weight. Only a
+        // change of speed during impact can throw goods off the shelf.
+        if(Approach>0.) if(auto* Stock=Displays.Find(M)) {
+            const double WorkJ=Pending[Report].ClosingWork();
+            if(WorkJ>=Tune.CaseCrush&&Part&&Part->Kind==FPart::Loose) {
+                if(Stress||Review) UE_LOG(LogTemp,Display,TEXT("Cabinet crush %.3f at %s work %.0f J"),Time,*H.ImpactPoint.ToCompactString(),WorkJ);
+                Used.Add(M);
+                if(Launched&&!LaterBlow) SpendThrow();
+                Dismantle(M,H,V::ZeroVector,WorkJ-Tune.CaseCrush);
+                continue;
+            }
+            const double Arrest=FMath::Min(Approach,J.Size()/Kg);
+            if(Arrest>Stock->Shock) {Stock->Shock=Arrest;Stock->Contact=H.ImpactPoint;}
+            // After the first arrest only the case itself can still
+            // yield. Each stop must tear it on its own. ShiftStock
+            // uses one peak shock, never a second hit on the fixture.
+            if(LaterBlow) continue;
+        }
+        // Keep the outside view through nearby aftershocks. Only a
+        // moving wall or heavy loose slab can extend a live shot.
+        if(!LaterBlow&&OutsideFall&&Time<FallUntil&&Part&&(Part->Kind==FPart::FallingSpan||Part->Kind==FPart::Loose)&&
+           Kg>185.&&J.SizeSquared()*.00005>23000.*Kg&&V::DistSquared2D(H.ImpactPoint,FallCenter)<1900.*1900.) {
+            FallUntil=FMath::Max(FallUntil,FMath::Min(FallStart+6.25f,Time+.89f));
+        }
+        if(Part&&Part->Kind==FPart::FallingSpan) {
+            // Several contacts across a long span share its stopping impulse.
+            // Account for their combined effect, including leverage at the ends.
+            const double DV=J.Size()/Kg;
+            const double Lever=(H.ImpactPoint-M->GetComponentLocation()).Size()/Part->Size.GetMax();
+            // A full floor transmits its local approach to the road.
+            // That contact speed is not extra bending work in the floor.
+            const double RimApproach=H.GetComponent()==Asphalt&&Part->Deck()?0.:Approach;
+            const double Shock=FPart::ImpactWorkSpeed(DV,RimApproach);
+            const int PriorBeds=CrumbledBeds(*Part,Tune);
+            Part->Wear+=FMath::Max(0.,Shock-6.)*(1+Lever)/(112.*Tune.BendScale(*Part));
+            ShedCourses(M,*Part,H,Shock,PriorBeds);
+            if(Part->Wear>=1.f) {
+                Used.Add(M);
+                V Outward=Dir(H.ImpactPoint-Sites[Part->Site].Center);
+                const double Lift=1.-FMath::SmoothStep(166.,641.,H.ImpactPoint.Z);
+                Plume(H.ImpactPoint+Up*46,Outward*(218+302*Lift)+Up*89,176+219*Lift);
+                const V FallingSpeed=M->GetPhysicsLinearVelocity();
+                if(H.ImpactPoint.Z<490&&J.Size()>265000) {
+                    const V SprayOut=Outward*413+Up*120;
+                    Plume(H.ImpactPoint+Up*80,SprayOut,485);
+                    Eject(H.ImpactPoint+H.ImpactNormal*5+Up*17,SprayOut*.71,24,Part->Spall());
+                }
+                if(H.ImpactPoint.Z<122&&J.Size()>425000) {
+                    ImpactFront(H.ImpactPoint,J.Size(),H.ImpactNormal.Z,Kg);
+                    if(H.GetComponent()==Asphalt&&J.Size()>1490000)
+                        Crater(H.Item,H.ImpactPoint,FallingSpeed,FMath::Min(49400.,.00005*FMath::Abs(J|H.ImpactNormal)*Approach));
+                }
+                const double Broken=FPlatformTime::Seconds();
+                Shatter(M,FallingSpeed,DV,&H,RimApproach);
+                if(Stress) {Cost.Fracture+=FPlatformTime::Seconds()-Broken;Cost.Spans++;}
+            } else ShedPanes(M,*Part,H,Shock);
+            continue;
+        }
+        V Speed=-H.ImpactNormal*FMath::Min(2500.,J.Size()/Kg);
+        // A squeezed member can carry weight through its other end.
+        // Only the closing normal arrest can do fresh bending work.
+        if(LaterBlow||Gone) Speed=Speed.GetClampedToMaxSize(FMath::Min(Approach,FMath::Abs(J|H.ImpactNormal)/Kg));
+        if(Review&&H.GetComponent()==Player.Body&&J.Size()>200.) UE_LOG(LogTemp,Display,
+            TEXT("Debris contact %.3f %s kg %.2f impulse %s closing %.1f"),
+            Time,Part?*Part->Finish:*M->GetName(),Kg,*J.ToCompactString(),Approach);
+        if(M==Held||(Held&&H.GetComponent()==Held)) continue;
+        // A retired body's weak reference resolves to null, as does a
+        // world hit with no assigned receiver. Only the former confirms
+        // another solid has taken its share of a solved pair. On this
+        // side the remaining budget is the member's own normal arrest.
+        if(Gone) {
+            if(H.Component.IsExplicitlyNull()) continue;
+            Approach=FMath::Min(Approach,Speed.Size());
+        }
+        // A lever impact may fracture a broad frame even if the
+        // centre of mass loses less speed than a compact block.
+        const auto* StruckPart=Parts.Find(H.GetComponent());
+        // A streetlight or suspended line is an individual support even
+        // while its housing, mast and cable share city instance batches.
+        const bool Structure=Buildings.Contains(H.GetComponent())||(StruckPart&&StruckPart->LoadBearing())||
+            SignalParts.Contains({H.GetComponent(),H.Item});
+        const double RimWork=FPart::ImpactWorkSpeed(Speed.Size(),Approach);
+        const bool PavementHit=IsPavement(H.GetComponent());
+        const bool RigidImpact=Part&&Part->Kind==FPart::Loose&&RimWork>=Part->Endurance()&&
+            (Gone||Structure||PavementHit||H.GetComponent()->IsSimulatingPhysics());
+        FCreature* StruckAnimal=Animal(H.GetComponent());
+        // Chaos has applied the contact impulse to both bodies. A light
+        // brick can lose its entire speed against a heavy animal. Only the
+        // latter's own change of speed belongs in its tissue response.
+        const double Transferred=FMath::Abs(J|H.ImpactNormal);
+        const bool Seam=Part&&Part->Kind==FPart::Loose&&Part->FabricCanopy();
+        const double Joules=.00005*((StruckAnimal||Body||Seam)?Transferred*Approach:Kg*Speed.SizeSquared());
+        const bool TillBlow=StruckPart&&StruckPart->Kind==FPart::Prop&&StruckPart->Finish==TEXT("register");
+        auto Resolve=[&](float Damage) {
+            if(!StruckAnimal) {
+                if(Body&&StruckPart&&StruckPart->Kind==FPart::Wall&&StruckPart->Glazing()&&
+                   StruckPart->Finish.EndsWith(TEXT("_pane"))) {
+                    // Unlike the predictive chest sweep, Chaos has already
+                    // arrested this bone. Only the glass receives the solved
+                    // normal impulse, limited by work at the contact.
+                    const FPanePulse Pulse{-H.ImpactNormal*Transferred,Joules,
+                        M->GetCollisionShape().GetExtent().GetAbsMin()};
+                    Impact(H,Speed,Damage,Kg,nullptr,&Pulse);
+                    return;
+                }
+                // A rotating projectile can slow without closing on the
+                // counter. Spend only the loss measured at the contact.
+                if(TillBlow) Damage=FMath::Min(Damage,float(.00005*Transferred*Approach/38000.));
+                // Weight from a wedged case cannot shock a light. Use
+                // only the normal arrest that closed on its diffuser.
+                const V Arrival=StockLenses&&H.GetComponent()==StockLenses?
+                    -H.ImpactNormal*FMath::Min(Approach,Transferred/Kg):Speed;
+                Impact(H,Arrival,Damage,Kg);
+                return;
+            }
+            if(Joules<720.) return;
+            const V Change=-H.ImpactNormal*(Transferred/FMath::Max(1.f,StruckAnimal->Body->GetMass()));
+            Hurt(*StruckAnimal,Damage*28,Change,H.ImpactPoint,true);
+        };
+        const double MasonryWork=FMath::Clamp(Joules/38000.,.025,1.7);
+        if(Seam&&Joules>Tune.CanvasTear) {
+            Used.Add(M);
+            // The solver already transferred the impact velocity.
+            RipCanvas(M,H.ImpactPoint,V::ZeroVector);
+            continue;
+        }
+        if(!LaterBlow&&Launched&&FContact::StopsThrow(Speed.Size(),Joules)) SpendThrow();
+        // A submerged slab already displaces water in the wake solver.
+        // Its grit still enters the current and experiences water drag.
+        const bool HardLanding=!LaterBlow&&Part&&Part->Kind==FPart::Loose&&Joules>=3800.;
+        const bool Underwater=HardLanding&&FloodedImpact(Bursts,H.ImpactPoint);
+        if(HardLanding&&!Underwater) {
+            if(PavementHit&&H.ImpactPoint.Z<122.) DustFront(H.ImpactPoint,J.Size()*FMath::Max(0.,H.ImpactNormal.Z),Kg);
+            // A second floor lands on the first, which can completely
+            // cover the road. Only the falling side of this contact
+            // drives the dust, otherwise the pair vents twice.
+            if(!PavementHit&&StruckPart&&StruckPart->Kind==FPart::Loose&&
+                H.ImpactNormal.Z>.51&&H.ImpactPoint.Z<336.&&
+                !Part->Outline.IsEmpty()&&!StruckPart->Outline.IsEmpty()&&
+                !Part->Glazing()&&!StruckPart->Glazing()) {
+                // The lower slab must resist the impact for air to be
+                // driven along the pavement. If both are falling, air
+                // escapes underneath instead. A tall, open pile vents
+                // more readily than a tightly stacked bed of rubble.
+                const V Below=H.GetComponent()->GetPhysicsLinearVelocityAtPoint(H.ImpactPoint);
+                const double Down=FMath::Max(0.,-Below.Z);
+                const double Backing=1./(1.+FMath::Square(Down/169.));
+                const double Gap=FMath::Max(0.,H.ImpactPoint.Z-24.);
+                const double Reach=(1.-FMath::SmoothStep(122.,336.,H.ImpactPoint.Z))/(1.+FMath::Square(Gap/97.));
+                DustFront(H.ImpactPoint,J.Size()*H.ImpactNormal.Z*Reach*Backing,Kg);
+            }
+        }
+        // Fracture the travelling object and retain the other half of
+        // the collision. Once the object is replaced, Part and StruckPart
+        // may both be invalid. The fixed target is still addressed by H.
+        // A rotating sheet can stop at its rim while the centre barely
+        // slows. Use the same live glass strength for splintering and
+        // the smaller bending cracks which precede it.
+        auto FractureGlass=[&]() {
+            Used.Add(M);
+            // A broad wedge can still support a new rigid cut. Carry
+            // the solved velocity and spin into its surviving pieces.
+            if(Kg<FPart::MinSplitMass||!BreakLoose(M,H,Speed.Size(),V::ZeroVector,Approach)) {
+                Eject(H.ImpactPoint+H.ImpactNormal*6,H.ImpactNormal*224,24,ESpall::Glass,V::ZeroVector,Part->Area());
+                Remove(M);
+            }
+            Sound(TEXT("shatter2"),H.ImpactPoint,.6f);
+        };
+        if(Part&&(Launched||RigidImpact)&&Part->Shatters(RimWork)) {
+            FractureGlass();
+            if(!Gone&&(!H.GetComponent()->IsSimulatingPhysics()||StruckAnimal))
+                Resolve(MasonryWork);
+            continue;
+        }
+        if(RigidImpact) {
+            Dirty=true;
+            V Arm=H.ImpactPoint-M->GetComponentLocation();
+            V SheetNormal=H.ImpactNormal;
+            if(Part->Glazing()) {
+                // Use the current pose, not the angle at release.
+                const FQuat SheetAxes=M->GetComponentQuat();
+                Arm=SheetAxes.UnrotateVector(Arm);
+                SheetNormal=SheetAxes.UnrotateVector(SheetNormal);
+            }
+            const float BeforeBend=Part->Wear;
+            const int PriorBeds=CrumbledBeds(*Part,Tune);
+            const bool Yielded=Part->Bend(Arm,SheetNormal,RimWork);
+            ShedCourses(M,*Part,H,RimWork,PriorBeds);
+            if(Review&&Demolition&&Part->HasWindows()) UE_LOG(LogTemp,Display,
+                TEXT("Window load %.3f id=%u site=%d area=%.2f at %s pose %s contact %s other=%s paved=%d arrest=%.2f closing=%.2f rim=%.2f limit=%.2f wear=%.3f->%.3f"),
+                Time,M->GetUniqueID(),Part->Site,Part->Area()*.0001,*M->GetComponentLocation().ToCompactString(),
+                *M->GetComponentRotation().ToCompactString(),*H.ImpactPoint.ToCompactString(),*GetNameSafe(H.GetComponent()),
+                int(PavementHit),Speed.Size(),Approach,RimWork,Part->Endurance(),BeforeBend,Part->Wear);
+            // Once the last ligament fails, an exhausted sliver has
+            // the same area left for grit as on a single hard strike.
+            if(Yielded&&Part->Glazing()&&Kg<FPart::MinSplitMass) {
+                FractureGlass();
+                continue;
+            }
+            if(Yielded&&BreakLoose(M,H,Speed.Size(),V::ZeroVector,Approach)) {
+                Used.Add(M);
+                if(!LaterBlow&&Structure&&Speed.Size()>=295.&&Joules>=720.)
+                    Resolve(MasonryWork);
+                continue;
+            }
+        }
+        if(LaterBlow) continue;
+        if(Part&&Part->Kind==FPart::Loose&&ShedPanes(M,*Part,H,RimWork)) {
+            if(Structure&&Speed.Size()>=295.&&Joules>=720.)
+                Resolve(MasonryWork);
+            continue;
+        }
+        // A heavy thrown slab can deliver a damaging impulse while
+        // losing less than 295 cm/s. Apply the same 720 J work threshold
+        // used below for masonry even when it strikes another loose body.
+        if(Speed.Size()<295.&&(!Launched||Joules<720.)) continue;
+        Used.Add(M);
+        if(Part&&Part->Finish==TEXT("roofTank")&&Speed.Size()>439.) {
+            BurstTower(M,H.ImpactPoint);
+            continue;
+        }
+        if(Gone) continue;
+        // Chaos has already imparted momentum to loose bodies and vehicle hulls.
+        // Only resolve biological injury or a new structural fracture here.
+        if(H.GetComponent()->IsSimulatingPhysics()&&!StruckAnimal) continue;
+        float Work=FMath::Clamp(Speed.Size()*Kg/165000.,.06,1.7);
+        if(Body) Work=FMath::Clamp(Speed.Size()*Kg/36500.,.05,1.);
+        else if(Part&&Part->Kind==FPart::Loose) {
+            // Use normal impact energy for masonry. Slow contact under a
+            // resting pile must not create another high-speed explosion.
+            if(Joules<720) continue;
+            Work=MasonryWork;
+            if(H.GetComponent()->IsA<Batch>()&&!Structure) {
+                if(Work>.2f) {
+                    V Drift=Flat(M->GetPhysicsLinearVelocity()).GetClampedToMaxSize(680)+Up*158;
+                    if(!Underwater) Plume(H.ImpactPoint+Up*19,Drift,400+235*Work);
+                    Eject(H.ImpactPoint+Up*19,Drift,7);
+                    if(!HeardStone) {Sound(TEXT("spall1"),H.ImpactPoint,.56f);HeardStone=true;}
+                }
+                continue;
+            }
+        }
+        if(const auto* Struck=Parts.Find(H.GetComponent());Struck&&Struck->Kind==FPart::Column)
+            UE_LOG(LogTemp,Display,TEXT("Support contacted by %s (%.1f kg), from %s at %s"),
+                Part?*Part->Finish:*M->GetName(),Kg,*M->GetComponentLocation().ToCompactString(),*H.ImpactPoint.ToCompactString());
+        Resolve(Work);
+    }
+    // Keep the final wear and motion. A broken frame has already been
+    // replaced by its pieces and needs no intermediate collision body.
+    for(auto* Shell:OpenBays) if(const auto* Kept=Parts.Find(Shell)) {
+        FPart FramePart=*Kept;
+        FramePart.Center=Shell->GetComponentLocation();
+        FramePart.Angle=Shell->GetComponentRotation();
+        ReplacePanes(Shell,FramePart,Shell->GetPhysicsLinearVelocity(),Shell->GetPhysicsAngularVelocityInRadians());
+    }
+    // Both sides must still find the same receiver for their recoil.
+    for(const auto& [Bay,StrikePoint]:TornBays)
+        if(IsValid(Bay)&&Parts.Contains(Bay)) RipCanvas(Bay,StrikePoint,V::ZeroVector);
+    for(const auto& Flank:Flanks) {
+        if(Flank.Struck||Flank.Weight<=0.||Flank.Reaction.IsNearlyZero()) continue;
+        auto& G=*Flank.AnimalBody;
+        if(!G.Hide||!G.Body) continue;
+        double Backing=0.;
+        for(const auto& Leg:G.Plants) if(Leg.Floor.IsValid()&&Leg.Index>=6&&Leg.Index<10)
+            Backing+=Leg.NormalForce*FMath::Max(.0,Leg.Normal.Z);
+        // The pad spring can back only the pressure it actually paid.
+        // Convert that force to the same velocity units as the receipts.
+        const double Paid=Dt*FMath::Min(FCreature::FPlant::MaxResponse,Backing/FMath::Max(1.f,G.Body->GetMass()));
+        // An approaching shoulder still stops as the feet unload.
+        // Tread support and incoming momentum describe the same
+        // normal impulse. Do not spend it twice or move the core.
+        const V Direction=Flank.Reaction.GetSafeNormal();
+        const double Press=FMath::Min(FMath::Max(Paid,Flank.Incoming|Direction),Flank.Reaction.Size());
+        if(Press>0.) LoadFlank(G,Flank.Centre/Flank.Weight,Direction,Press,false);
+    }
+}

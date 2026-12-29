@@ -1,0 +1,1181 @@
+#include "Simulation.h"
+#include "Async/ParallelFor.h"
+
+float FFlood::RunoutFraction(int Cell) const
+{
+    if(Cell<0||Cell>=Cells||H[Cell]<=1.f||Bed[Cell]>=450.f) return 0.f;
+    if(Aperture.IsEmpty()||Aperture[Cell]>=1.f) return 1.f;
+    // At the rim a partial aperture can be a raised steel course.
+    // Farther out it measures loss of submerged flow area alone.
+    return Aperture[Cell]>0.f&&V::DistSquared2D(AtCell(Cell),Origin)>=FMath::Square(CourseLimit)?
+        Aperture[Cell]:0.f;
+}
+
+namespace {
+constexpr int BreakerLimit=112,FilmRows=9;
+constexpr double FilmEnd=.89;
+constexpr double SlitShear=.32;
+
+// Fraction of a pressure ray's ballistic descent to a lower pool.
+double SlitAge(double Time,double Lift,double Fall,double Gravity)
+{
+    return Time*Gravity/(Lift+FMath::Sqrt(Lift*Lift+2.*Gravity*Fall));
+}
+
+// Include the free edges of the expanding strip. Leave partly
+// submerged plates to the height-resolved slit solver.
+bool ClearCrestRun(const FFlood& Pool,V From,V Run,double Duration,V Edge)
+{
+    const int Steps=FMath::Max(1,FMath::CeilToInt(Duration*Run.Size()/(.65*FFlood::Width)));
+    const int Lanes=FMath::Max(1,FMath::CeilToInt(Edge.Size()/(.65*FFlood::Width)));
+    for(int j=0;j<=Steps;++j) {
+        const V At=From+Run*(Duration*j/Steps);
+        for(int k=-Lanes;k<=Lanes;++k) {
+            const int Cell=Pool.CellAt(At+Edge*(double(k)/Lanes));
+            if(Cell<0||Pool.Bed[Cell]>=450.f||(!Pool.Aperture.IsEmpty()&&Pool.Aperture[Cell]<1.f)) return false;
+        }
+    }
+    return true;
+}
+
+// Follow the centre knots used by DrawBreakers. The first two rows
+// trail the free film (progress <= .14). The leading row has landed.
+bool AirborneTail(const FFlood& Pool,const FFlood::FBreaker& A)
+{
+    const V Base=A.Foot+A.Flow*A.Age;
+    const double Feed=A.Pulse(A.Throw.Size());
+    for(int y=2;y<FilmRows-1;++y) {
+        const double Time=A.Age-Feed*(1.-double(y)/(FilmRows-1));
+        if(Time>=A.ReturnedAt) break;
+        const V Parcel=Base+(A.Throw-Up*(.5*Pool.Gravity*Time))*Time;
+        const int Cell=Pool.CellAt(Parcel);
+        if(Pool.RunoutFraction(Cell)>0.f&&Parcel.Z>Pool.SurfaceZ(Parcel-Pool.Origin,Cell)) return true;
+    }
+    return false;
+}
+
+V SlitTravel(const FFlood::FBreaker& A,double G,double Time,double Rise,double VelocityScale,
+             const V& Side,double Wing,double Ridge)
+{
+    // All heights follow the measured pressure ray until
+    // they are outside the last half-cell checked for steel.
+    V D=A.Throw*(Time*VelocityScale)+Up*(Rise-.5*G*Time*Time);
+    const double FreeRun=D.Size2D()-.5*FFlood::Width;
+    if(FreeRun>0.) {
+        const V Out=Dir(A.Throw);
+        const double Turn=(2.*Wing+SlitShear*Ridge)*A.HalfWidth/FFlood::Width;
+        D+=(Dir(Out+Side*Turn)-Out)*FreeRun;
+    }
+    return D;
+}
+}
+
+// The sheet conserves volume and momentum. These short-lived overturned
+// surfaces trace the sub-cell motion that a single height field cannot show.
+void FFlood::BreakSurface(V Foot,V Flow,V Launch,float Radius,float HalfHeight)
+{
+    if(Breakers.Num()>=BreakerLimit||Launch.Z<=0.) return;
+    if(Breakers.Num()>0) {
+        for(int k=Breakers.Num()-1;k>=0;k--) {
+            const auto& A=Breakers[k];
+            if(A.Age>.072f||A.HalfWidth>Radius*1.6f) continue;
+            if(V::DistSquared(A.Foot+A.Flow*A.Age,Foot)<Radius*Radius*.59f) return;
+        }
+    }
+    const float Phase=FMath::Fmod(Foot.X*.149+Foot.Y*.117+Seconds*11.83,6.283185);
+    // A tall vertical slit can keep feeding while the head changes.
+    // Re-sample it after the first cell of water has crossed the rim.
+    const float FeedTime=HalfHeight>0.f?float(FMath::Min(Width,2.f*HalfHeight)/Launch.Size()):0.f;
+    Breakers.Add({Foot,Flow,Launch,Radius,0.f,float(2.*Launch.Z/double(Gravity)),Phase,HalfHeight,FeedTime});
+    if(!ReserveImpact(8)) return;
+    const V Tangent=Up^Dir(Launch);
+    for(int k=0;k<8;k++) {
+        const double A=Phase+k*2.399963;
+        const double Cross=FMath::Sin(A);
+        if(HalfHeight>0.f) {
+            const double Rise=HalfHeight*Cross*.83;
+            const V Exit=Launch*FMath::Sqrt(1.-2.*Gravity*Rise/Launch.SizeSquared());
+            Sprays.Add({Foot+Up*Rise,Exit,.89f,float(1.9+1.4*FMath::Cos(3.*A))});
+            continue;
+        }
+        const V Offset=Tangent*Cross*Radius*.83;
+        const V Velocity=Flow+Launch*(1.09+.35*FMath::Cos(1.7*A))+Tangent*Cross*93;
+        Sprays.Add({Foot+Offset+Up*7,Velocity,.89f,float(1.9+1.4*FMath::Cos(3.*A))});
+    }
+}
+
+// A deep moving shoulder can break well behind the shallow toe.
+// Follow the resolved film along the current. A convex arc sheds its
+// upper parcel when gravity alone cannot turn it through that curvature.
+void FFlood::PeelCrests()
+{
+    if(Gravity<=0.f||Breakers.Num()>=BreakerLimit) return;
+    struct FRelease {V Root,Axis;double Speed,Lift,Radius,Depth;};
+    TArray<FRelease,TInlineAllocator<24>> Peaks;
+    auto OpenWater=[&](int i) {
+        return i>=0&&H[i]>.5f*Width&&Bed[i]<450.f;
+    };
+    for(int i=0;i<Cells;++i) {
+        if(H[i]<Width||!OpenWater(i)) continue;
+        const double Speed2=(FMath::Square(double(Qx[i]))+FMath::Square(double(Qy[i])))/FMath::Square(double(H[i]));
+        if(Speed2<=Gravity*Width) continue;
+        const double Speed=FMath::Sqrt(Speed2);
+        const V Axis=V(Qx[i],Qy[i],0.)/(H[i]*Speed);
+        V Root=AtCell(i);
+        const V Front=Root+Axis*Width,Rear=Root-Axis*Width;
+        const int Ahead=CellAt(Front),Behind=CellAt(Rear);
+        // The shoulder and its supply need depth. The falling side
+        // needs open water to land in, even over a shallow shelf.
+        // The full trajectory and its wings still check every plate.
+        if(Ahead==i||Behind==i||!OpenWater(Behind)||RunoutFraction(Ahead)<=0.f) continue;
+        Root.Z=SurfaceZ(Root-Origin,i);
+        const double Down=Root.Z-SurfaceZ(Front-Origin,Ahead);
+        if(Down<=0.) continue;
+        const double Upstream=Root.Z-SurfaceZ(Rear-Origin,Behind);
+        const double Bend=Down+Upstream;
+        if(Bend<=0.) continue;
+        // Q/H is horizontal speed. For slope angle a, the parcel
+        // travels at Speed/cos(a), the normal load is g*cos(a) and
+        // curvature is Bend*cos(a)^3 / Width^2. The slope factors
+        // cancel at separation. A straight incline still pays no lift.
+        const double Excess=Speed2-Gravity*Width*Width/Bend;
+        // Split only the excess head. The separated tip and the
+        // horizontal run share one speed budget at release.
+        const double Height=FMath::Min3(.5*Excess/(2.*Gravity),.38*H[i],double(Width));
+        if(Height<=.14*Width) continue;
+        Peaks.Add({Root,Axis,Speed,FMath::Sqrt(2.*Gravity*Height),.62*Width+.59*Height,FMath::Min(Down,Height)});
+    }
+    // A broad peak consumes a single strip. Give newly separating
+    // crests priority over incidental spray without adding slots.
+    Peaks.Sort([](const FRelease& A,const FRelease& B) {
+        return A.Speed*A.Lift*A.Lift>B.Speed*B.Lift*B.Lift;
+    });
+    int Added=0;
+    for(const auto& Peak:Peaks) {
+        if(Added==3||Breakers.Num()>=BreakerLimit) break;
+        if(Breakers.ContainsByPredicate([&](const FBreaker& Other) {
+            // Only another liquid strip occupies this source across
+            // its full span. Spray can be far below the same plan point.
+            // BreakSurface still rejects a launch at the same 3D site.
+            if(Other.FeedDepth<=0.f||Other.HalfWidth<.5f*Width) return false;
+            if(V::DistSquared2D(Peak.Root,Other.Foot+Other.Flow*Other.Age)>=FMath::Square(Other.HalfWidth+Peak.Radius)) return false;
+            // The moving root belongs to its original feed. Match the
+            // last attached row of DrawBreakers, even when the next
+            // pressure peak arrives at a different speed or width.
+            return Other.Age<=Other.Pulse(Other.Throw.Size());
+        })) continue;
+        // A converging stream has already lifted the surface layer.
+        // Spend horizontal kinetic energy only on the missing part of
+        // the launch head. A falling or flat layer supplies none.
+        const double IncomingLift=FMath::Clamp(PeelRise(Peak.Root,Peak.Depth),0.,Peak.Lift);
+        const V Run=Peak.Axis*FMath::Sqrt(Peak.Speed*Peak.Speed-Peak.Lift*Peak.Lift+IncomingLift*IncomingLift);
+        // Returning to the launch elevation can leave a fast lip
+        // metres above the receiving water. Follow the descending
+        // arc until it meets that film, retaining the incident speed.
+        // Curl tests earlier contacts as the wave travels.
+        double Duration=2.*Peak.Lift/Gravity;
+        for(int Pass=0;Pass<3;++Pass) {
+            const V Arrival=Peak.Root+Run*Duration;
+            const int Under=CellAt(Arrival);
+            if(Under<0) break;
+            const double Drop=Peak.Root.Z-SurfaceZ(Arrival-Origin,Under);
+            if(Drop<=0.) break;
+            const double Landing=(Peak.Lift+FMath::Sqrt(Peak.Lift*Peak.Lift+2.*Gravity*Drop))/Gravity;
+            if(Landing<=Duration) break;
+            Duration=Landing;
+        }
+        if(!ClearCrestRun(*this,Peak.Root,Run,Duration,(Up^Peak.Axis)*(1.72*Peak.Radius))) continue;
+        const int Before=Breakers.Num();
+        BreakSurface(Peak.Root,Run*.42,Run*.58+Up*Peak.Lift,float(Peak.Radius));
+        if(Breakers.Num()>Before) {
+            auto& Face=Breakers.Last();
+            Face.FeedDepth=float(Peak.Depth);
+            Face.Life=float(Duration);
+            // The crest can run across a hollow beside a swimmer or
+            // log. Only the exposed column can leave the water there.
+            // Neither edge may draw more head than the source.
+            for(int j=0;j<2;++j) {
+                const V From=Peak.Root+(Up^Peak.Axis)*(j?Peak.Radius:-Peak.Radius);
+                const V To=From+Peak.Axis*Width;
+                const int Start=CellAt(From),End=CellAt(To);
+                const double Bottom=Peak.Root.Z-Peak.Depth;
+                double Level=Bottom,Column=0.;
+                if(Start>=0&&End>=0&&H[Start]>.7f) {
+                    Level=FMath::Clamp(SurfaceZ(From-Origin,Start),Bottom,Peak.Root.Z);
+                    const double Pool=FMath::Max(Bottom,SurfaceZ(To-Origin,End));
+                    Column=FMath::Clamp(Level-Pool,0.,FMath::Min(Peak.Depth,double(H[Start])));
+                }
+                Face.Inlet[j]={float(Peak.Root.Z-Level),float(Column/Peak.Depth)};
+            }
+            ++Added;
+        }
+    }
+}
+
+// The same pressure knot was offered again four frames after the
+// 713.8 cm/s release. PeelCrests runs after the old parcel advances,
+// so its age at the next offer includes the original launch interval.
+bool CheckCrestFeedWindow()
+{
+    bool Good=true;
+    for(int Rate:{24,60,120}) for(int Sign:{-1,1}) for(int Mode:{0,1,2,3,4}) {
+        FFlood Pool;
+        constexpr int From=FFlood::Source;
+        Pool.H.Init(93.f,FFlood::Cells);
+        Pool.Bed.Init(0.f,FFlood::Cells);
+        Pool.Qx=Pool.Qy=Pool.Bed;
+        auto Offer=[&](int Cell,float Rise,float Run) {
+            Pool.H[Cell]=Rise/.38f;
+            Pool.Qx[Cell]=Sign*Pool.H[Cell]*FMath::Sqrt(Run*Run+2.f*Pool.Gravity*Rise);
+        };
+        Offer(From,40.24f,713.8f);
+        Pool.PeelCrests();
+        const int Ticks=Mode<3?FMath::CeilToInt(Rate*5./24.):Rate/3;
+        for(int j=0;j<Ticks;++j) Pool.Curl(1.f/Rate);
+        if(Pool.Breakers.Num()!=1) return false;
+        const auto Prior=Pool.Breakers[0];
+        const double Feed=2.*Prior.HalfWidth/Prior.Throw.Size();
+        const int Cell=From+(Mode==1?Sign:Mode==2?2*FFlood::N:0);
+        const double Gap=V::Dist2D(Pool.AtCell(Cell),Prior.Foot+Prior.Flow*Prior.Age);
+        const int Droplets=Pool.Sprays.Num();
+        Pool.H[From]=93.f;
+        Pool.Qx[From]=0.f;
+        Offer(Cell,45.95f,750.5f);
+        if(Mode==4) {
+            // A slower current cannot prolong the old feed either.
+            Pool.H[Cell]=220.f;
+            Pool.Qx[Cell]=330.f*Sign*Pool.H[Cell];
+        }
+        const double Water=Pool.Volume();
+        const float Momentum=Pool.Qx[Cell];
+        Pool.PeelCrests();
+        const bool NewSource=Mode>=2;
+        UE_LOG(LogTemp,Display,TEXT("Crest feed %d Hz sign %d case %d age %.4f feed %.4f gap %.2f strips %d spray %d"),
+            Rate,Sign,Mode,Prior.Age,Feed,Gap,Pool.Breakers.Num(),Pool.Sprays.Num()-Droplets);
+        Good&=(Prior.Age<Feed)==(Mode<3)&&FMath::Abs(Prior.HalfWidth-80.1616)<.002&&
+            FMath::Abs((Prior.Flow+Prior.Throw).Size2D()-713.8)<.01&&
+            Pool.Breakers.Num()==1+int(NewSource)&&Droplets==8&&Pool.Sprays.Num()==Droplets+(NewSource?8:0)&&
+            Pool.Breakers[0].Foot==Prior.Foot&&Pool.Breakers[0].Age==Prior.Age&&
+            Pool.Volume()==Water&&Pool.Qx[Cell]==Momentum;
+    }
+    return Good;
+}
+
+void FFlood::Curl(float Dt,FReturnAir* AfterFlow)
+{
+    // Pad contact is solved after the last water step. These pending
+    // releases have already travelled for one interval by the next
+    // spray pass. Timber and drop impacts are sampled later this step.
+    auto Advance=[&](FRing& Pulse) {
+        Pulse.Age+=Dt;
+        V Travel=Pulse.Drift*Dt;
+        if(Pulse.Ejection<=0.f) {
+            const int Cell=CellAt(Origin+Pulse.Point);
+            if(Cell>=0&&H[Cell]>1.f) {
+                const V Current=V(Qx[Cell],Qy[Cell],0.)/H[Cell];
+                Pulse.Drift=FMath::Lerp(Pulse.Drift,Current,1.-FMath::Exp(-9.*Dt));
+                Travel=Pulse.Drift*Dt;
+            }
+        } else if(!Pulse.Upstream.IsZero()||Pulse.JetSlip.IsSet()) {
+            // The rising sheet keeps its launch velocity. Only the
+            // fraction of this step after the apex exchanges momentum.
+            const double Apex=double(Pulse.Ejection)/Gravity;
+            const double Fall=FMath::Clamp(double(Pulse.Age)-Apex,0.,double(Dt));
+            if(Fall>0.) {
+                const double Share=1.-FMath::Exp(-Fall/Apex);
+                const V Slip=Pulse.FallingSlip(*this,Dt,Fall);
+                Travel+=Slip*(Fall-Apex*Share);
+                Pulse.Drift+=Slip*Share;
+            }
+        }
+        Pulse.Point+=Travel;
+    };
+    for(auto& Pulse:Landings) Advance(Pulse);
+    for(int k=DropWaves.Num()-1;k>=0;--k) {
+        auto& Wavelet=DropWaves[k];
+        Advance(Wavelet);
+        const int Base=CellAt(Origin+Wavelet.Point);
+        if(Base<0||H[Base]<=.12f||Wavelet.Age*Wavelet.Speed>=2.f*Wavelet.Radius)
+            DropWaves.RemoveAtSwap(k,1,EAllowShrinking::No);
+    }
+    for(int k=Rings.Num()-1;k>=0;k--) {
+        Advance(Rings[k]);
+        if(Rings[k].Age>1.17f) Rings.RemoveAtSwap(k);
+    }
+    for(int k=FallingFilm.Num()-1;k>=0;--k) {
+        auto& A=FallingFilm[k];
+        A.Age+=Dt;
+        if(!AirborneTail(*this,A)) FallingFilm.RemoveAt(k,1,EAllowShrinking::No);
+    }
+    AdvanceBreakers(Dt,0,AfterFlow);
+}
+
+void FFlood::EndBreaker(int k,V Tip,int i,bool Landing,float Dt,FReturnAir* AfterFlow)
+{
+    auto& A=Breakers[k];
+    if(i>=0&&H[i]>1&&Froth.Num()==Cells&&(A.FeedDepth<=0.f||Landing)) {
+        const int Carried=Landing?CrestWash(A,Tip,i,Dt):INDEX_NONE;
+        const int AirCell=Carried>=0?Carried:i;
+        const float Fraction=A.ReturnedAir(AirCell);
+        if(Carried>=0&&AfterFlow) AfterFlow->Emplace(AirCell,Fraction);
+        else Froth[AirCell]=FMath::Max(Fraction,Froth[AirCell]);
+    }
+    if(Landing&&Gravity*A.Age>A.Throw.Z) {
+        A.ReturnedAt=A.Age;
+        if(AirborneTail(*this,A)) FallingFilm.Add(MoveTemp(A));
+    }
+    Breakers.RemoveAtSwap(k);
+}
+
+// Match the 711.5 cm/s street breaker with a flat receiver so that
+// the only new bubbles come from its first impact. Reverse the run
+// and close one outer lane independently of the entering sheet.
+bool CheckReturningFoam()
+{
+    bool Good=true;
+    // One air cell over the measured background rides a uniform return.
+    // Its translated square can intersect at most four cells, so at
+    // least one must retain a quarter of its signal after drainage.
+    // A broad Gaussian on the same lane must not sharpen into steps.
+    for(int Rate:{24,60,120}) for(int Sign:{-1,1}) for(bool Broad:{false,true}) {
+        FFlood Pool;
+        constexpr float Depth=146.f,Floor=.17f,Top=.87f;
+        const float Step=1.f/Rate;
+        Pool.H.Init(Depth,FFlood::Cells);
+        Pool.Bed.Init(0.f,FFlood::Cells);
+        Pool.Qx.Init(800.f*Sign*Depth,FFlood::Cells);
+        Pool.Qy.Init(-170.f*Sign*Depth,FFlood::Cells);
+        Pool.Froth.Init(Floor,FFlood::Cells);
+        const auto PriorX=Pool.Qx,PriorY=Pool.Qy;
+        const double Water=Pool.Volume();
+        double Dose=0.,Power=0.;
+        for(int y=-12;y<=12;++y) for(int x=-12;x<=12;++x) {
+            const int i=FFlood::Source+x+y*FFlood::N;
+            const double Height=Broad?FMath::Exp(-.125*(x*x+y*y)):double(x==0&&y==0);
+            Pool.Froth[i]+=float((Top-Floor)*Height);
+            Dose+=Height;Power+=Height*Height;
+        }
+        for(int k=0;k<Rate/3;++k) Pool.AdvectFoam(Step);
+        const double Keep=FMath::Exp(-1.76/3.);
+        double Held=0.,Peak=0.,Contrast=0.;
+        V Centre=V::ZeroVector;
+        for(int y=-14;y<=14;++y) for(int x=-14;x<=14;++x) {
+            const float Fraction=Pool.Froth[FFlood::Source+x+y*FFlood::N];
+            const double Signal=(Fraction/Keep-Floor)/(Top-Floor);
+            Good&=Signal>=-.00001&&Signal<=1.00001;
+            Peak=FMath::Max(Peak,Signal);
+            Held+=Signal; Contrast+=Signal*Signal;
+            Centre+=V(x,y,0.)*(FFlood::Width*Signal);
+        }
+        const double Miss=(Centre/FMath::Max(Held,.001)-V(800.,-170.,0.)*(Sign/3.)).Size();
+        UE_LOG(LogTemp,Display,TEXT("Film pulse %d Hz sign %d broad %d peak %.5f power %.5f dose %.6f error %.2f cm"),
+            Rate,Sign,int(Broad),Peak,Contrast/Power,Held/Dose,Miss);
+        Good&=FMath::Abs(Held/Dose-1.)<.0005&&Miss<.25*FFlood::Width&&
+            (Broad?FMath::Abs(Contrast/Power-1.)<.05:Peak>=.25)&&
+            Pool.Volume()==Water&&Pool.Qx==PriorX&&Pool.Qy==PriorY;
+    }
+    // An isolated surface patch crosses one open face. Neither column
+    // has shear across the stream, a vertical drop or a fresh breaker.
+    // The donor's loss must match the receiver's gain before decay.
+    for(int Rate:{24,60,120}) for(int Lane:{1,-1,FFlood::N,-FFlood::N}) for(int Mode:{0,1,2}) {
+        FFlood Pool;
+        const int Base=FFlood::Source,Sign=Lane>0?1:-1;
+        const bool AlongX=FMath::Abs(Lane)==1;
+        constexpr float Depth=146.f,Air=.62f;
+        const float Step=1.f/Rate;
+        Pool.H.Init(Depth,FFlood::Cells);
+        Pool.Bed.Init(0.f,FFlood::Cells);
+        Pool.Froth=Pool.Qx=Pool.Qy=Pool.Bed;
+        auto& Flux=AlongX?Pool.Qx:Pool.Qy;
+        for(int i=0;i<FFlood::Cells;++i) {
+            const int Offset=(AlongX?i%FFlood::N:i/FFlood::N)-FFlood::N/2;
+            const bool Slow=Mode==1?Sign*Offset>0:Mode==2&&Sign*Offset<=0;
+            Flux[i]=Sign*Depth*(Slow?175.f:700.f);
+        }
+        Pool.Froth[Base]=Air;
+        const auto Prior=Flux;
+        Pool.AdvectFoam(Step);
+        const double Seat=Pool.Froth[Base],Ahead=Pool.Froth[Base+Lane];
+        const double Budget=Air*FMath::Exp(-1.76*Step);
+        double Total=0.;
+        for(float Amount:Pool.Froth) Total+=Amount;
+        UE_LOG(LogTemp,Display,TEXT("Film brake %d Hz lane %d mode %d seat %.6f gain %.6f total %.6f of %.6f"),
+            Rate,Lane,Mode,Seat,Ahead,Total,Budget);
+        Good&=Seat>0.&&Ahead>0.&&FMath::Abs(Total-Seat-Ahead)<1.e-6&&
+            FMath::Abs(Total-Budget)<1.e-6&&Flux==Prior&&(AlongX?Pool.Qy:Pool.Qx)==Pool.Bed;
+    }
+    for(int Rate:{24,60,120}) for(int Sign:{-1,1}) for(int Mode:{0,1,2}) {
+        FFlood Pool;
+        const V Axis=V::ForwardVector*Sign;
+        constexpr double Run=711.5,TimeToWater=.612,StartZ=108.72;
+        const double Lift=FMath::Sqrt(2.*Pool.Gravity*39.18);
+        const float StageZ=float(StartZ+(Lift-.5*Pool.Gravity*TimeToWater)*TimeToWater);
+        const float Drift=Mode==1?float(Run*.42):781.f;
+        const float Step=1.f/Rate;
+        Pool.H.Init(StageZ,FFlood::Cells);
+        Pool.Bed.Init(0.f,FFlood::Cells);
+        Pool.Froth=Pool.Qy=Pool.Bed;
+        Pool.Qx.Init(Drift*Sign*StageZ,FFlood::Cells);
+        const int Base=FFlood::Source+19*Sign;
+        if(Mode==2) {
+            Pool.Aperture.Init(1.f,FFlood::Cells);
+            for(int j=-12;j<=12;++j) Pool.Aperture[Base+FFlood::N+j]=0.f;
+        }
+        const auto Prior=Pool.Qx;
+        const double Water=Pool.Volume();
+        auto& Lip=Pool.Breakers.AddDefaulted_GetRef();
+        Lip.Foot=Axis*1274.+Up*StartZ;
+        Lip.Flow=Axis*(Run*.42);
+        Lip.Throw=Axis*(Run*.58)+Up*Lift;
+        Lip.HalfWidth=79.54f;
+        Lip.FeedDepth=6.11f;
+        Lip.Age=float(TimeToWater-.5*Step);
+        Lip.Life=.8f;
+        Pool.Curl(Step);
+        const int Pulses=Pool.Landings.Num();
+        const bool Single=Pool.Bows.Num()==2&&Pool.FallingFilm.Num()==1&&
+            FMath::Abs(Pool.Froth[Base]-.87f)<.0001f;
+        for(int j=0;j<Rate/4;++j) {
+            Pool.Curl(Step);
+            Pool.AdvectFoam(Step);
+        }
+        double Total=0.,Ahead=0.,Near=0.,Far=0.;
+        for(int y=-2;y<=2;++y) for(int x=-4;x<=8;++x) {
+            const float Fraction=Pool.Froth[Base+y*FFlood::N+x*Sign];
+            Total+=Fraction;
+            if(x>0) Ahead+=Fraction;
+            if(y<0) Near+=Fraction;
+            if(y>0) Far+=Fraction;
+        }
+        const double Budget=.87*FMath::Exp(-1.76*.25);
+        UE_LOG(LogTemp,Display,TEXT("Returning film %d Hz sign %d mode %d sides %.5f %.5f ahead %.5f total %.6f of %.6f"),
+            Rate,Sign,Mode,Near,Far,Ahead,Total,Budget);
+        Good&=Single&&FMath::Abs(Total-Budget)<.0001&&Ahead>0.&&
+            (Mode==1?Near<.0001:Near>.01)&&(Mode==0?Far>.01:Far<.0001)&&
+            Pool.Volume()==Water&&Pool.Qx==Prior&&Pool.Qy==Pool.Bed&&Pool.Bows.Num()==2&&Pool.Landings.Num()==Pulses;
+    }
+    // The opening breach accelerates from 234 to 575 cm/s across two
+    // columns. Only water crossing out of the donor can carry its air.
+    for(int Rate:{24,60,120}) for(int Lane:{1,-1,FFlood::N,-FFlood::N}) {
+        FFlood Pool;
+        constexpr float Depth=146.f,Air=.62f;
+        const float Step=1.f/Rate;
+        const int Base=FFlood::Source,Sign=Lane>0?1:-1;
+        Pool.H.Init(Depth,FFlood::Cells);
+        Pool.Bed.Init(0.f,FFlood::Cells);
+        Pool.Qx=Pool.Qy=Pool.Bed;
+        auto& Flux=FMath::Abs(Lane)==1?Pool.Qx:Pool.Qy;
+        auto Cross=[&](float Here,float Beyond) {
+            Pool.Froth=Pool.Bed;
+            Pool.Froth[Base]=Air;
+            Flux[Base]=Depth*Sign*Here;
+            Flux[Base+Lane]=Depth*Sign*Beyond;
+            Pool.AdvectFoam(Step);
+            const double Budget=Air*FMath::Exp(-1.76*Step);
+            const double Sent=Pool.Froth[Base+Lane];
+            Good&=FMath::Abs(Sent+Pool.Froth[Base]-Budget)<1.e-6;
+            return Sent*FFlood::Width/(Budget*Step);
+        };
+        const double Still=Cross(0.f,575.f),Running=Cross(234.f,575.f);
+        const double Facing=Cross(234.f,-234.f),Stopping=Cross(234.f,0.f);
+        UE_LOG(LogTemp,Display,TEXT("Film donor %d Hz lane %d still %.4f moving %.4f facing %.4f stopped %.4f"),
+            Rate,Lane,Still,Running,Facing,Stopping);
+        Good&=Still==0.&&Facing==0.&&FMath::Abs(Running-234.)<.001&&FMath::Abs(Stopping-234.)<.001;
+    }
+    // A body displaced 6% of the wet column under a falling tail.
+    // Isolate each restriction from the existing transport and decay.
+    for(int Rate:{24,60,120}) for(int Sign:{-1,1}) for(int Mode:{0,1,2,3,4,5}) {
+        FFlood Pool;
+        const float Step=1.f/Rate;
+        const int Base=FFlood::Source+Sign*(Mode==5?5:16),Next=Base+Sign,Wing=Base+FFlood::N;
+        Pool.H.Init(100.f,FFlood::Cells);
+        Pool.Bed.Init(0.f,FFlood::Cells);
+        Pool.Froth=Pool.Qy=Pool.Bed;
+        Pool.Qx.Init(80416.f*Sign,FFlood::Cells);
+        Pool.Froth[Base]=.87f;
+        Pool.Aperture.Init(1.f,FFlood::Cells);
+        if(Mode==1||Mode==5) Pool.Aperture[Base]=.93984f;
+        if(Mode==2) Pool.Aperture[Next]=.99566f;
+        if(Mode==3) Pool.Aperture[Wing]=.96441f;
+        if(Mode==4) Pool.Aperture[Next]=0.f;
+        FFlood Control=Pool;
+        Control.AdvectFoam(Step);
+        FFlood::FBreaker Tail{};
+        Tail.ReturnedAt=.58333f;Tail.Age=Tail.ReturnedAt+Step;Tail.FallDt=Step;Tail.StartGap=4.54;
+        Tail.HalfWidth=79.54f;Tail.FeedDepth=6.11f;
+        Tail.Flow=V(Sign*288.218,0.,0.);
+        Tail.Throw=V(Sign*398.015,0.,280.91);
+        Tail.Foot=Pool.AtCell(Base)+Up*95.-(Tail.Flow+Tail.Throw-Up*(.5*Pool.Gravity*Tail.ReturnedAt))*Tail.ReturnedAt;
+        Pool.FallingFilm.Add(Tail);
+        Pool.AdvectFoam(Step);
+        const double Open=Mode==5?0.:FMath::Min(Pool.Aperture[Base],Pool.Aperture[Next]);
+        const double Expected=Open*.87*(804.16-288.218)*Step/FFlood::Width;
+        const double Flank=Expected*(Tail.HalfWidth-.5*FFlood::Width)/(2.*Tail.HalfWidth)*Pool.Aperture[Wing];
+        const double Held=Control.Froth[Next]-Pool.Froth[Next];
+        double Balance=0.;
+        for(int i=0;i<FFlood::Cells;++i) Balance+=double(Pool.Froth[i])-Control.Froth[i];
+        UE_LOG(LogTemp,Display,TEXT("Film opening %d Hz sign %d mode %d held %.6f of %.6f flank %.6f of %.6f balance %.8f"),
+            Rate,Sign,Mode,Held,Expected,Pool.Froth[Wing],Flank,Balance);
+        Good&=FMath::Abs(Held-Expected)<1.e-6&&FMath::Abs(Pool.Froth[Wing]-Flank)<1.e-6&&
+            FMath::Abs(Balance)<1.e-6&&Pool.H==Control.H&&Pool.Qx==Control.Qx&&Pool.Qy==Control.Qy&&
+            (Expected>0.?Pool.Froth[Base]>Control.Froth[Base]:Pool.Froth==Control.Froth);
+    }
+    // A neighbouring patch can have foam despite receiving no air
+    // from this crest. Check a stopped lane and a transverse wash,
+    // then share an actual gain between two tails on the graded grid.
+    for(int Sign:{-1,1}) for(int Mode:{0,1,2}) {
+        FFlood Pool;
+        Pool.H.Init(100.f,FFlood::Cells);
+        Pool.Bed.Init(0.f,FFlood::Cells);
+        Pool.Froth=Pool.Bed;
+        Pool.Qx.Init(78100.f*Sign,FFlood::Cells);
+        Pool.Qy.Init(Mode==1?92000.f:0.f,FFlood::Cells);
+        const int Base=FFlood::Source+Sign*(Mode==2?33:19),Downstream=Base+Sign;
+        Pool.Froth[Base]=.87f;
+        Pool.Froth[Downstream]=Mode==2?.18f:.55f;
+        if(!Mode) Pool.Qx[Downstream]=0.f;
+        if(Mode==2) {
+            Pool.Froth[Base-FFlood::N]=1.f;
+            Pool.Froth[Base+FFlood::N]=.98f;
+        }
+        constexpr float Step=1.f/24;
+        FFlood Control=Pool;
+        Control.AdvectFoam(Step);
+        FFlood::FBreaker Tail{};
+        Tail.Age=.5f+Step;Tail.ReturnedAt=.5f;Tail.FallDt=Step;Tail.StartGap=2.;
+        Tail.HalfWidth=79.54f;Tail.FeedDepth=6.11f;
+        Tail.Flow=V(Sign*299.,0.,0.);
+        Tail.Throw=V(Sign*412.,0.,277.);
+        Tail.Foot=Pool.AtCell(Base)+Up*95.-(Tail.Flow+Tail.Throw-Up*(.25*Pool.Gravity))*.5;
+        Pool.FallingFilm.Add(Tail);
+        if(Mode==2) Pool.FallingFilm.Add(Tail);
+        Pool.AdvectFoam(Step);
+        double Delta=0.;
+        bool Bounded=true;
+        for(int i=0;i<FFlood::Cells;++i) {
+            Delta+=(double(Pool.Froth[i])-Control.Froth[i])*FFlood::WaterCellArea(i);
+            Bounded&=Pool.Froth[i]>=0.f&&Pool.Froth[i]<=1.f;
+        }
+        const float Protected=Mode==2?float(.18*FMath::Exp(-1.76*Step)):Control.Froth[Downstream];
+        UE_LOG(LogTemp,Display,TEXT("Return bank %d mode %d receiver %.6f -> %.6f prior %.6f area change %.6f"),
+            Sign,Mode,Control.Froth[Downstream],Pool.Froth[Downstream],Protected,Delta);
+        Good&=Bounded&&FMath::Abs(Delta)<.01&&Pool.Froth[Downstream]>=Protected-1.e-6f&&
+            (Mode==2?Pool.Froth[Base]>Control.Froth[Base]:Pool.Froth==Control.Froth);
+    }
+    return Good;
+}
+
+// Recheck only the last descending endpoint. Redrawing the pool can
+// change this endpoint, never the gap at the start of the interval.
+int FFlood::CoveredTip(const FBreaker& A,V& Tip) const
+{
+    if(A.FallDt<=0.f||A.StartGap<0.) return INDEX_NONE;
+    Tip=A.Foot+(A.Flow+A.Throw-Up*(.5*Gravity*A.Age))*A.Age;
+    const int i=CellAt(Tip);
+    return RunoutFraction(i)>0.f&&Tip.Z<SurfaceZ(Tip-Origin,i)?i:INDEX_NONE;
+}
+
+void FFlood::CatchCrests()
+{
+    for(int k=Breakers.Num()-1;k>=0;--k) {
+        V Tip;
+        const int i=CoveredTip(Breakers[k],Tip);
+        if(i>=0) EndBreaker(k,Tip,i,true,Breakers[k].FallDt,nullptr);
+    }
+}
+
+void FFlood::AdvanceBreakers(float Dt,int First,FReturnAir* AfterFlow)
+{
+    for(int k=Breakers.Num()-1;k>=First;k--) {
+        auto& A=Breakers[k];
+        A.Age+=Dt;
+        const V Tip=A.Foot+(A.Flow+A.Throw-Up*(.5*Gravity*A.Age))*A.Age;
+        const int i=CellAt(Tip);
+        // A rolling face launches and draws against the sloping surface.
+        // Return its air there too. A single cell centre can be high
+        // enough to swallow the entire sheet while it is still aloft.
+        const bool Outlet=A.HalfHeight>0.f;
+        bool Touch=i>=0&&A.Age>A.Life*.37&&
+            Tip.Z<(Outlet||A.FeedDepth>0.f?SurfaceZ(Tip-Origin,i):double(Bed[i]+H[i]));
+        if(Touch&&Outlet&&A.Age<A.Life*.5) {
+            // The jet can rise out of the falling surface downstream.
+            // Look only as far as the open segment checked by MeasureBreach,
+            // and never past the apex of this parcel's pressure-driven arc.
+            const double Flight=FMath::Min(.5*A.Life,Width/A.Throw.Size2D());
+            if(Flight>A.Age) {
+                const V Exit=A.Foot+(A.Flow+A.Throw-Up*(.5*Gravity*Flight))*Flight;
+                const int Receiver=CellAt(Exit);
+                if(Receiver>=0&&Bed[Receiver]<450.f&&Exit.Z>SurfaceZ(Exit-Origin,Receiver)) Touch=false;
+            }
+        }
+        // The life at release predicts the crossing of a moving pool.
+        // On a falling face, continue the same arc to its new waterline
+        // only if the entire extra span still clears the structure.
+        if(!Outlet&&A.FeedDepth>0.f&&A.Age>=A.Life&&!Touch&&RunoutFraction(i)>0.f) {
+            const double Gap=Tip.Z-SurfaceZ(Tip-Origin,i);
+            const double Down=Gravity*A.Age-A.Throw.Z;
+            if(Gap>0.&&Down>0.) {
+                const double Left=2.*Gap/(Down+FMath::Sqrt(Down*Down+2.*Gravity*Gap));
+                const V Run=Flat(A.Flow+A.Throw);
+                // A local level can correct a sub-cell crossing. Beyond
+                // the receiving column the surface is independent, and
+                // the expired sheet cannot seed another pressure pulse.
+                const double Extra=A.Age-A.Life+Left;
+                const V Edge=(Up^Dir(Run))*(1.72*A.HalfWidth);
+                if((Run*Extra).SizeSquared()<=FMath::Square(Width)&&
+                   ClearCrestRun(*this,A.Foot+Run*A.Life,Run,Extra,Edge))
+                    A.Life=float(A.Age+Left);
+            }
+        }
+        const bool Expired=A.Age>A.Life&&!(Outlet&&RunoutFraction(i)>0.f);
+        if(Touch&&Outlet&&!Expired) {
+            // The centre may be underwater while the upper half
+            // crosses the pool. Check the actual leading knot halfway
+            // from the centre to the top, at its own pressure head.
+            const double Rise=.5*A.HalfHeight;
+            const double Ratio=FMath::Sqrt(FMath::Max(.0,1.-2.*Gravity*Rise/A.Throw.SizeSquared()));
+            const double Rib=FMath::Sin(5.5+A.Phase)+.6*FMath::Cos(4.5+A.Phase);
+            const V Peak=A.Foot+A.Flow*A.Age+SlitTravel(A,Gravity,A.Age,Rise,Ratio,Up^Dir(A.Throw),0.,Rib);
+            const int HighCell=CellAt(Peak);
+            if(HighCell>=0&&Bed[HighCell]<450.f) {
+                const double Surface=SurfaceZ(Peak-Origin,HighCell);
+                const double Fall=A.Foot.Z+A.Flow.Z*A.Age+Rise-Surface;
+                // Past the launch level both lanes must be open. Keep
+                // only the part of the upper arc that still carries film.
+                if(Peak.Z>Surface&&(A.Age<=A.Life||(Fall>Rise&&RunoutFraction(HighCell)>0.f&&
+                   SlitAge(A.Age,A.Throw.Z*Ratio,Fall,Gravity)<FilmEnd))) Touch=false;
+            }
+        }
+        if(!Outlet&&A.FeedDepth>0.f&&A.Age>A.Life*.37&&Gravity*double(A.Age)>A.Throw.Z&&Dt>0.f&&RunoutFraction(i)>0.f) {
+            A.FallDt=FMath::Min(Dt,A.Age);
+            const double StepTime=A.FallDt,Fall=Gravity*double(A.Age)-A.Throw.Z;
+            const V Prior=Tip-Flat(A.Flow+A.Throw)*StepTime+Up*((Fall-.5*Gravity*StepTime)*StepTime);
+            const int Previous=CellAt(Prior);
+            A.StartGap=Previous<0?-1.:Prior.Z-SurfaceZ(Prior-Origin,Previous);
+        } else A.FallDt=0.f;
+        if(i<0||Expired||Bed[i]>Tip.Z+12||Touch) {
+            const bool Landing=Touch&&!Outlet&&A.FeedDepth>0.f&&RunoutFraction(i)>0.f;
+            EndBreaker(k,Tip,i,Landing,Dt,AfterFlow);
+        }
+    }
+    // A landing frees its launch slot immediately. Keep at most one
+    // mesh worth of airborne tails, newest first in priority.
+    if(FallingFilm.Num()>BreakerLimit) FallingFilm.RemoveAt(0,FallingFilm.Num()-BreakerLimit,EAllowShrinking::No);
+}
+
+
+// A strip of width D gathers one initial mass per D of travel relative
+// to the water. With momentum fixed, (1+x/D) dx/dt = launch slip.
+// Integrate the launch component only. Curl already carries both the
+// parcel and its surrounding current, including the return after apex.
+FFlood::FRing::FLoadedLip FFlood::FRing::Entrain(double Time,double G) const
+{
+    if(LaunchSlip.IsZero()||Ejection<=0.f||Radius<=0.f) return {};
+    const double Apex=Ejection/G;
+    const double Duration=Time<=Apex?Time:Apex*(2.-FMath::Exp(1.-Time/Apex));
+    const V Run=LaunchSlip*Duration;
+    const double Diameters=Run.Size()/(2.*Radius);
+    // The free fingers are exposed on just their underside.
+    const double BaseMass=FMath::Sqrt(1.+2.*Diameters);
+    const double TipMass=FMath::Sqrt(1.+Diameters);
+    const double BaseTravel=2./(1.+BaseMass);
+    const double Extra=2./(1.+TipMass)-BaseTravel;
+    return {Run*(1.-BaseTravel),Run*Extra,1./BaseMass,1./TipMass,2.*Radius*Diameters*Extra};
+}
+
+// The incident drop displaces a sheet of street water. Its lip travels
+// out and up until gravity returns each spoke to the local free surface.
+void FFlood::DrawCrowns()
+{
+    constexpr int Spokes=2*FRing::TipCount,Rows=7,Limit=14;
+    struct FCrown { const FRing* Wave; FRing::FLoadedLip Load; };
+    TArray<FCrown,TInlineAllocator<Limit>> Active;
+    for(const auto& Wave:Rings) {
+        if(Wave.Ejection<=0.||Wave.Age*Gravity>=2.52*Wave.Ejection) continue;
+        const auto Load=Wave.Entrain(Wave.Age,Gravity);
+        const int Cell=CellAt(Origin+Wave.Point-Load.Lag);
+        if(Cell<0||H[Cell]<.36) continue;
+        Active.Add({&Wave,Load});
+        if(Active.Num()==Limit) break;
+    }
+    const auto* Prev=Sheet->GetProcMeshSection(4);
+    const bool Init=!Prev||Prev->ProcVertexBuffer.IsEmpty();
+    if(Active.IsEmpty()) {
+        if(!Init&&Sheet->IsMeshSectionVisible(4)) Sheet->SetMeshSectionVisible(4,false);
+        return;
+    }
+    // UE converts every vertex in the section on the render thread,
+    // including transparent slots. Keep one smaller buffer for sparse
+    // returns. A dense shower expands it once and keeps the same film.
+    const int Previous=Init?0:Prev->ProcVertexBuffer.Num()/(Spokes*Rows);
+    const int Slots=FMath::Max(Previous,Active.Num()<=8?8:Limit);
+    const int Count=Spokes*Rows*Slots;
+    TArray<V> Vert,NormalsOut;
+    TArray<FVector2D> Tex;
+    TArray<FColor> Ink;
+    TArray<int32> Faces;
+    Vert.SetNumZeroed(Count);
+    NormalsOut.Init(Up,Count);
+    Tex.SetNumZeroed(Count);
+    Ink.Init(FColor(0,128,128,0),Count);
+    if(Slots!=Previous) {
+        Faces.Reserve(6*Spokes*(Rows-1)*Slots);
+        for(int k=0;k<Slots;k++) for(int y=1;y<Rows;y++) for(int x=0;x<Spokes;x++) {
+            const int a=(k*Rows+y)*Spokes+x,b=a-x+(x+1)%Spokes;
+            // Spokes run counterclockwise and successive rings rise
+            // outwards. Face the air like the authored lip normals.
+            Faces.Append({a-Spokes,b-Spokes,a,b-Spokes,b,a});
+        }
+    }
+    // One writer per crown. Its spokes read the finished sheet and
+    // write seven rows in a disjoint block. Publish only after joining.
+    ParallelFor(TEXT("WaterCrowns"),Active.Num(),1,[this,&Active,&Vert,&NormalsOut,&Tex,&Ink](int k) {
+        const auto& Wave=*Active[k].Wave;
+        const auto& Load=Active[k].Load;
+        const V Base=Wave.Point-Load.Lag;
+        const double t=Wave.Age;
+        const double Drop=Gravity*t*.5;
+        const double Speed=Wave.Ejection;
+        const double Travel=(.29*Speed+.34*Wave.Speed)*t;
+        const int Centre=CellAt(Origin+Base);
+        const double Height=SurfaceZ(Base,Centre);
+        const double Free=Wave.ReleasedTips&&t>0.?FMath::Max(0.,1.-Wave.PinchTime(Gravity)/t):0.;
+        for(int x=0;x<Spokes;x++) {
+            const double Phi=x*(2.*PI/Spokes);
+            auto Lip=Wave.Lip(Phi);
+            if(Free>0.) {
+                // Keep all pre-release travel. Beyond the pinch only
+                // the pressure-driven web remains. Interpolate release
+                // at the spoke between two sampled jets, including wrap.
+                const double Share=Wave.TipShare(.5*x);
+                const double Gone=Lip.Jet*Share*Free;
+                Lip.Jet-=Gone;
+                Lip.Height-=FRing::JetRise*Gone;
+            }
+            const V Out=Lip.Out;
+            const double Edge=Lip.Seat+Travel;
+            V AcrossLip=Out;
+            if(Wave.BeamAspect>1.) {
+                // Correct the radial normal by -d(Seat)/dPhi / Edge.
+                const V Tangent=Up^Out;
+                const double Gradient=(Wave.BeamAspect-1./Wave.BeamAspect)*(Out|Wave.Upstream)*(Tangent|Wave.Upstream);
+                AcrossLip+=Tangent*(Gradient*FMath::Square(Lip.Seat/Wave.Radius)*Lip.Seat/Edge);
+            }
+            const double Pull=Load.Stretch(Lip);
+            const double Crest=t*FMath::Max(0.,Speed*Lip.Height-Drop);
+            const double Return=FMath::Max(.001,2.*Speed*Lip.Height/Gravity);
+            const double Drain=FMath::SmoothStep(.49,1.,t/Return);
+            const double Foam=FMath::SmoothStep(.14,3.8,Crest)*(.43+.57*Lip.Jet)*(1.-.49*Drain);
+            const bool Contact=!Wave.Upstream.IsZero();
+            double RootLevel=Height;
+            bool Connected=true;
+            for(int y=0;y<Rows;y++) {
+                const double U=double(y)/(Rows-1);
+                const double Span=Edge*Lip.Footprint(U)+Pull*U*U;
+                const V Pt=Base+Out*Span;
+                const int Cell=CellAt(Origin+Pt);
+                const int Id=(k*Rows+y)*Spokes+x;
+                const bool Wet=Connected&&Cell>=0&&H[Cell]>=.12;
+                const double Surface=Wet?SurfaceZ(Pt,Cell):Height;
+                if(!Wet||FMath::Abs((Contact?Surface:Bed[Cell]+H[Cell])-Height)>20.) {
+                    if(Contact) Connected=false;
+                    Vert[Id]=Pt+Up*Height;
+                    continue;
+                }
+                // During a stroke the middle of the impact is a hollow.
+                // Launch from the shoulder of the displaced water. As the
+                // spray returns, meet the surface below its new position.
+                if(Contact&&y==0) RootLevel=Surface;
+                const double Level=FMath::Lerp(Surface,RootLevel,U*(1.-Drain));
+                Vert[Id]=Pt+Up*(Level-.68+(Crest+1.5)*U);
+                const double Slope=Edge*Lip.Spread*(.13+2.*Lip.Slant()*U)+2.*Pull*U;
+                NormalsOut[Id]=(Up*Slope-AcrossLip*(Crest+1.5)).GetSafeNormal();
+                Tex[Id]=FVector2D(Pt.X*.019,Pt.Y*.019+.89*U);
+                // The web between the fingers tears first. Keep a
+                // coherent meniscus until the falling rim meets its wave.
+                const double Holes=FMath::SmoothStep(.42,.98,U+Drain*.25-Lip.Jet*.57);
+                const double Margin=FMath::SmoothStep(.71,1.,U);
+                const double Broken=Holes*(1.-Margin*Drain*.57);
+                // The same pocket of entrained air is spread over a longer arc.
+                const double Coverage=Contact?Lip.Seat*Lip.Footprint(U)/Span:1.;
+                Ink[Id]=FColor(88.+119.*U,128,128,(157.+79.*Margin)*Foam*(1.-.91*Broken)*Coverage);
+            }
+        }
+    });
+    if(Slots!=Previous) Sheet->CreateMeshSection(4,Vert,Faces,NormalsOut,Tex,Ink,{},false);
+    else Sheet->UpdateMeshSection(4,Vert,NormalsOut,Tex,Ink,{});
+    if(Init) {
+        // A sparse rim rides above the reflecting water. Inherit
+        // the airborne pass and leave the full optical path below.
+        if(auto* SprayFilm=Cast<Mat>(Sheet->GetMaterial(2))) {
+            auto* Film=Mat::Create(SprayFilm->Parent,Sheet);
+            Film->CopyParameterOverrides(SprayFilm);
+            Film->SetScalarParameterValue(TEXT("Atomised"),.63f);
+            Film->SetScalarParameterValue(TEXT("Opacity"),.42f);
+            Film->SetScalarParameterValue(TEXT("Bubble"),1.92f);
+            Film->SetScalarParameterValue(TEXT("EdgeDepth"),2.1f);
+            Film->SetVectorParameterValue(TEXT("Absorption"),FLinearColor(.17f,.22f,.26f));
+            Film->SetVectorParameterValue(TEXT("Scatter"),FLinearColor(.26f,.312f,.344f));
+            Sheet->SetMaterial(4,Film);
+        }
+    }
+    if(!Sheet->IsMeshSectionVisible(4)) Sheet->SetMeshSectionVisible(4,true);
+}
+
+void FFlood::DrawBreakers()
+{
+    const int Strips=FMath::Min(BreakerLimit,Breakers.Num()+FallingFilm.Num());
+    const int Overflow=Breakers.Num()+FallingFilm.Num()-Strips;
+    if(!Strips) {
+        if(BreakersActive) Sheet->SetMeshSectionVisible(2,false);
+        BreakersActive=false;
+        return;
+    }
+    constexpr int Across=FBreaker::Bands,Along=FilmRows;
+    auto* Existing=Sheet->GetProcMeshSection(2);
+    const bool Init=!Existing||Existing->ProcVertexBuffer.IsEmpty();
+    const int Previous=Init?0:Existing->ProcVertexBuffer.Num()/(Across*Along);
+    const int Slots=FMath::Max(Previous,((Strips+15)/16)*16);
+    const int Count=Across*Along*Slots;
+    const bool Rebuild=Init||Existing->ProcVertexBuffer.Num()!=Count;
+    auto* Published=Rebuild?nullptr:Existing->ProcVertexBuffer.GetData();
+    TArray<V> MeshPoints,Direction;
+    TArray<FProcMeshTangent> FilmAxes;
+    TArray<FColor> Tint;
+    TArray<FVector2D> ST,Columns;
+    TArray<int32> Index;
+    MeshPoints.SetNumUninitialized(Count);
+    if(Rebuild) {
+        Direction.SetNumUninitialized(Count);
+        FilmAxes.SetNumUninitialized(Count);
+        Columns.SetNumUninitialized(Count);
+    }
+    // Like the pool bands, keep the frame in the live vertex buffer
+    // on updates. Each worker owns a disjoint range until the upload.
+    auto WriteFrame=[&](int At,const V& Slope,const V& AxisU,const FVector2D& Limits) {
+        if(Published) {
+            Published[At].UV2=Limits;
+            Published[At].Normal=Slope;
+            Published[At].Tangent=FProcMeshTangent(AxisU,false);
+        } else {
+            Columns[At]=Limits;
+            Direction[At]=Slope;
+            FilmAxes[At]=FProcMeshTangent(AxisU,false);
+        }
+    };
+    Tint.SetNumUninitialized(Count);
+    ST.SetNumUninitialized(Count);
+    for(int i=Strips*Across*Along;i<Count;i++) {
+        MeshPoints[i]=V::ZeroVector;
+        WriteFrame(i,Up,V::ForwardVector,FVector2D::ZeroVector);
+        Tint[i]=FColor(0,128,128,0);
+        ST[i]=FVector2D::ZeroVector;
+    }
+    if(Rebuild) {
+        Index.Reserve(Slots*(Across-1)*(Along-1)*6);
+        for(int k=0;k<Slots;k++)
+            for(int y=1;y<Along;y++) for(int x=1;x<Across;x++) {
+                int i=(k*Along+y)*Across+x;
+                Index.Append({i-Across-1,i-Across,i-1,i-Across,i,i-1});
+            }
+    }
+    // Each lip owns a disjoint span of the mesh. Read the completed
+    // water field and join all workers before uploading the section.
+    auto BuildStrip=[this,&MeshPoints,&WriteFrame,&ST,&Tint](int k,const FBreaker& A) {
+        int Id=k*Across*Along;
+        const V SprayAxis=Flat(A.Throw).GetSafeNormal(1.e-6,V::ForwardVector);
+        const V Side=Up^SprayAxis;
+        const V Base=A.Foot+A.Flow*A.Age;
+        double T=A.Age/A.Life;
+        if(A.HalfHeight>0.f) {
+            // Let the same column lose cohesion on its actual descent.
+            // Neither the launch speed nor the finite feed changes.
+            const V Tip=Base+(A.Throw-Up*(.5*Gravity*A.Age))*A.Age;
+            const int Under=CellAt(Tip);
+            if(RunoutFraction(Under)>0.f) {
+                const double Fall=Base.Z-SurfaceZ(Tip-Origin,Under);
+                if(Fall>0.) T=SlitAge(A.Age,A.Throw.Z,Fall,Gravity);
+            }
+        }
+        constexpr double Spread=.62;
+        const double Radius=A.HalfWidth*(1.+Spread*T);
+        const double Cut=FMath::Max(31.,Radius*1.35);
+        // Each breaker draws on one finite pulse from the crest.
+        // Once one diameter of the source has passed the lip, the
+        // trailing strand also flies free. Keep the leading trajectory.
+        const double Speed=A.Throw.Size();
+        // Keep the bubbles small enough for a thin wake. The pitch
+        // belongs to the source, so spreading water carries the same
+        // cells through the apex without sliding over the surface.
+        const double LacePitch=FMath::Clamp(4.*A.HalfWidth,76.,1./.0031);
+        const bool Slit=A.HalfHeight>0.f;
+        // In the moving crest frame only the upturned flux can fold
+        // air into the feed. Width and depth cancel in their ratio.
+        // Keep this release ratio with the parcel through its apex.
+        const double RollFlux=A.FeedDepth>0.f?A.Throw.Z/FMath::Max(1.e-8,A.Throw.Size2D()):0.;
+        const double Feed=A.Pulse(Speed);
+        const double Tail=A.Age>0.f?1.-Feed/A.Age:0.;
+        // A vertical opening carries water through its measured
+        // width. Only the horizontal velocity crosses that plane.
+        const double Column=Slit?2.*A.HalfWidth:A.FeedDepth;
+        const double Through=Slit?A.Throw.Size2D():Speed;
+        const double PatchArea=Feed*Through*(2.*(Slit?A.HalfHeight:A.HalfWidth))/((Along-1)*(Across-1));
+        // Life bounds the launch. After the tip hits, the remaining
+        // film belongs to the parcels that have yet to reach the pool.
+        const bool SourceExpired=A.FeedDepth>0.f&&A.ReturnedAt==0.f&&A.Age>=A.Life;
+        // Resolve the shortest corrugation with more than two points
+        // per period. Carry each filament's phase from its own release.
+        struct FFilm {float Gap,Cover,Mixed;};
+        FFilm Film[Along*Across];
+        double Rib[Across],Drop[Across],Head[Across],RiseScale[Across];
+        double BandFeed[Across],Detached[Across],Delivery[Along*Across];
+        constexpr int HalfFan=Along/2;
+        struct FJetSpeed {double AtKnot,AcrossPanels;};
+        FJetSpeed JetSpeed[HalfFan+1][Across];
+        const bool VariableHead=Slit&&!A.Changes.IsEmpty();
+        for(int x=0;x<Across;x++) {
+            BandFeed[x]=Feed;
+            for(const auto& Mark:A.Changes) if(!(Mark.Open&(1u<<x))) {
+                BandFeed[x]=FMath::Min(Feed,double(Mark.Age));
+                break;
+            }
+            Detached[x]=A.Age>0.f?FMath::SmoothStep(.0,.61,1.-BandFeed[x]/A.Age):0.;
+            const double S=2.*x/(Across-1)-1.;
+            Rib[x]=.6*FMath::Cos(9.*S+A.Phase);
+            // Resolve the release plane from the centre to each
+            // flank. Lift squared and liquid supply scale with head.
+            const auto& Edge=A.Inlet[S>0.?1:0];
+            // The crest is a local maximum. Match its horizontal
+            // tangent from both flanks. Opposite samples within one
+            // half still sum to one, preserving its mean depth and
+            // lift head even at the discrete knot spacing.
+            const double Flank=FMath::SmoothStep(.0,1.,FMath::Abs(S));
+            Drop[x]=Flank*Edge.Drop;
+            Head[x]=FMath::Lerp(1.,double(Edge.Head),Flank);
+            // At a slit the same pressure head drives both the
+            // ballistic arc and the discharge of this height band.
+            RiseScale[x]=Slit?FMath::Sqrt(FMath::Max(.0,1.-2.*Gravity*(S*A.HalfHeight)/(Speed*Speed))):
+                FMath::Sqrt(Head[x]);
+            if(!VariableHead) continue;
+            // Both wings sample the same release times. Integrate the
+            // speed over this height's finite feed once. A change at a
+            // knot affects the next parcel, never the one already free.
+            double JetTime[HalfFan+1],Integrated[HalfFan+1];
+            double PreviousMark=0.,PaidOut=0.,BandSpeed=RiseScale[x];
+            int NextChange=0;
+            for(int j=0;j<=HalfFan;++j) {
+                JetTime[j]=BandFeed[x]*FMath::Square(double(j)/HalfFan);
+                while(NextChange<A.Changes.Num()&&A.Changes[NextChange].Age<JetTime[j]) {
+                    const auto& Mark=A.Changes[NextChange++];
+                    PaidOut+=(Mark.Age-PreviousMark)*BandSpeed;
+                    PreviousMark=Mark.Age;
+                    BandSpeed=FMath::Sqrt(FMath::Max(.0,1.-2.*Gravity*(S*A.HalfHeight+Mark.LostHead)/(Speed*Speed)));
+                }
+                JetSpeed[j][x].AtKnot=BandSpeed;
+                Integrated[j]=PaidOut+(JetTime[j]-PreviousMark)*BandSpeed;
+            }
+            for(int j=0;j<=HalfFan;++j) {
+                const int Earlier=j?j-1:0,Later=FMath::Min(j+1,HalfFan);
+                const double JetSpan=JetTime[Later]-JetTime[Earlier];
+                JetSpeed[j][x].AcrossPanels=JetSpan>0.?(Integrated[Later]-Integrated[Earlier])/JetSpan:0.;
+            }
+        }
+        for(int y=0;y<Along;y++) {
+            const double U=double(y)/(Along-1);
+            // Trace the leading face across both free edges. The
+            // centre is the oldest parcel. Its wings are still fed
+            // from the mouth until this pulse leaves the slot.
+            const double Wing=2.*U-1.;
+            const double Progress=Slit?1.-Wing*Wing:U;
+            // A slit splits one feed between two wings. A panel
+            // spans half the change in Wing squared, not a uniform
+            // time step. Average the two adjacent panel intervals
+            // at a knot, using one interval at each free edge.
+            constexpr double WingStep=2./(Along-1);
+            const double FeedWeight=y==0||y==Along-1?2.-WingStep:FMath::Max(WingStep,2.*FMath::Abs(Wing));
+            const double Shed=Feed*(1.-Progress);
+            // Use distance along the launch, including the vertical
+            // component. Projecting on the road crushed the entire
+            // length of an upright splash into a single texel row.
+            const V ReleasePoint=A.Foot-Origin-SprayAxis*(Speed*Shed);
+            const double Release=FMath::SmoothStep(0.,.61,FMath::Lerp(Tail,1.,U));
+            // Curl tests the central parcel at its full incident speed.
+            // Taper launch energy towards the free edges, preserving
+            // the integrated head of this row. Return the corrugation
+            // removed near the centre in proportion to S squared.
+            double Ridges[Across],Returned=0.;
+            for(int x=0;x<Across;x++) {
+                const double S=2.*x/(Across-1)-1.;
+                Ridges[x]=FMath::Sin(11.*S+A.Phase+BandFeed[x]*(1.-Progress)*7.)+Rib[x];
+                Returned+=(1.-S*S)*Ridges[x];
+            }
+            constexpr double MeanSquare=double(Across+1)/(3.*(Across-1));
+            Returned/=Across*MeanSquare;
+            for(int x=0;x<Across;x++,Id++) {
+                const double S=2.*x/(Across-1)-1.;
+                const double Ridge=Ridges[x];
+                const double ReleasedAt=BandFeed[x]*(1.-Progress);
+                const double Time=A.Age-ReleasedAt;
+                const int WingIndex=FMath::Abs(y-HalfFan);
+                const double SpeedRatio=VariableHead?JetSpeed[WingIndex][x].AtKnot:RiseScale[x];
+                if(Slit) {
+                    const double PanelSpeed=VariableHead?JetSpeed[WingIndex][x].AcrossPanels:SpeedRatio;
+                    Delivery[y*Across+x]=BandFeed[x]*Through*(2.*A.HalfHeight)*PanelSpeed*FeedWeight/((Along-1)*(Across-1));
+                }
+                const double Fraction=1.-S*S*(.74-.11*(Ridge+Returned));
+                V D;
+                if(Slit) {
+                    D=SlitTravel(A,Gravity,Time,S*A.HalfHeight,SpeedRatio,Side,Wing,Ridge);
+                } else {
+                    // Each row starts at the width sampled by the inlet and
+                    // UV0. Apply the corrugation to its lateral flight, not
+                    // to the source. Keep the same terminal fan inside the
+                    // 1.72 half-width checked by ClearCrestRun.
+                    const double EndSpan=(1.+Spread)*(1.+.037*Ridge);
+                    const double Span=A.HalfWidth*S*FMath::Lerp(1.,EndSpan,FMath::Min(1.,Time/A.Life));
+                    D=Side*Span+A.Throw*(Time*FMath::Sqrt(Fraction));
+                    D.Z=D.Z*RiseScale[x]-(.5*Gravity*Time*Time+Drop[x]);
+                }
+                V Pt=Base+D-Origin;
+                // An ejected sheet loses its liquid connection as it
+                // leaves the crest. Do not bridge the pressure drop all
+                // the way down to a dry street or up to the tank rim.
+                const int Cell=CellAt(Base+D);
+                double Cohesion=0.,Connected=0.,Clearance=0.,BandAge=T;
+                if(Cell>=0&&Bed[Cell]<450.) {
+                    const double Depth=SurfaceZ(Pt,Cell);
+                    const double Gap=Depth-Base.Z+Drop[x];
+                    const double Hold=Slit?1.-Detached[x]:H[Cell]>.7?(1.-Detached[x])*(1.-FMath::SmoothStep(Cut*.37,Cut,FMath::Abs(Gap))):0.;
+                    const double Anchor=Depth-FMath::Min(12.f,H[Cell]*.55f);
+                    if(!Slit) Pt.Z=FMath::Lerp(Pt.Z,Anchor,Hold*(1.-Release));
+                    // A falling face leaves the outer filaments in
+                    // flight. Lose contact from the root out and let
+                    // the detached film break up before it lands.
+                    // A fed sheet contains younger parcels behind the
+                    // leading tip. They break up on their own clocks.
+                    // Across a tall slit the faster bottom can strike
+                    // while the higher, slower bands are still aloft.
+                    if(Slit&&Pt.Z>Depth&&Base.Z>Depth&&RunoutFraction(Cell)>0.f) {
+                        const double Fall=Base.Z+S*A.HalfHeight-Depth;
+                        if(Fall>0.) BandAge=SlitAge(Time,A.Throw.Z*SpeedRatio,Fall,Gravity);
+                    }
+                    const double Flight=A.FeedDepth>0.f?Time/A.Life:BandAge;
+                    const double Released=FMath::SmoothStep(.14,.55,Progress);
+                    const double Free=Released*(1.-FMath::SmoothStep(.41,FilmEnd,Flight));
+                    Clearance=Pt.Z-Depth;
+                    const double Above=FMath::SmoothStep(.0,FMath::Min(6.,.17*Radius),Clearance);
+                    Cohesion=FMath::Lerp(Free,1.,Hold)*Above;
+                    if(A.FeedDepth>0.f) Connected=FMath::Lerp(Released,1.,Hold)*Above;
+                }
+                // A receding pool cannot expose water already returned to it.
+                if(SourceExpired||(A.ReturnedAt>0.f&&Time>=A.ReturnedAt)) Cohesion=Connected=0.;
+                MeshPoints[Id]=Pt;
+                // Label spray by its point of release. The crest can
+                // turn under itself without dragging texture backwards.
+                const V Label=ReleasePoint+Side*(A.HalfWidth*S);
+                ST[Id]=Slit?FVector2D((A.Foot-Origin|Side)+Wing*BandFeed[x]*Speed,A.Foot.Z+S*A.HalfHeight)*.0031:
+                    FVector2D(Label.X,Label.Y)/LacePitch;
+                const double Fade=1.-FMath::SmoothStep(.67+.08*Ridge,1.,Slit?FMath::Abs(Wing):U);
+                const double Density=FMath::Clamp((1.-S*S)*(1.-BandAge*BandAge)*(.67+.34*Ridge)*Fade*.62,0.,1.);
+                Tint[Id]=FColor(FMath::Clamp(68.+122.*Progress+Ridge*54.,0.,255.),128,128,255*Density*Cohesion);
+                if(Slit) {
+                    // The free edge mixes first. The core stays clear
+                    // until transverse motion carries air in from the
+                    // sides. SlitTravel supplies the lateral speed per
+                    // unit width. Each parcel starts at its own release.
+                    const double Shear=SlitShear*Through*Time*SpeedRatio/Width;
+                    const double Mixed=(SlitShear*Wing*Wing+Shear*Shear)/(1.+Shear*Shear);
+                    Tint[Id].R=uint8(Tint[Id].R*Mixed);
+                    Tint[Id].A=uint8(Tint[Id].A*Mixed);
+                    // The exposed ribbon has a liquid path until it
+                    // breaks apart. Reuse its original release and
+                    // immersion mask, including the free edges.
+                    Film[y*Across+x]={float(Clearance),float((1.-S*S)*Fade*Cohesion),float(Mixed)};
+                } else if(A.FeedDepth>0.f) {
+                    // A breaking wave carries clear water beneath its
+                    // aerated rim. The foam rolls back down the face as
+                    // each strand passes its own ballistic apex.
+                    const double Apex=A.Throw.Z*FMath::Sqrt(Fraction)*RiseScale[x]/Gravity;
+                    // Turn from zero descent at the apex to full return
+                    // speed as the sheet recrosses its launch height.
+                    const double Turn=Apex>0.?FMath::SmoothStep(1.,2.,Time/Apex):0.;
+                    const double Lip=FMath::SmoothStep(.24,.74,Progress+.08*Ridge);
+                    const double Air=FMath::Lerp(Lip*FMath::Min(1.,RollFlux*RiseScale[x]),1.,Turn);
+                    Tint[Id].R=uint8(255.*Air);
+                    // The leading knot owns a half-panel of the measured
+                    // column. Fade tapers the mist, not this liquid. The
+                    // one-sided area, gap and return time bound its cover.
+                    Film[y*Across+x]={float(Clearance),float((1.-S*S)*Connected),0.f};
+                }
+            }
+        }
+        Id=k*Across*Along;
+        for(int y=0;y<Along;++y) for(int x=0;x<Across;++x,++Id) {
+            const int Ahead=Id+(y+1<Along?Across:0),Behind=Id-(y?Across:0);
+            const int Right=Id+(x+1<Across?1:0),Left=Id-(x?1:0);
+            const V Run=MeshPoints[Ahead]-MeshPoints[Behind];
+            const V WidthVector=MeshPoints[Right]-MeshPoints[Left];
+            const V Patch=Run^WidthVector;
+            const V Slope=Patch.GetSafeNormal(1.e-6,Up);
+            // At a slit V is height and U increases with the wing.
+            // A crest uses the launch plane. Follow +U at constant V
+            // there, even when the lip turns through vertical. Both
+            // maps preserve the order of Run and WidthVector.
+            V AxisU=Slit?Run:Run*(ST[Right].Y-ST[Left].Y)-WidthVector*(ST[Ahead].Y-ST[Behind].Y);
+            AxisU=V::VectorPlaneProject(AxisU,Slope);
+            if(AxisU.SizeSquared()<1.e-16)
+                AxisU=(FMath::Abs(Slope.Z)<.9?Up:V::RightVector)^Slope;
+            FVector2D Limits=FVector2D::ZeroVector;
+            // The same parcel covers more area when adjacent filaments
+            // diverge. Account for the one-sided stencil at each rim.
+            // Detached spray continues on its own trajectories.
+            const double Supply=(Slit?Delivery[y*Across+x]:PatchArea)*(x&&x+1<Across?2.:1.)*(y&&y+1<Along?2.:1.);
+            const double Area=Patch.Size();
+            const double Share=Area>Supply?Supply/Area:1.;
+            if(Column>0.) {
+                // Stretch thins the incoming column. Once it rejoins
+                // the water the main surface owns the optical path.
+                const auto& Wet=Film[y*Across+x];
+                const double Air=Tint[Id].R/255.;
+                // Clear film stretches by thinning. At the aerated edge
+                // the same stretch opens gaps between clumps. Their area
+                // times path still fits the supplied volume per vertex.
+                // Shear splits a pressure jet into clumps. Foam colour
+                // changes extinction inside them, not the area they fill.
+                const double Fill=FMath::Lerp(1.,Share,Slit?double(Wet.Mixed):Air);
+                const double Path=FMath::Min(double(Wet.Gap),Column*Head[x]*Share/FMath::Max(Fill,1.e-8));
+                // Same centimetre extinction as the sheet and the
+                // aerated contact meniscus, with no second water pass.
+                const double Optical=FMath::Max(.0,Path)*(.0098+.011*Air+.62*Air*Air);
+                const double Transmission=FMath::Pow(2.,-Optical);
+                Tint[Id].A=uint8(FMath::Lerp(255.*Wet.Cover*Fill,Tint[Id].A*Share,Transmission));
+                // Between rafts of bubbles the same column is clear water.
+                // Keep its two extinction limits separate from the mist.
+                if(!Slit&&Path>0.&&Wet.Cover>0.f)
+                    Limits=FVector2D(1.-FMath::Pow(2.,-.0098*Path),1.-Transmission)*(Wet.Cover*Fill);
+            } else if(Area>Supply) Tint[Id].A=uint8(Tint[Id].A*Share);
+            WriteFrame(Id,Slope,AxisU.GetSafeNormal(1.e-16),Limits);
+        }
+    };
+    ParallelFor(TEXT("WaterBreakers"),Strips,8,[this,&BuildStrip,Overflow](int k) {
+        BuildStrip(k,k<Breakers.Num()?Breakers[k]:FallingFilm[k-Breakers.Num()+Overflow]);
+    });
+    // Inspect the finished colours after the worker join. A strip with
+    // zero coverage at every knot cannot contribute between them.
+    // Lend only this upload slot. Its launch keeps ageing normally.
+    if(Overflow>0) {
+        int Vacant[BreakerLimit],Available=0;
+        for(int k=Breakers.Num()-1;k>=0&&Available<Overflow;--k) {
+            int i=0;
+            while(i<Across*Along&&!Tint[k*Across*Along+i].A) ++i;
+            if(i==Across*Along) Vacant[Available++]=k;
+        }
+        if(Available) ParallelFor(TEXT("WaterRunout"),Available,4,[this,&BuildStrip,&Vacant,Overflow](int j) {
+            BuildStrip(Vacant[j],FallingFilm[Overflow-1-j]);
+        });
+    }
+    if(Rebuild) Sheet->CreateMeshSection(2,MeshPoints,Index,Direction,ST,{},Columns,{},Tint,FilmAxes,false);
+    else Sheet->UpdateMeshSection(2,MeshPoints,{},ST,Tint,{});
+    if(!BreakersActive) Sheet->SetMeshSectionVisible(2,true);
+    BreakersActive=true;
+}

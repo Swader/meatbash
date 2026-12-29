@@ -1,0 +1,9 @@
+float2 cm=(FrontUV-float2(.5,1.-126./410.))*float2(1736.,410.);
+float2 px=max(fwidth(cm),.06);
+float x=abs(frac(cm.x/108.5+.5)-.5)*108.5;
+float y=abs(cm.y);
+float bandGap=min(y-1.6,abs(y-4.1)-.55);
+float rules=saturate(.5-bandGap/px.y)*saturate(.5+(x-12.)/px.x);
+float diamond=abs(.83*x+y-6.3)-1.04;
+float motif=saturate(.5-min(diamond,.83*x+y-2.)/(px.y+.83*px.x));
+return max(rules,motif)*(1.-smoothstep(3.,10.,max(px.y,.16*px.x)));

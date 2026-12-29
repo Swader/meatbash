@@ -1,0 +1,14 @@
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+Saved_*/
+__pycache__/
+.vs/
+*.sln
+*.vcxproj*
+# Bell Street is a private playtest. Do not put its assets on the public origin.
+Content/
+Builds/
+Evidence/
+SourceArt/
