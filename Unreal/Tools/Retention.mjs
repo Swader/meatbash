@@ -8,7 +8,10 @@ import {pathToFileURL} from 'node:url'
 
 const root=path.resolve(import.meta.dirname,'..')
 const version=/^(Continuity|Living|Windows)(\d+)([a-z]?)$/
-const captureNames=new Set(('Arrival BellStreet Blocked Breach Collapse Controls Counter Cover Flood Forms Masonry Raid Sidewalk Surge Titan Wings Wreck').split(' '))
+// Keep the existing repeatable routes with known Encode.ps1 durations.
+// Blocked is an unreproduced outcome, with no encoder mode of its own.
+const takeSeconds={Arrival:12,BellStreet:12,Breach:12,Collapse:32,Controls:12,Counter:12,
+  Cover:12,Flood:9,Forms:17,Masonry:9,Raid:28,Sidewalk:9,Surge:9,Titan:9,Wings:9,Wreck:9}
 const cooked=/^Meatbash\/Content\/Paks\/(Meatbash-Windows\.(ucas|utoc|pak)|global\.(ucas|utoc))$/
 const generated=/^(Engine\/(Binaries|Content|Extras|Plugins)\/|Meatbash\/Binaries\/Win64\/).+\.(exe|dll|html|pdb|ttf|tps|json)$/
 const slash=s=>s.split(path.sep).join('/')
@@ -36,6 +39,44 @@ function revisions(folder,prefix){
   return fs.readdirSync(folder,{withFileTypes:true}).filter(e=>e.isDirectory()&&!e.isSymbolicLink()&&e.name.startsWith(prefix)&&version.test(e.name))
     .map(e=>e.name).sort((a,b)=>b.localeCompare(a,'en',{numeric:true}))
 }
+// Encode.ps1 writes an isom +faststart file with video and audio.
+// A failed encode must neither retire an older take nor be retired.
+// Bound the metadata read and leave unfamiliar layouts untouched.
+function completedTake(file,seconds){
+  let fd
+  try{
+    fd=fs.openSync(file,'r')
+    const stat=fs.fstatSync(fd,{bigint:true}),size=Number(stat.size)
+    if(!stat.isFile()||size<=1000)return
+    const head=Buffer.allocUnsafe(Math.min(size,65536))
+    if(fs.readSync(fd,head,0,head.length,0)!==head.length)return
+    let pos=0
+    function box(type,min=8){
+      if(pos+8>head.length||head.toString('latin1',pos+4,pos+8)!==type)return false
+      const length=head.readUInt32BE(pos)
+      if(length<min||pos+length>head.length)return false
+      pos+=length
+      return true
+    }
+    if(!box('ftyp',16)||head.toString('latin1',8,12)!=='isom')return
+    const mvhd=pos+8
+    if(!box('moov'))return
+    const end=pos
+    pos=mvhd
+    if(!box('mvhd',108)||pos!==mvhd+108||head[mvhd+8]!==0)return
+    const scale=head.readUInt32BE(mvhd+20)
+    if(!scale||head.readUInt32BE(mvhd+24)!==scale*seconds)return
+    if(!box('trak',16)||!box('trak',16)||(pos<end&&!box('udta'))||pos!==end)return
+    box('free')
+    if(pos+8>head.length||head.toString('latin1',pos+4,pos+8)!=='mdat')return
+    const length=head.readUInt32BE(pos)
+    if(length<=8||pos+length!==size)return
+    const current=fs.lstatSync(file,{bigint:true})
+    if(current.ino===stat.ino&&current.mtimeNs===stat.mtimeNs&&current.size===stat.size)return stat
+  }catch{return}
+  finally{if(fd!==undefined)fs.closeSync(fd)}
+}
+
 export function collect(base,config,now=Date.now()){
   const at=(...parts)=>path.join(base,...parts)
   const keep=config.builds,limit=config.takes
@@ -44,8 +85,7 @@ export function collect(base,config,now=Date.now()){
   for(const dir of [builds,evidence,saved])safe(base,dir)
   const plan=[],retired=new Set(),pins=new Set(config.pinnedBuilds),active=new Set(config.pinnedTakes)
   const protect=new Set(config.pinnedEvidence)
-  function offer(file,category,anchor) {
-    const stat=fs.lstatSync(file,{bigint:true})
+  function offer(file,category,anchor,stat=fs.lstatSync(file,{bigint:true})) {
     if(!stat.isFile()||stat.size<=0n||Number(stat.mtimeMs)>now-120000)return
     plan.push({file:rel(base,file),category,anchor,size:Number(stat.size),identity:String(stat.ino),mtime:String(stat.mtimeNs)})
   }
@@ -93,25 +133,30 @@ export function collect(base,config,now=Date.now()){
       const takes=[...files(dir)].filter(p=>path.extname(p)==='.mp4')
       for(const p of takes){
         const shot=rel(evidence,p),file=path.basename(p,'.mp4')
-        if(active.has(shot)||!captureNames.has(file))continue
+        if(active.has(shot)||!Object.hasOwn(takeSeconds,file))continue
         const mode=file==='BellStreet'?'Film':file
         const location=path.dirname(p)
         const route=rel(dir,location)
         if(route&&!/^(Opening|Controls|Glide|Corner|Surge|Arrival|Counter|Breach|Cover|Latch|Climb|Cable|Wings|Shield|Crossing|StriderClimb|MawClimb|Leap|Hang|Flank|Kick|Traverse|Pendulum|Wet|Dry)$/.test(route))continue
         const log=[mode,'Package'+mode,mode+'Engine',file,'Package'+file].map(n=>path.join(location,n+'.log')).find(f=>fs.existsSync(f)&&fs.statSync(f).isFile())
-        if(!log||fs.statSync(p).size<=1000)continue
+        if(!log)continue
+        let seconds=takeSeconds[file]
         const size=fs.statSync(log).size
         const fd=fs.openSync(log,'r')
         try{
           const head=Buffer.alloc(Math.min(size,65536))
           fs.readSync(fd,head,0,head.length,0)
-          if(!head.toString().includes('-Street'+mode))continue
+          const flags=head.toString()
+          if(!flags.includes('-Street'+mode))continue
+          if(mode==='Controls'&&flags.includes('-StreetCrossing'))seconds=17
         }finally{fs.closeSync(fd)}
+        const movie=completedTake(p,seconds)
+        if(!movie)continue
         const label=kind+'/'+route+'/'+file
         const count=1+(slots.get(label)??0)
         slots.set(label,count)
         if(count<=limit)continue
-        offer(p,'replay',name)
+        offer(p,'replay',name,movie)
       }
     }
   }

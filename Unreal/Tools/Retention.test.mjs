@@ -4,6 +4,22 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {collect} from './Retention.mjs'
 
+// Build only the MP4 envelope used by the selector.
+function take(seconds=12){
+  function box(type,...contents){
+    const b=Buffer.concat([Buffer.alloc(8),...contents])
+    b.writeUInt32BE(b.length)
+    b.write(type,4)
+    return b
+  }
+  const clock=Buffer.alloc(100)
+  clock.writeUInt32BE(48000,12)
+  clock.writeUInt32BE(48000*seconds,16)
+  const track=box('trak',box('tkhd',Buffer.alloc(84)))
+  return Buffer.concat([box('ftyp',Buffer.from('isom'),Buffer.alloc(20)),
+    box('moov',box('mvhd',clock),track,track,box('udta')),box('free'),box('mdat',Buffer.alloc(1200))])
+}
+
 test('prune only old generated payloads and repeated captures', t=>{
   const base=fs.mkdtempSync(path.join(import.meta.dirname,'retention-test-'))
   const files=[],dirs=new Set([base])
@@ -31,7 +47,7 @@ test('prune only old generated payloads and repeated captures', t=>{
     if(n===1)add(p+'Meatbash/Saved/Crashes/diagnostics.txt')
     if(n===4)add(p+'Meatbash/Saved/SaveGames/BellStreet.bin')
     if(n!==3)for(const f of ['Street.cpp','Meatbash.Build.cs'])add('Saved/Release'+n+'Source/Source/Meatbash/'+f)
-    add('Evidence/Windows'+n+'/Breach.mp4','x'.repeat(1100))
+    add('Evidence/Windows'+n+'/Breach.mp4',take())
     if(n!==2)add('Evidence/Windows'+n+'/PackageBreach.log','-StreetBreach')
     add('Evidence/Windows'+n+'/Family.mp4')
     add('Evidence/Windows'+n+'/FailedEscape.mp4')
@@ -39,8 +55,27 @@ test('prune only old generated payloads and repeated captures', t=>{
   }
   add('Evidence/Windows11/Breach.mp4','short')
   add('Evidence/Windows11/PackageBreach.log','-StreetBreach')
-  add('Evidence/Windows12/Breach.mp4','x'.repeat(1100))
+  add('Evidence/Windows12/Breach.mp4',take())
   add('Evidence/Windows12/PackageBreach.log','-StreetCover')
+  // The fake future makes both the incomplete candidates and the
+  // newer would-be successors cold, independent of the age guard.
+  function breach(n,bytes) {
+    add('Evidence/Windows'+n+'/Breach.mp4',bytes)
+    add('Evidence/Windows'+n+'/PackageBreach.log','-StreetBreach')
+  }
+  const truncated=take().subarray(0,-1)
+  breach(0,truncated)
+  breach('1a',take(9))
+  breach(13,truncated)
+  breach(14,take(9))
+  breach(15,'x'.repeat(1100))
+  const unsealed=take()
+  unsealed.writeUInt32BE(0,unsealed.indexOf('mdat')-4)
+  breach(16,unsealed)
+  const broken=take()
+  broken.writeUInt32BE(0,broken.indexOf('trak')-4)
+  breach(17,broken)
+  breach(18,Buffer.concat([take(),Buffer.alloc(1)]))
   add('Evidence/Highlights/meatbash-highlights.mp4')
   add('Saved/ReferenceReview/Breach.mp4')
   const config={builds:4,takes:3,pinnedBuilds:['Continuity2'],pinnedTakes:['Windows4/Breach.mp4'],pinnedEvidence:['Windows3']}
@@ -53,5 +88,12 @@ test('prune only old generated payloads and repeated captures', t=>{
   assert(packages.every(p=>/Meatbash\.exe$|\/Content\/Paks\//.test(p.file)))
   assert.deepEqual(plan.filter(p=>p.category==='replay').map(p=>p.file),[7,6,5,1].map(n=>'Evidence/Windows'+n+'/Breach.mp4'))
   assert(!plan.some(p=>/Highlights|Saved\/|SaveGames|Family|ReferenceReview|Tests|Personal/.test(p.file)))
+  for(const n of [1,2,3,4,5]){
+    const p='Evidence/Living'+n+'/Crossing/'
+    add(p+'Controls.mp4',take(n===5?12:17))
+    add(p+'PackageControls.log','-StreetControls -StreetCrossing')
+  }
+  const crossing=collect(base,config,future).plan.filter(p=>p.file.endsWith('/Controls.mp4'))
+  assert.deepEqual(crossing.map(p=>p.file),['Evidence/Living1/Crossing/Controls.mp4'])
   assert.throws(()=>collect(base,{...config,builds:0},future))
 })
