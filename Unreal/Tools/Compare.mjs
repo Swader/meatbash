@@ -1375,9 +1375,21 @@ const pairs=[
  ['Remaining cover',4,43,'Cover',.15,8.7,'Watch what survives a strike. On the right a loose piece of wall intercepts an attack in the earlier build.'],
  ['Silhouette and scale',2,1,'Forms',.5,15.5,'The reference shows a development kit. Compare the detail that remains visible as the camera moves.']
 ]
-for (const [,id,,clip] of pairs)
-  for(const name of [String(id).includes('/')?id:reference+id,clip])
-    if(!(fs.statSync(path.join(root,name+'.mp4')).size>1000))throw Error('Missing '+name)
+// Omit only recordings explicitly retired by this playtest's retention
+// pass. An unexpected missing or truncated clip is still an error.
+const ledger=path.join(root,'../Saved/Retention/recordings.jsonl')
+const retired=new Set(fs.existsSync(ledger)?fs.readFileSync(ledger,'utf8').split(/\r?\n/).filter(Boolean).map(s=>JSON.parse(s).file):[])
+for(let i=pairs.length-1;i>=0;i--){
+  const [,id,,clip]=pairs[i]
+  let omitted=false
+  for(const name of [String(id).includes('/')?id:reference+id,clip]){
+    const file=path.join(root,name+'.mp4')
+    if(!fs.existsSync(file)&&retired.has('Evidence/'+name+'.mp4')) omitted=true
+    else if(!(fs.statSync(file).size>1000))throw Error('Missing '+name)
+  }
+  if(omitted)pairs.splice(i,1)
+}
+if(!pairs.length)throw Error('No recorded comparisons available')
 const template=fs.readFileSync(path.join(root,'Compare.html'),'utf8')
 function replace(from,to) {
  if(!page.includes(from))throw Error('Missing comparison template anchor '+from)

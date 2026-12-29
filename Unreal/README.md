@@ -2,6 +2,12 @@
 
 Local Windows UE 5.9 playtest. The [design notes](DESIGN.md) explain the intended endgame. The [visual targets](REFERENCES.md) cover the seven clips. The [feature checklist](FEATURES.md) separates working systems from unfinished ones. This checkout keeps the original browser game in the parent directory.
 
+## Local playtest storage
+
+On this workstation, build, package and capture scripts run [Retention.mjs](Tools/Retention.mjs). The local `Saved/Retention.json` profile keeps four recent complete numbered Windows builds and three recent recordings per replay, route and target. Save games, crash investigations, source snapshots, reference footage, the highlights folder, pinned comparisons and unrecognized files stay in place. Old links in field notes can point to retired recordings. The comparison player skips only recordings listed in the local retirement log.
+
+Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run the cleanup. Without a local profile it does nothing. Before a comparison, add its build folder to `pinnedBuilds`, its evidence folder to `pinnedEvidence` or its video path relative to Evidence to `pinnedTakes`. The profile's `root` must be this checkout's absolute Unreal directory. The lower limits for `builds` and `takes` are three and two. Receipts in `Saved/Retention` record removed files and measured free space.
+
 ## Current Windows prototype
 
 [Play Windows 2187](Builds/Continuity2187/Windows/Meatbash.exe). Press **Escape → 1 · Invasion** to start small. Press **M** in the menu to tune physics. Tap **K** when the dog lunges, then hold and release **J**. Break a cabinet mount with **J**, hold **F** to lift the case, then release **F** to throw or press **K** to put it down. Check the weight beside the player meter. Throwing with an empty hand spends body mass.

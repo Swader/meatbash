@@ -1,0 +1,229 @@
+// Opt-in local playtest retention. No profile means no automatic pruning.
+// Only generated UE payloads and repeatable capture modes are candidates.
+import fs from 'node:fs'
+import path from 'node:path'
+import {createHash} from 'node:crypto'
+import {execFileSync} from 'node:child_process'
+import {pathToFileURL} from 'node:url'
+
+const root=path.resolve(import.meta.dirname,'..')
+const version=/^(Continuity|Living|Windows)(\d+)([a-z]?)$/
+const captureNames=new Set(('Arrival BellStreet Blocked Breach Collapse Controls Counter Cover Flood Forms Masonry Raid Sidewalk Surge Titan Wings Wreck').split(' '))
+const cooked=/^Meatbash\/Content\/Paks\/(Meatbash-Windows\.(ucas|utoc|pak)|global\.(ucas|utoc))$/
+const generated=/^(Engine\/(Binaries|Content|Extras|Plugins)\/|Meatbash\/Binaries\/Win64\/).+\.(exe|dll|html|pdb|ttf|tps|json)$/
+const slash=s=>s.split(path.sep).join('/')
+const rel=(a,b)=>slash(path.relative(a,b))
+const same=(a,b)=>path.resolve(a)===path.resolve(b)
+
+function safe(base,p) {
+  const relative=path.relative(base,p)
+  if(!relative||relative.startsWith('..')||path.isAbsolute(relative))throw Error('Path outside retention root '+p)
+  let prefix=base
+  for(const name of relative.split(path.sep)){
+    prefix=path.join(prefix,name)
+    if(fs.lstatSync(prefix).isSymbolicLink())throw Error('Link in retention path '+prefix)
+  }
+  if(!same(fs.realpathSync.native(p),p))throw Error('Redirected path '+p)
+}
+function *files(dir) {
+  for(const e of fs.readdirSync(dir,{withFileTypes:true})){
+    const p=path.join(dir,e.name)
+    if(e.isDirectory()&&!e.isSymbolicLink())yield* files(p)
+    else if(e.isFile()&&!e.isSymbolicLink())yield p
+  }
+}
+function revisions(folder,prefix){
+  return fs.readdirSync(folder,{withFileTypes:true}).filter(e=>e.isDirectory()&&!e.isSymbolicLink()&&e.name.startsWith(prefix)&&version.test(e.name))
+    .map(e=>e.name).sort((a,b)=>b.localeCompare(a,'en',{numeric:true}))
+}
+export function collect(base,config,now=Date.now()){
+  const at=(...parts)=>path.join(base,...parts)
+  const keep=config.builds,limit=config.takes
+  if(!Number.isInteger(keep)||keep<3||!Number.isInteger(limit)||limit<2)throw Error('Unsafe retention count')
+  const builds=at('Builds'),evidence=at('Evidence'),saved=at('Saved')
+  for(const dir of [builds,evidence,saved])safe(base,dir)
+  const plan=[],retired=new Set(),pins=new Set(config.pinnedBuilds),active=new Set(config.pinnedTakes)
+  const protect=new Set(config.pinnedEvidence)
+  function offer(file,category,anchor) {
+    const stat=fs.lstatSync(file,{bigint:true})
+    if(!stat.isFile()||stat.size<=0n||Number(stat.mtimeMs)>now-120000)return
+    plan.push({file:rel(base,file),category,anchor,size:Number(stat.size),identity:String(stat.ino),mtime:String(stat.mtimeNs)})
+  }
+  // Incomplete cooks never displace a usable build. A named player's save
+  // pins its package, even when the save is only present in a subdirectory.
+  const editions=revisions(builds,'Continuity')
+  let kept=0
+  for(const name of editions){
+    const product=at('Builds',name,'Windows'),id=name.slice(10)
+    if(!fs.existsSync(product))continue
+    safe(builds,product)
+    const win=s=>path.join(product,s)
+    const projectSource=at('Saved','Release'+id+'Source','Source','Meatbash')
+    // Never touch an in-progress or failed candidate newer than the
+    // oldest protected package, even when some files already exist.
+    if(kept<keep){
+      const payload=['Meatbash.exe','Meatbash/Binaries/Win64/Meatbash.exe',
+        ...['global.utoc','global.ucas','Meatbash-Windows.pak','Meatbash-Windows.utoc','Meatbash-Windows.ucas']
+          .map(p=>'Meatbash/Content/Paks/'+p)]
+      if(payload.every(p=>{
+        const info=fs.lstatSync(win(p),{throwIfNoEntry:false})
+        return info?.isFile()&&info.size>0
+      }))kept++
+      continue
+    }
+    if(pins.has(name)||fs.existsSync(win('Meatbash/Saved/SaveGames'))||fs.existsSync(win('Meatbash/Saved/Crashes'))||
+      !fs.existsSync(path.join(projectSource,'Street.cpp'))||!fs.existsSync(path.join(projectSource,'Meatbash.Build.cs')))continue
+    const manifests=['NonUFS','Debug','UFS'].map(k=>win('Manifest_'+k+'Files_Win64.txt'))
+    if(!manifests.every(m=>fs.existsSync(m)&&fs.statSync(m).isFile()))continue
+    const parts=new Set(manifests.flatMap(p=>fs.readFileSync(p,'utf8').split(/\r?\n/).map(x=>x.split('\t')[0].replaceAll('\\','/'))))
+    if(!parts.has('Meatbash/Binaries/Win64/Meatbash.exe'))continue
+    retired.add(name)
+    for(const file of files(product)){
+      const r=rel(product,file)
+      if(r==='Meatbash.exe'||cooked.test(r)||(generated.test(r)&&parts.has(r)))offer(file,'package',name)
+    }
+  }
+  // Keep the latest repetitions per route separately for editor and package.
+  // Never infer that a personal video is disposable just from its extension.
+  const slots=new Map()
+  for(const kind of ['Windows','Living']){
+    for(const name of revisions(evidence,kind)){
+      const dir=path.join(evidence,name)
+      if(protect.has(name))continue
+      const takes=[...files(dir)].filter(p=>path.extname(p)==='.mp4')
+      for(const p of takes){
+        const shot=rel(evidence,p),file=path.basename(p,'.mp4')
+        if(active.has(shot)||!captureNames.has(file))continue
+        const mode=file==='BellStreet'?'Film':file
+        const location=path.dirname(p)
+        const route=rel(dir,location)
+        if(route&&!/^(Opening|Controls|Glide|Corner|Surge|Arrival|Counter|Breach|Cover|Latch|Climb|Cable|Wings|Shield|Crossing|StriderClimb|MawClimb|Leap|Hang|Flank|Kick|Traverse|Pendulum|Wet|Dry)$/.test(route))continue
+        const log=[mode,'Package'+mode,mode+'Engine',file,'Package'+file].map(n=>path.join(location,n+'.log')).find(f=>fs.existsSync(f)&&fs.statSync(f).isFile())
+        if(!log||fs.statSync(p).size<=1000)continue
+        const size=fs.statSync(log).size
+        const fd=fs.openSync(log,'r')
+        try{
+          const head=Buffer.alloc(Math.min(size,65536))
+          fs.readSync(fd,head,0,head.length,0)
+          if(!head.toString().includes('-Street'+mode))continue
+        }finally{fs.closeSync(fd)}
+        const label=kind+'/'+route+'/'+file
+        const count=1+(slots.get(label)??0)
+        slots.set(label,count)
+        if(count<=limit)continue
+        offer(p,'replay',name)
+      }
+    }
+  }
+  // Archives contain generated payloads from older playtests. Never
+  // discard a mixed archive, a crash build or an unrecognised format.
+  const archives=at('Saved','ArchivedSymbols')
+  if(fs.existsSync(archives)){
+    safe(saved,archives)
+    for(const entry of fs.readdirSync(archives)){
+      if(!/^(Debug|Content|Games|RetiredPlaytests)-\d+-\d+\.tar\.zst$/.test(entry))continue
+      const file=path.join(archives,entry),index=file.slice(0,-3)+'json'
+      if(!fs.existsSync(index))continue
+      safe(saved,index)
+      const info=JSON.parse(fs.readFileSync(index,'utf8').replace(/^\uFEFF/,''))
+      const paths=Object.keys(info.symbols??info.containers??info.products??{})
+      if(info.file!==entry||!/^[a-f0-9]{64}$/i.test(info.sha256)||!paths.length)continue
+      if(!paths.every(p=>{
+        const [,name,platform,...rest]=p.split('/')
+        return p.startsWith('Builds/')&&retired.has(name)&&platform==='Windows'&&
+          !fs.existsSync(at('Builds',name,'Windows','Meatbash','Saved','Crashes'))&&
+          (cooked.test(rest.join('/'))||/^(Meatbash\/Binaries\/Win64\/)?Meatbash\.(exe|pdb)$/.test(rest.join('/')))
+      }))continue
+      offer(file,'compiledArchive',info.sha256)
+    }
+  }
+  // Derived review previews and redundant Insights exports, never the
+  // trace itself, tuning, saved worlds, source snapshots or raw artwork.
+  for(const name of fs.readdirSync(saved)){
+    const file=path.join(saved,name)
+    if(/^Review-\d{13}\.jpg$/.test(name)&&now-fs.lstatSync(file).mtimeMs>36*3600000)offer(file,'preview',name)
+    if(/^(Trace|Insights)\d+$/.test(name)&&fs.existsSync(path.join(file,'Market.utrace'))){
+      safe(saved,file)
+      for(const report of ['Events.csv','Names.csv','Timers.csv','Threads.csv']){
+        const csv=path.join(file,report)
+        if(fs.existsSync(csv)&&now-fs.lstatSync(csv).mtimeMs>24*3600000)offer(csv,'export',name)
+      }
+    }
+  }
+  return {plan,retired}
+}
+function gameActive(){
+  // No package pruning while a player or an automated run is using it.
+  const result=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+    "$ErrorActionPreference='Stop'; @(Get-Process|Where-Object {$_.ProcessName -like 'Meatbash*'}).Count"],
+    {encoding:'utf8',windowsHide:true}).trim()
+  if(!/^\d+$/.test(result))throw Error('Cannot determine active playtests')
+  return result!=='0'
+}
+async function archiveDigest(file){
+  const hash=createHash('sha256')
+  for await (const chunk of fs.createReadStream(file))hash.update(chunk)
+  return hash.digest('hex')
+}
+export async function prune(base,config,apply=false){
+  if(!same(fs.realpathSync.native(base),base)||!same(config.root,base))throw Error('Local retention profile belongs to a different project')
+  const {plan}=collect(base,config)
+  const totals={}
+  let bytes=0
+  for(const item of plan){
+    const t=totals[item.category]??={files:0,bytes:0}
+    t.files++
+    t.bytes+=item.size
+    bytes+=item.size
+  }
+  console.log(apply?'Scheduled':'Dry run',totals,'logical bytes',bytes)
+  if(!apply||!plan.length)return
+  if(gameActive()){
+    console.log('Active playtest. Deferring cleanup until next build or capture.')
+    return
+  }
+  const folder=path.join(base,'Saved','Retention')
+  fs.mkdirSync(folder,{recursive:true})
+  safe(base,folder)
+  const lock=path.join(folder,'prune.lock')
+  const handle=fs.openSync(lock,'wx')
+  const stamp=Date.now(),report=path.join(folder,stamp+'.jsonl')
+  const free=()=>{const v=fs.statfsSync(base);return v.bavail*v.bsize}
+  const before=free()
+  let removed=0
+  try{
+    // Check paths and identities again at the point of use. No directory
+    // deletion, globs, link targets or paths read from an archive manifest.
+    for(const entry of plan){
+      const file=path.join(base,entry.file)
+      safe(base,file)
+      if(entry.category==='compiledArchive'&&await archiveDigest(file)!==entry.anchor)
+        throw Error('Archive changed '+file)
+      const stat=fs.lstatSync(file,{bigint:true})
+      if(!stat.isFile()||String(stat.ino)!==entry.identity||String(stat.mtimeNs)!==entry.mtime||Number(stat.size)!==entry.size)
+        throw Error('File changed '+file)
+      if(entry.category==='package'&&['SaveGames','Crashes'].some(d=>fs.existsSync(path.join(base,'Builds',entry.anchor,'Windows','Meatbash','Saved',d))))
+        throw Error('Save or crash folder appeared in '+entry.anchor)
+      if(entry.category==='replay')fs.appendFileSync(path.join(folder,'recordings.jsonl'),JSON.stringify(entry)+'\n')
+      fs.unlinkSync(file)
+      fs.appendFileSync(report,JSON.stringify(entry)+'\n')
+      removed++
+    }
+  }finally{
+    const result={before,after:free(),removed,planned:plan.length}
+    fs.writeFileSync(report+'.summary.json',JSON.stringify(result))
+    fs.closeSync(handle)
+    fs.unlinkSync(lock)
+    console.log(report,result)
+    if(totals.replay&&fs.existsSync(path.join(base,'Evidence','Compare.html')))
+      execFileSync(process.execPath,[path.join(base,'Tools','Compare.mjs')],{cwd:base,stdio:'inherit',windowsHide:true})
+  }
+}
+if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
+  const profile=path.join(root,'Saved','Retention.json')
+  if(fs.existsSync(profile)){
+    safe(root,profile)
+    const config=JSON.parse(fs.readFileSync(profile,'utf8'))
+    await prune(root,config,['--apply','--automatic'].includes(process.argv[2]))
+  }else console.log('No local retention profile. No files selected.')
+}

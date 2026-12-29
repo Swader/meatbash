@@ -89,3 +89,7 @@ if (!$mix.Length -or $mix.LastWriteTimeUtc -lt $start -or $mix.LastWriteTimeUtc 
 }
 & $ffmpeg -loglevel error -y -framerate 24 -start_number 1 -i "$Folder/%04d.png" -i $mix.FullName -t $duration -c:a aac -b:a 224k -c:v libx264 -pix_fmt yuv420p -crf 15 -movflags +faststart "$Evidence/$clip.mp4"
 if ($LASTEXITCODE) {throw 'Could not encode the captured frames'}
+if (Test-Path -LiteralPath "$PSScriptRoot/../Saved/Retention.json" -PathType Leaf) {
+    & node "$PSScriptRoot/Retention.mjs" --automatic
+    if ($LASTEXITCODE) {throw 'Could not verify local playtest retention'}
+}

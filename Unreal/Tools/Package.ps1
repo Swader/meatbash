@@ -9,3 +9,7 @@ $launcher="$target\Launch-$([Guid]::NewGuid().ToString('N')).exe"
 & "$PSScriptRoot\StageBootstrap.ps1" -Build "$target\Windows" -Engine $Engine -Output $launcher
 [IO.File]::Move($launcher,"$target\Windows\Meatbash.exe",$true)
 Copy-Item -LiteralPath "$root\Credits.txt" -Destination "$target\Windows\Credits.txt"
+if (Test-Path -LiteralPath "$PSScriptRoot/../Saved/Retention.json" -PathType Leaf) {
+    & node "$PSScriptRoot/Retention.mjs" --automatic
+    if ($LASTEXITCODE) {throw 'Could not verify local playtest retention'}
+}
