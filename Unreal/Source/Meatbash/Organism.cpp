@@ -546,6 +546,7 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
     };
     for(int Id:Scan.Soles[Leg]) Sample(Id,Rotation);
     const FBox ToePath=Path;
+    const double CrawlWidth=G.Squeeze?2.*AnkleGauge(G,Home):0.;
     // Include the thick base of the shin up to the end of the ankle
     // transition. The rest of the lower link bends with the elbow.
     if(!G.Squeeze) for(const auto& Fibre:Scan.Calves[Leg]) if(Scan.P[Fibre.Vertex].Z>=.18) {
@@ -601,9 +602,18 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
             // A broad broken floor can catch a crawling pad on its
             // incoming face. Test the actual printed toes before
             // allowing the ankle to brace on the far side.
-            const bool CrawlPlate=G.Squeeze&&Fixture&&Fixture->Kind==FPart::Loose&&
-                Fixture->Outline.Num()>=3&&Fixture->Masonry()&&!Fixture->HasWindows()&&
-                FMath::Min(Fixture->Size.Y,Fixture->Size.Z)>FMath::Max(Fixture->Size.X,2.*AnkleGauge(G,Home));
+            bool CrawlPlate=false;
+            if(G.Squeeze&&Fixture&&Fixture->Kind==FPart::Loose) {
+                // A cut owns its YZ outline. An uncut box can carry the
+                // same face on any axis. Compare widths as in OrientMasonry
+                // without rotating the cooked hull or its swept path.
+                V Span=Fixture->Size;
+                const int Corners=Fixture->Outline.Num();
+                if(!Corners&&Span.X>FMath::Min(Span.Y,Span.Z)) Swap(Span.X,Span[Span.Y<Span.Z?1:2]);
+                CrawlPlate=(Corners>=3||(!Corners&&Span.X>0.))&&
+                    FMath::Min(Span.Y,Span.Z)>FMath::Max(Span.X,CrawlWidth)&&
+                    Fixture->Masonry()&&!Fixture->HasWindows();
+            }
             // A moving sheet can redirect the crawling ankle. A loose
             // packet exchanges only the first closing toe impulse, never
             // the sheet's full-pad correction, even when it is crushed.
@@ -737,7 +747,8 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                         // across its full ankle gauge, even between steps.
                         FreeBlock=WholeSole=true;
                     }
-                    else if(CrawlPlate||LoosePlate(*Fixture))
+                    else if(CrawlPlate) WholeSole=true;
+                    else if(LoosePlate(*Fixture))
                         WholeSole=FMath::Min(Fixture->Size.Y,Fixture->Size.Z)>=Width;
                     else if((Fixture->IsAwning()&&!Fixture->FabricCanopy())||Fixture->Soffit()||
                             Fixture->Finish==TEXT("EscapeLanding")) {
@@ -1196,6 +1207,79 @@ bool CheckRackStep(FStreet& Rig,V Base)
     }
     Foot.Hide->SetWorldTransform(Original);
     Rig.Remove(Piece);
+    return Valid;
+}
+
+// The same 56 cm column shoe can reach the ground as an uncut
+// block or a rectangular cut. Both have a 29 cm thickness.
+bool CheckCrawlShoe(FStreet& Rig,V Base)
+{
+    FCreature Foot;
+    Foot.Body=Rig.Player.Body;
+    Foot.Hide=Rig.Player.Hide;
+    Foot.Squeeze=1.f;
+    Foot.Mass=67.f;
+    const float Radius=Foot.Body->GetUnscaledSphereRadius();
+    const FTransform Previous=Foot.Hide->GetComponentTransform();
+    const double Scale=Foot.FreeRadius();
+    Foot.Body->SetSphereRadius(.41f*Foot.FreeRadius());
+    const FTransform Basis(FQuat::Identity,Base,V(Scale));
+    Foot.Hide->SetWorldTransform(Basis);
+    FScan Print;
+    const V Home=Print.Pads[0]=Up*.115;
+    const V Tips[]={V(-6.,-5.,-3.),V(-6.,5.,-3.),V(-6.,0.,3.),
+                    V(6.,-5.,-3.),V(6.,5.,-3.),V(6.,0.,3.)};
+    for(V P:Tips) {
+        Print.Soles[0].Add(Foot.Rest.Add(Home+P/Scale));
+        Print.P.Add(Foot.Rest.Last());
+    }
+    bool Valid=true;
+    // A cover strip can be thinner than the ankle gauge while
+    // the two dimensions of the loaded face stay unchanged.
+    for(bool Thin:{false,true}) for(bool Cut:{true,false}) for(int Lane:{0,1,2}) {
+        ++Rig.Frame;
+        const bool Away=Lane==1;
+        const double Thickness=Thin?10.:29.;
+        FPart Shoe;
+        Shoe.Kind=FPart::Loose;
+        Shoe.Finish=TEXT("cement");
+        Shoe.Size=Cut?V(Thickness,56.,56.):Thin?V(56.,Thickness,56.):V(56.,56.,Thickness);
+        Shoe.Angle=Cut?Rot::ZeroRotator:Thin?Rot(0.,90.,0.):Rot(90.,0.,0.);
+        Shoe.Center=Base+V(Away?2.:-2.,0.,0.);
+        if(Cut) Shoe.Outline={{0,0},{1,0},{1,1},{0,1}};
+        auto* Piece=Rig.Add(Shoe);
+        Rig.CaptureRelease(MakeArrayView(&Piece,1));
+        Piece->SetWorldLocation(Base,false,nullptr,ETeleportType::TeleportPhysics);
+        Rig.ReadReceivers();
+        const V From(.5*Thickness+9.,Lane==2?35.:0.,0.),To=From+V(Away?6.:-6.,0.,0.);
+        Foot.Pads[0].Joint=FTransform(FQuat::Identity,From/Scale-Home);
+        Foot.Pose.Reset();
+        for(V P:Tips) Foot.Pose.Add((From+P)/Scale);
+        FSoftTreads Touch;
+        FStreet::FHeelStrike Blow{};
+        const V Move=CarryPad(Rig,Foot,Print,0,Basis,FQuat::Identity,To/Scale,FCollisionQueryParams(),
+            nullptr,Scale,FQuat::Identity,false,Touch,Blow,FHitResult(),1./24.,false,nullptr,V::ZeroVector);
+        // The hull translates without turning. The initial and final
+        // margins against the same face bound the entire linear sweep.
+        const auto& Track=Rig.RigidReceivers.FindChecked(Piece);
+        double Raw=0.,Fitted=0.;
+        VisitContactHulls(Piece->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox&) {
+            V Triangle[3],Point;
+            for(int j=0;j<3;++j) Triangle[j]=Frame.InverseTransformPosition(Base+To+Tips[j]);
+            Raw=ProbeTriangle(Hull,Triangle[0],Triangle[1],Triangle[2],Point,Raw);
+            for(V& P:Triangle) P+=Frame.InverseTransformVectorNoScale(Move);
+            Fitted=ProbeTriangle(Hull,Triangle[0],Triangle[1],Triangle[2],Point,Fitted);
+        });
+        UE_LOG(LogTemp,Display,TEXT("Crawl shoe cut %d lane %d kg %.2f raw %.4f after %.4f paid %d step %s"),
+            int(Cut),Lane,Piece->GetMass(),Raw,Fitted,Touch.Num(),*Move.ToString());
+        Valid&=Track.Continuous&&FMath::Abs(Piece->GetMass()-Shoe.Kilograms())<.05&&Fitted<.01&&
+            (Lane?Raw<.01&&Touch.IsEmpty()&&Move.IsZero():
+                Raw>2.9&&Touch.Num()==1&&Touch[0].Cut==Piece&&Touch[0].Blocked>0.&&
+                Move.X>=3.&&Move.Size()<Foot.PadSpeedLimit()/24.);
+        Rig.Remove(Piece);
+    }
+    Foot.Hide->SetWorldTransform(Previous);
+    Foot.Body->SetSphereRadius(Radius);
     return Valid;
 }
 
@@ -2316,9 +2400,18 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                     const double HeelGauge=AnkleGauge(G,Home);
                     const V ReturnHeel=CarriedPad+Flat(Lane-CarriedPad);
                     const V LowLane=ReturnHeel+Up*FMath::Max(0.,Width-HeelGauge);
-                    if(LowLane.Z>=From.Z||Street.Trace(From,LowLane,Width,G.Body).bBlockingHit||
-                       Street.Trace(LastAnkle,ReturnHeel,HeelGauge,G.Body).bBlockingHit)
-                        LimitedStep=false;
+                    // A high heel can already be level with the core.
+                    // Confirm a blocked cuff against the narrower ankle
+                    // before shortening the stroke around a closing slab.
+                    const bool CuffBlocked=LowLane.Z>=From.Z||Street.Trace(From,LowLane,Width,G.Body).bBlockingHit;
+                    LimitedStep=!Street.Trace(LastAnkle,ReturnHeel,HeelGauge,G.Body).bBlockingHit;
+                    if(LimitedStep&&CuffBlocked&&Street.Trace(From,ReturnHeel,HeelGauge,G.Body).bBlockingHit) {
+                        // Test the bent arm at the paid step. A beam can
+                        // block the chest ray under an already raised elbow.
+                        const V Elbow=From+Up*Shelf;
+                        LimitedStep=Shelf>0.&&!Street.Trace(From,Elbow,Width,G.Body).bBlockingHit&&
+                            !Street.Trace(Elbow,ReturnHeel,Width,G.Body).bBlockingHit;
+                    }
                 }
             }
             if(LimitedStep) Foot+=ReturnStep;
@@ -4792,7 +4885,15 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
     if(!FindSurfaces()) return Shortening;
     const bool Bracing=Welded&&Street.Held&& &G==&Street.Player&&!G.DrivingStroke();
     const bool Stroke=G.Connected&&(G.DrivingStroke()||G.Returning()>0.);
-    struct FPadSeat { FSkinPlane Face; int Point; FBox Bounds; FTransform Frame; FBox LocalBox; };
+    constexpr int MaxBevelPlanes=24;
+    struct FPadSeat {
+        FSkinPlane Face;
+        int Point;
+        FBox Bounds;
+        FTransform Frame;
+        FBox LocalBox;
+        TArray<FSkinPlane> Bevel;
+    };
     TArray<FPadSeat,TInlineAllocator<4>> PadSeats;
     auto Seat=[&](const FOverlapResult& Hit) {
         auto* Object=Hit.GetComponent();
@@ -5210,7 +5311,7 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                     if(Rim) {
                         // The old witness can clear while a different
                         // ring cuts the edge. Require a common separator
-                        // for each real triangle against the old box.
+                        // for each real triangle against the old cut.
                         const FBox& EdgeBox=SeatAt.LocalBox;
                         const double Band=FMath::Max(Width,3.8*First*Trial.Size());
                         TArray<V> Bent;
@@ -5220,16 +5321,18 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                             const double Travel=i<Welded?0.:FBearingPatch::LocalBend(Footprint,Local,Band,First,0.);
                             Bent.Add(SeatAt.Frame.InverseTransformPosition(Root+(Points[i]+Trial*Travel)));
                         }
-                        FSkinPlane Limits[6];
+                        FSkinPlane Limits[6+MaxBevelPlanes];
                         for(int i=0;i<3;++i) {
                             V BoxAxis=V::ZeroVector; BoxAxis[i]=1.;
                             Limits[2*i]={BoxAxis,EdgeBox.Max[i]};
                             Limits[2*i+1]={-BoxAxis,-EdgeBox.Min[i]};
                         }
+                        int Used=6;
+                        for(const auto& Face:SeatAt.Bevel) Limits[Used++]=Face;
                         bool Free=true;
                         for(int i=0;i<Faces.Num()&&Free;i+=3) {
                             const V Tri[3]={Bent[Faces[i]],Bent[Faces[i+1]],Bent[Faces[i+2]]};
-                            if(EdgeBox.Intersect(FBox(Tri,3))) Free=ClearSleeveFace(Tri,Limits);
+                            if(EdgeBox.Intersect(FBox(Tri,3))) Free=ClearSleeveFace(Tri,MakeConstArrayView(Limits,Used));
                         }
                         if(!Free) continue;
                     }
@@ -5268,7 +5371,17 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                     const V Local=From+Frame.InverseTransformVectorNoScale(Vertex);
                     Vertex+=Across*FBearingPatch::LocalBend(Footprint,Local,Blend,Penetration,0.);
                 }
-                if(!Bracing) PadSeats.Add(FPadSeat{{Push,Plane},Contact,Box,Frame,Bounds});
+                if(!Bracing) {
+                    // Copy only the supporting planes of a paid bend while
+                    // the shape is locked. As in SleeveAcross, the cooked
+                    // vertices already enclose the outside of the bevel.
+                    auto& PaidSeat=PadSeats.Add_GetRef(FPadSeat{{Push,Plane},Contact,Box,Frame,Bounds,{}});
+                    if(!Faces.IsEmpty()) {
+                        FSkinPlane Bevel[MaxBevelPlanes];
+                        const int Used=FSkinPlane::Supports(Hull,MakeArrayView(Bevel),0.);
+                        if(Used) PaidSeat.Bevel.Append(Bevel,Used);
+                    }
+                }
                 return;
             }
             for(int i=Welded;i<Points.Num();++i) {
@@ -5620,7 +5733,8 @@ bool CheckTraySleeve(FStreet& Rig)
     // Two disjoint plates reopen a paid contact. Reproduce the
     // opposing normals and both measured signed gaps. Extending the
     // lip into the open side closes the same escape around the rim.
-    for(bool Closed:{false,true}) {
+    for(int LipCase:{0,1,2}) {
+        const bool Closed=LipCase==1,Beveled=LipCase==2;
         TGuardValue<UPrimitiveComponent*> Dropped(Rig.Held,nullptr);
         TGuardValue<bool> Released(Rig.Player.Connected,false);
         const V Origin=Root+Up*600.,Base=Origin+V(13.,1.,-107.),Socket=Up*78.;
@@ -5632,10 +5746,26 @@ bool CheckTraySleeve(FStreet& Rig)
         Chip.Kind=FPart::Loose;
         Chip.Finish=TEXT("repair_closed");
         Chip.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
-        Chip.Size=V(24.,Closed?60.:26.,24.);
-        Chip.Center=Origin+V(-12.,Closed?4.:-13.,0.);
+        Chip.Size=V(24.,Closed?60.:Beveled?29.:26.,24.);
+        Chip.Center=Origin+V(-12.,Closed?4.:Beveled?-11.5:-13.,0.);
         Chip.Angle=Rot::ZeroRotator;
         auto* Old=Rig.Add(Chip);
+        // The extra 3 cm of rim catches the turn on the enclosing box.
+        // Take the independent diagonal separation from the cooked cut.
+        double RimLimit=Closed?34.:0.;
+        if(Beveled) {
+            RimLimit=-DBL_MAX;
+            VisitContactHulls(Old->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox&) {
+                Chaos::FVec3 Scale;
+                Chaos::FReal Margin;
+                if(const auto* LipHull=Chaos::UnwrapImplicit<Chaos::FConvex>(Hull,Scale,Margin))
+                    for(int i=0;i<LipHull->NumVertices();++i) {
+                        const V Corner=Frame.TransformPositionNoScale(V(LipHull->GetVertex(i))*V(Scale))-Origin;
+                        RimLimit=FMath::Max(RimLimit,Corner.X+Corner.Y);
+                    }
+            });
+            Valid&=RimLimit>0.&&RimLimit<=.251;
+        }
         TArray<V> Raw;
         auto Ring=[&](V Centre,double Wide,double Tall) {
             for(int j=0;j<Pitch;++j) {
@@ -5676,7 +5806,7 @@ bool CheckTraySleeve(FStreet& Rig)
                 Gap=FMath::Min(Gap,P.X);
                 for(V Travel:{V::ZeroVector,Turn,End}) {
                     const V Q=P+Travel*Blend;
-                    if(!Travel.IsZero()) Gap=FMath::Min(Gap,(Q.X+Q.Y-(Closed?34.:0.))/FMath::Sqrt(2.));
+                    if(!Travel.IsZero()) Gap=FMath::Min(Gap,(Q.X+Q.Y-RimLimit)/FMath::Sqrt(2.));
                     Gap=FMath::Min(Gap,(Push|(Q-Travel))+20.+Depth);
                 }
                 Error=FMath::Max(Error,V::Dist(Direct[i],Seated[i]));
@@ -5702,6 +5832,8 @@ bool CheckTraySleeve(FStreet& Rig)
             });
         }
         auto Offset=[&](int j) {return Base+Direct[Pitch+j]-Origin;};
+        if(Beveled) UE_LOG(LogTemp,Display,TEXT("Plate bevel support %.4f gap %.4f cut %.4f seat %.4f"),
+            RimLimit,Gap,Cut,SeatGap);
         UE_LOG(LogTemp,Display,TEXT("Plate turn closed %d tangent %.4f width %.4f path %.4f gap %.4f key %.4f tip %.4f error %.4f travel %.4f seat %.4f late %.4f cut %.4f"),
             int(Closed),Depth/Across,Width,Path,Gap,Offset(1).Y,Offset(3).X,Error,Travelled,SeatGap,LateCut,Cut);
         Valid&=Depth/Across>Width&&Path<Width&&Travelled<=Width+.001&&LateCut<.01&&FMath::Abs(SeatGap-.23)<.01&&
@@ -9850,9 +9982,10 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
     // As the water takes the load, follow its frame at the same rate.
     // The first wet sliver must not impose the full stream velocity.
     const V SteeringTarget=FreeSwim?Want+SwimCurrent*Buoyant:Want;
-    auto DriveAt=[&](V Velocity) {
-        return ((SteeringTarget-Flat(Velocity))*Response).GetClampedToMaxSize(Accel)*Grip*(1-.37*G.Limp)/Tune.MonsterInertia;
+    auto MotorResponse=[&](V Delta) {
+        return (Delta*Response).GetClampedToMaxSize(Accel)*Grip*(1-.37*G.Limp)/Tune.MonsterInertia;
     };
+    auto DriveAt=[&](V Velocity) { return MotorResponse(SteeringTarget-Flat(Velocity)); };
     const V RoadDrive=DriveAt(Speed);
     V Drive=RoadDrive;
     // A released swing carries its velocity through the apex. No
@@ -9878,7 +10011,7 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
         SwingDrive*=Ability;
         if(DriveContact) Drive+=(Up^G.Facing)*(G.Lean.Y*FMath::Min(614.,Speed.Size2D()*1.25));
     }
-    // The caught creature has no driving foot until release.
+    // The wrist supplies the pull. Only a loaded foot can oppose it.
     const bool Caught=Counter.Turning()&& &G==&Rival;
     if(Caught) Drive=V::ZeroVector;
     // Resolve traction along the surface. The leg transmits thrust to the hip,
@@ -10008,9 +10141,9 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
     if(OpenStride&&Buoyant>0.) G.WadeCourse=Flat(Want);
     const bool WaterContact=!G.WaterImpulse.IsNearlyZero()&&OpenStride&&!Stagger;
     const bool WaterBrake=WaterContact&&I.Move.IsNearlyZero();
-    const bool LandingBrake=WaterBrake||Stagger||((G.UsesPads()||G.Form==2)&&G.LandingLoad>0.&&I.Move.IsNearlyZero()&&
+    const bool LandingBrake=Caught||WaterBrake||Stagger||((G.UsesPads()||G.Form==2)&&G.LandingLoad>0.&&I.Move.IsNearlyZero()&&
         !G.Swing&&!Pivot&&!G.Squeeze);
-    const bool NeutralTread=OpenStride&&!LandingBrake&&!Caught&&I.Move.IsNearlyZero();
+    const bool NeutralTread=OpenStride&&!LandingBrake&&I.Move.IsNearlyZero();
     const V WaterAxis=WaterContact?G.WaterImpulse.GetSafeNormal():V::ZeroVector;
     // Retain only the part of this step's driving force which the
     // passive sole could not transmit. A powered extension below can
@@ -10116,9 +10249,16 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
             const V LegDrive=Forward*(Push*Behind*FMath::Min(2.84*Weight,3890.));
             const bool Mobile=SurfaceBody->IsSimulatingPhysics();
             const V DeckV=Mobile?SurfaceBody->GetPhysicsLinearVelocityAtPoint(Foot.Point):V::ZeroVector;
-            // A released stick arrests slip at each print. Replace only
-            // the motor request and keep any independent injury pull.
-            const V FootDrive=NeutralTread&&Mobile?Drive+(DriveAt(Speed-DeckV)-RoadDrive)*Ability:Drive;
+            const V Hip=P+Flat(Foot.Point-P).GetClampedToMaxSize(R*.47);
+            const bool Damping=Balance<1.&&Weight>0.&&Dt>0.f&&Foot.Index>=0&&Foot.Index<16&&
+                (G.SupportMask&(1<<Foot.Index));
+            const V HipV=Caught||Damping?G.Body->GetPhysicsLinearVelocityAtPoint(Hip):Speed;
+            // Under a wrist pull the hip can slide backwards even as
+            // the centre advances. Brake at the two points that take
+            // the force, including downhill motion on a tilted tread.
+            const V SlipV=LandingBrake?V::VectorPlaneProject((Caught?HipV:Speed)-DeckV,Foot.Normal):V::ZeroVector;
+            const V FootDrive=Caught?MotorResponse(-SlipV)*Ability:
+                NeutralTread&&Mobile?Drive+(DriveAt(Speed-DeckV)-RoadDrive)*Ability:Drive;
             // A planted pad can touch without taking load as the hips
             // rise. Fade its drive on the same pressure curve as crawl.
             // Landing already limits shear to the available friction.
@@ -10149,7 +10289,7 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
             // moving supports. A passive catch can only oppose slip.
             V Shear=V::VectorPlaneProject(FootDrive*Tread+LegDrive,Foot.Normal);
             if(LandingBrake) {
-                const V Along=V::VectorPlaneProject(Speed-DeckV,Foot.Normal).GetSafeNormal();
+                const V Along=SlipV.GetSafeNormal();
                 Shear=-Along*FMath::Clamp(-(Shear|Along),.0,Available);
             }
             // Compare shear and static purchase per unit planted mass.
@@ -10172,13 +10312,10 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
                 }
             }
             V Force=(Shear+Foot.Normal*(Weight+Press))*(Share*G.PlantShare(Foot.Index));
-            const V Hip=P+Flat(Foot.Point-P).GetClampedToMaxSize(R*.47);
             // A lone outboard foot carries little static weight but
             // can still arrest the descending hip. Keep the balance
             // discount on steering, preload and the resting spring.
-            if(Balance<1.&&Weight>0.&&Dt>0.f&&Foot.Index>=0&&Foot.Index<16&&
-               (G.SupportMask&(1<<Foot.Index))) {
-                const V HipV=G.Body->GetPhysicsLinearVelocityAtPoint(Hip);
+            if(Damping) {
                 const double Closing=(DeckV-HipV)|Foot.Normal;
                 if(Closing>0.) {
                     const double Rest=G.Support(Foot,DeckV)*(1.-Buoyant);

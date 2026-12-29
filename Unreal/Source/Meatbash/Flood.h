@@ -256,7 +256,19 @@ struct FFlood
         double Pulse(double Speed) const {
             return FMath::Min(double(Age),HalfHeight>0.f?FeedTime:2.*HalfWidth/Speed);
         }
+        // Only a separating wave has a moving supply surface. Zero is
+        // the first parcel. Each successive station leaves one row later.
+        static constexpr int Rows=9;
+        struct FSupplyLine {float Height[Rows]{},Sampled=0.f;};
+        TOptional<FSupplyLine> SupplyLine{};
+        double SourceLift(double Shed,double Speed) const {
+            if(!SupplyLine||Shed<=0.) return 0.;
+            const double Row=FMath::Min(double(Rows-1),Shed*Speed*(Rows-1)/(2.*HalfWidth));
+            const int a=FMath::Min(Rows-2,int(Row));
+            return FMath::Lerp(double(SupplyLine->Height[a]),double(SupplyLine->Height[a+1]),Row-a);
+        }
     };
+    void ReadFeed(FBreaker& Lip) const;
     TArray<FBreaker> Breakers;
     // Once the leading edge lands the remaining water can only fall.
     // It no longer blocks a launch or delivers momentum to the pool.

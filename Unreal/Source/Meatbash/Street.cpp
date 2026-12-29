@@ -103,9 +103,9 @@ void AStreetPawn::BeginPlay()
     S.ProfileRun=S.Stress||FParse::Param(FCommandLine::Get(),TEXT("StreetProfile"));
     S.Trial=FParse::Param(FCommandLine::Get(),TEXT("StreetTrial"));
     S.ControlRun=FParse::Param(FCommandLine::Get(),TEXT("StreetControls"));
-    // A recorded carry can use the normal mouse camera. The two
+    // A recorded fight can use the normal mouse camera. The two
     // views share the same inputs, impact checks and save isolation.
-    const bool FreeCamera=(S.Breach||S.CoverRun||S.Demolition)&&FParse::Param(FCommandLine::Get(),TEXT("StreetOrbit"));
+    const bool FreeCamera=(S.Breach||S.CoverRun||S.Demolition||S.CounterRun)&&FParse::Param(FCommandLine::Get(),TEXT("StreetOrbit"));
     S.Directed=S.Demo||(S.Review&&!S.TitanRun&&!FreeCamera)||S.ProfileRun||S.Trial;
     S.ReadOnly=S.Directed||S.Review||S.ControlRun;
     auto* Mode=GetWorld()->GetAuthGameMode();
@@ -206,7 +206,7 @@ void AStreetPawn::BeginPlay()
     if(S.PlaySlot==6) S.View.Pitch=29.f;
     if(FreeCamera) {
         check(S.Orbit());
-        UE_LOG(LogTemp,Display,TEXT("%s replay uses mouse orbit"),S.Demolition?TEXT("Collapse"):TEXT("Carry"));
+        UE_LOG(LogTemp,Display,TEXT("%s replay uses mouse orbit"),S.Demolition?TEXT("Collapse"):S.CounterRun?TEXT("Counter"):TEXT("Carry"));
     }
     if(S.WreckRun) {S.Hour=17.55f;S.SideView=true;S.View.Yaw=180;S.Player.Facing=-V::ForwardVector;}
     if(S.CounterRun) {S.Hour=15.64f;S.Locked=true;S.View.Yaw=90;S.Player.Facing=V::RightVector;S.Rival.Facing=-V::RightVector;}
@@ -2490,8 +2490,19 @@ void FStreet::CameraStep(float Dt,V BodyStep)
             const V Candidate=Contact.bBlockingHit?Contact.Location:EndPoint;
             const double Gap=V::Distance(LaneStart,Candidate);
             if(Gap<LegHeight*2.85) continue;
+            // The coach can force a choice of two clear pavements just as
+            // the guard closes. Crossing the line of action hides the grip.
+            // Price that crossing against a full reversal of the look bias.
+            constexpr double LookWeight=246.;
+            double LostGrip=0.;
+            if(ShowFoe&& &Foe==&Rival&&!Held&&!Anchor&&
+                (Counter.Turning()||Player.CanCatch(Foe,Time-Counter.DodgeAt+Dt,Tune.StepTime))) {
+                const V Span=Foe.Pos()-P;
+                const V Drift=(Foe.Body->GetPhysicsLinearVelocity()-Player.Body->GetPhysicsLinearVelocity())*StreetLens::WristLead;
+                LostGrip=StreetLens::FlankLoss(Camera-P,Candidate-P,Span,Drift,RoomForBoth+Foe.Radius());
+            }
             const double Rank=FMath::Min(459.,Gap)+128.*(Dir(Camera-P)|Along)*Sign-
-                246.*(Look|Along)*Sign;
+                LookWeight*((Look|Along)*Sign+2.*LostGrip);
             if(Rank>Best) {Best=Rank;LaneEye=Candidate;LaneWeight=Need;}
         }
     }

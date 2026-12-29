@@ -12,7 +12,7 @@ float FFlood::RunoutFraction(int Cell) const
 }
 
 namespace {
-constexpr int BreakerLimit=112,FilmRows=9;
+constexpr int BreakerLimit=112,FilmRows=FFlood::FBreaker::Rows;
 constexpr double FilmEnd=.89;
 constexpr double SlitShear=.32;
 
@@ -43,11 +43,12 @@ bool ClearCrestRun(const FFlood& Pool,V From,V Run,double Duration,V Edge)
 bool AirborneTail(const FFlood& Pool,const FFlood::FBreaker& A)
 {
     const V Base=A.Foot+A.Flow*A.Age;
-    const double Feed=A.Pulse(A.Throw.Size());
+    const double Speed=A.Throw.Size(),Feed=A.Pulse(Speed);
     for(int y=2;y<FilmRows-1;++y) {
-        const double Time=A.Age-Feed*(1.-double(y)/(FilmRows-1));
+        const double Shed=Feed*(1.-double(y)/(FilmRows-1));
+        const double Time=A.Age-Shed;
         if(Time>=A.ReturnedAt) break;
-        const V Parcel=Base+(A.Throw-Up*(.5*Pool.Gravity*Time))*Time;
+        const V Parcel=Base+(A.Throw-Up*(.5*Pool.Gravity*Time))*Time+Up*A.SourceLift(Shed,Speed);
         const int Cell=Pool.CellAt(Parcel);
         if(Pool.RunoutFraction(Cell)>0.f&&Parcel.Z>Pool.SurfaceZ(Parcel-Pool.Origin,Cell)) return true;
     }
@@ -190,6 +191,7 @@ void FFlood::PeelCrests()
         if(Breakers.Num()>Before) {
             auto& Face=Breakers.Last();
             Face.FeedDepth=float(Peak.Depth);
+            Face.SupplyLine.Emplace();
             Face.Life=float(Duration);
             // The crest can run across a hollow beside a swimmer or
             // log. Only the exposed column can leave the water there.
@@ -260,6 +262,80 @@ bool CheckCrestFeedWindow()
             Pool.Breakers.Num()==1+int(NewSource)&&Droplets==8&&Pool.Sprays.Num()==Droplets+(NewSource?8:0)&&
             Pool.Breakers[0].Foot==Prior.Foot&&Pool.Breakers[0].Age==Prior.Age&&
             Pool.Volume()==Water&&Pool.Qx[Cell]==Momentum;
+    }
+    return Good;
+}
+
+// Compare the near bank's 107 cm launch and a rising supply with the
+// same leading parcel. Read the actual strip after the feed has closed,
+// then let the receiver overtake all water at the old release level.
+bool CheckMovingFeed(UProceduralMeshComponent* Sheet)
+{
+    if(!Sheet) return false;
+    bool Good=true;
+    for(int Rate:{24,60,120}) for(int Sign:{-1,1}) for(int Mode:{0,1,2}) {
+        FFlood Pool;
+        Pool.Sheet=Sheet;
+        constexpr int From=FFlood::Source,Bands=FFlood::FBreaker::Bands;
+        Pool.H.Init(70.43f,FFlood::Cells);
+        Pool.Bed.Init(0.f,FFlood::Cells);
+        Pool.Qx=Pool.Qy=Pool.Froth=Pool.Bed;
+        Pool.H[From]=106.84f;
+        Pool.H[From-Sign]=128.45f;
+        Pool.Qx[From]=Sign*810.19f*Pool.H[From];
+        Pool.PeelCrests();
+        if(Pool.Breakers.Num()!=1) return false;
+        const auto First=Pool.Breakers[0];
+        const double Feed=2.*First.HalfWidth/First.Throw.Size();
+        constexpr float Receiver=113.f;
+        const double Landing=(First.Throw.Z+FMath::Sqrt(First.Throw.Z*First.Throw.Z-
+            2.*Pool.Gravity*(Receiver-First.Foot.Z)))/Pool.Gravity;
+        const float Dt=1.f/Rate;
+        const int Look=Rate*5/12;
+        const bool Raised=Mode==1;
+        double RowLift=0.,TipError=0.,Most=0.;
+        int Hit=0;
+        for(int n=1;n<=Rate/2;++n) {
+            // The incident column climbs at 70 cm/s. A stationary
+            // shoulder and a slower current cannot lift this arc.
+            const double Age=(n-1.)/Rate;
+            const int Mouth=Pool.CellAt(First.Foot+First.Flow*Age);
+            for(int j=-1;j<=6;++j) {
+                const int Cell=From+Sign*j;
+                Pool.H[Cell]=j>=3?(Age>=.45?134.5f:Receiver):70.43f;
+                if(Cell==Mouth) Pool.H[Cell]=float(First.Foot.Z+(Mode?70.*Age:0.));
+                Pool.Qx[Cell]=j>=3?0.f:Sign*(Mode==2?300.f:830.f)*Pool.H[Cell];
+            }
+            Pool.Curl(Dt);
+            if(!Hit&&Pool.Breakers.IsEmpty()) Hit=n;
+            if(n!=Look) continue;
+            Pool.DrawBreakers();
+            const auto* Strip=Sheet->GetProcMeshSection(2);
+            if(!Strip||!Strip->bSectionVisible||!Strip->ProcVertexBuffer.IsValidIndex(9*Bands-1)) return false;
+            for(int r:{4,6,8}) {
+                const double Shed=Feed*(1.-r/8.),Fly=n*double(Dt)-Shed;
+                const V Arc=First.Foot+First.Flow*(n*double(Dt))+(First.Throw-Up*(.5*Pool.Gravity*Fly))*Fly;
+                const V Delta=Strip->ProcVertexBuffer[r*Bands+Bands/2].Position-Arc;
+                if(r==4) RowLift=Delta.Z;
+                if(r==8) TipError=Delta.Size();
+                Most=FMath::Max(Most,(Delta-Up*(Raised?70.*Shed:0.)).Size());
+            }
+        }
+        Pool.DrawBreakers();
+        const auto* Return=Sheet->GetProcMeshSection(2);
+        const int Mid=4*Bands+Bands/2;
+        const int Visible=Return&&Return->bSectionVisible&&Return->ProcVertexBuffer.IsValidIndex(Mid)?
+            int(Return->ProcVertexBuffer[Mid].Color.A):0;
+        const bool Tail=Pool.FallingFilm.Num()==1;
+        double Air=0.;
+        for(float Dose:Pool.Froth) Air+=Dose;
+        const auto HeldAir=Pool.Froth;
+        Pool.Curl(.5f);
+        UE_LOG(LogTemp,Display,TEXT("Moving feed %d Hz sign %d mode %d feed %.4f lift %.3f tip %.5f error %.4f hit %d tail %d mid %d air %.4f"),
+            Rate,Sign,Mode,Feed,RowLift,TipError,Most,Hit,int(Tail),Visible,Air);
+        Good&=Most<.01&&TipError<.001&&FMath::Abs(Feed-.287)<.003&&Hit==FMath::CeilToInt(Rate*Landing)&&
+            Tail==Raised&&(Visible>0)==Raised&&Pool.Bows.Num()==2&&FMath::Abs(Air-.87)<.0001&&
+            Pool.Froth==HeldAir&&Pool.FallingFilm.IsEmpty();
     }
     return Good;
 }
@@ -605,6 +681,7 @@ void FFlood::AdvanceBreakers(float Dt,int First,FReturnAir* AfterFlow)
 {
     for(int k=Breakers.Num()-1;k>=First;k--) {
         auto& A=Breakers[k];
+        if(Dt>0.f&&A.SupplyLine) ReadFeed(A);
         A.Age+=Dt;
         const V Tip=A.Foot+(A.Flow+A.Throw-Up*(.5*Gravity*A.Age))*A.Age;
         const int i=CellAt(Tip);
@@ -944,7 +1021,7 @@ void FFlood::DrawBreakers()
         // per period. Carry each filament's phase from its own release.
         struct FFilm {float Gap,Cover,Mixed;};
         FFilm Film[Along*Across];
-        double Rib[Across],Drop[Across],Head[Across],RiseScale[Across];
+        double Rib[Across],Drop[Across],Head[Across],RiseScale[Across],Centre[Across];
         double BandFeed[Across],Detached[Across],Delivery[Along*Across];
         constexpr int HalfFan=Along/2;
         struct FJetSpeed {double AtKnot,AcrossPanels;};
@@ -967,6 +1044,7 @@ void FFlood::DrawBreakers()
             // half still sum to one, preserving its mean depth and
             // lift head even at the discrete knot spacing.
             const double Flank=FMath::SmoothStep(.0,1.,FMath::Abs(S));
+            Centre[x]=1.-Flank;
             Drop[x]=Flank*Edge.Drop;
             Head[x]=FMath::Lerp(1.,double(Edge.Head),Flank);
             // At a slit the same pressure head drives both the
@@ -1011,6 +1089,7 @@ void FFlood::DrawBreakers()
             constexpr double WingStep=2./(Along-1);
             const double FeedWeight=y==0||y==Along-1?2.-WingStep:FMath::Max(WingStep,2.*FMath::Abs(Wing));
             const double Shed=Feed*(1.-Progress);
+            const double FeedRise=A.SourceLift(Shed,Speed);
             // Use distance along the launch, including the vertical
             // component. Projecting on the road crushed the entire
             // length of an upright splash into a single texel row.
@@ -1031,6 +1110,7 @@ void FFlood::DrawBreakers()
             for(int x=0;x<Across;x++,Id++) {
                 const double S=2.*x/(Across-1)-1.;
                 const double Ridge=Ridges[x];
+                const double Lower=Drop[x]-Centre[x]*FeedRise;
                 const double ReleasedAt=BandFeed[x]*(1.-Progress);
                 const double Time=A.Age-ReleasedAt;
                 const int WingIndex=FMath::Abs(y-HalfFan);
@@ -1060,7 +1140,7 @@ void FFlood::DrawBreakers()
                     const double EndSpan=(1.+Spread)*(1.+.037*Ridge);
                     const double Span=A.HalfWidth*S*FMath::Lerp(1.,EndSpan,FMath::Min(1.,Time/A.Life));
                     D=Side*Span+A.Throw*(Time*FMath::Sqrt(Fraction));
-                    D.Z=D.Z*RiseScale[x]-(.5*Gravity*Time*Time+Drop[x]);
+                    D.Z=D.Z*RiseScale[x]-(.5*Gravity*Time*Time+Lower);
                 }
                 V Pt=Base+D-Origin;
                 // An ejected sheet loses its liquid connection as it
@@ -1070,7 +1150,7 @@ void FFlood::DrawBreakers()
                 double Cohesion=0.,Connected=0.,Clearance=0.,BandAge=T;
                 if(Cell>=0&&Bed[Cell]<450.) {
                     const double Depth=SurfaceZ(Pt,Cell);
-                    const double Gap=Depth-Base.Z+Drop[x];
+                    const double Gap=Depth-Base.Z+Lower;
                     const double Hold=Slit?1.-Detached[x]:H[Cell]>.7?(1.-Detached[x])*(1.-FMath::SmoothStep(Cut*.37,Cut,FMath::Abs(Gap))):0.;
                     const double Anchor=Depth-FMath::Min(12.f,H[Cell]*.55f);
                     if(!Slit) Pt.Z=FMath::Lerp(Pt.Z,Anchor,Hold*(1.-Release));

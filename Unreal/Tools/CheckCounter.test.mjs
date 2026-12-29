@@ -30,6 +30,18 @@ function run(log) {
   if(error) throw error
   return {status,stderr,report:JSON.parse(stdout)}
 }
+test('the bus turn cannot stack the fighters through a caught wrist',()=>{
+  const frame=(t,x,y)=>`Fighter bounds ${t} player 0.3 0.7 rival ${x} 0.8\nVertical bounds ${t} player 0.3 0.9 rival 0.2 ${y}`
+  const crossed=frame(.7,.4,.6)
+  const add=next=>run([trace,crossed,next].join('\n'))
+  const bad=add(frame(.75,.4,.6))
+  assert.equal(bad.status,1)
+  assert.match(bad.stderr,/stacked the fighters/)
+  assert.equal(bad.report.gripView[0].stackedAt,.75)
+  assert.equal(add(frame(.75,.64,.6)).status,0)
+  assert.equal(add(frame(.75,.4,.31)).status,0)
+  assert.equal(add(frame(.945,.4,.6)).status,0)
+})
 test('a free forefoot cannot drop with its hip across a level catch',()=>{
   const flight=[
     trace,

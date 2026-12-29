@@ -1404,6 +1404,23 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                         }
                     }
                 }
+                // A fist along the centre line disappears behind the
+                // shoulder as the player steps. Open a sight line on
+                // the striking side while the elbow is still loading.
+                if(Approaching&&LiftingEye&&Rival.Charge>0.f&&!Passing) {
+                    const double ArmSide=(Wrist-Rival.Pos())|Right;
+                    const double Room=FMath::Min(2.12*R,.733*Back-1.55*R);
+                    if(Room>1.04*R&&FMath::Abs(ArmSide)>.12*R) {
+                        const V Lane=HighEye+Right*(FMath::Sign(ArmSide)*Room-((HighEye-Pivot)|Right));
+                        auto Seat=[&](V At) {
+                            return FMath::PointDistToSegment(Pivot,At,Wrist);
+                        };
+                        if(Seat(Lane)>Seat(HighEye)&&Sweep(Lane).Equals(Lane,.01)&&
+                           !World->SweepTestByChannel(Camera,Lane,FQuat::Identity,ECC_Camera,Probe,Query)&&
+                           !World->LineTraceTestByChannel(Lane,Rival.Pos(),ECC_Camera,Sight)&&
+                           !World->LineTraceTestByChannel(Lane,Wrist,ECC_Camera,Sight)) HighEye=Lane;
+                    }
+                }
                 // Pressure can end before either hand has returned. Keep
                 // the open eye only if descending would mask a live hand
                 // and the previous eye still sees the withdrawing wrist.

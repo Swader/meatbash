@@ -83,6 +83,19 @@ for(const file of files) {
   const catches=rows(/Wrist caught at ([\d.]+)/g).flat()
   if(!vertical.length||horizontal.length!==vertical.length||!loads.length)
     throw Error('Incomplete camera or skin log in '+file)
+  // Broad screen bounds include outstretched limbs. During a grip they
+  // should meet, but the rival should keep most of its frame clear.
+  // This measures composition, not the number of hidden skin pixels.
+  const share=([,a,b,c,d])=>d>c?Math.max(0,Math.min(b,d)-Math.max(a,c))/(d-c):0
+  const projected=horizontal.map((row,i)=>{
+    if(row[0]!==vertical[i][0]) throw Error('Mismatched fighter bounds in '+file)
+    return {time:row[0],overlap:share(row)*share(vertical[i])}
+  })
+  const gripView=releases.map(([release],i)=>{
+    const held=projected.filter(r=>r.time>=catches[i]&&r.time<release)
+    const stacked=held.find((r,j)=>r.overlap>.5&&held[j-1]?.overlap>.5)
+    return {time:catches[i],samples:held.length,peakOverlap:peak(held.map(r=>r.overlap)),stackedAt:stacked?.time??null}
+  })
   const crop=list=>list.filter(([,a,b,c,d])=>a<0||b>1||c<0||d>1).map(row=>row[0])
   // Track the rival after the release. Values are in world space,
   // so a pad on a moving support can legitimately change position.
@@ -203,7 +216,7 @@ for(const file of files) {
     rivalView:paired?{majorityBlocked:lost.count,longest:lost.longest,lowestPitch:steep?.[2]??null}:null,
     camera:{samples:camera.length,worstPitch:camera.toSorted((a,b)=>b.pitchDeg-a.pitchDeg).slice(0,4),
       worstYaw:peak(camera.map(f=>f.yawDeg)),worstDistance:peak(camera.map(f=>f.distanceCm))},
-    recovery,extension,missDrops,
+    gripView,recovery,extension,missDrops,
     foldedArm:{samples:folding.length,widestRatio:widest===null?null:+widest.toFixed(3)},
     run:path.basename(path.dirname(file)),measurements:vertical.length,
     horizontalCrop:crop(horizontal),verticalCrop:crop(vertical),poses:loads.length,
@@ -263,6 +276,8 @@ for(const file of files) {
     checkSkinEdges(file,report.finalEdges,288)
     for(const block of deflections) if(!block.contact||block.sharedFrames<3)
       throw Error(`${file} lost a recoiling arm at ${block.time}`)
+    for(const grip of gripView) if(grip.stackedAt!==null)
+      throw Error(`${file} stacked the fighters during a catch at ${grip.stackedAt}`)
     const cut=camera.find(f=>f.yawDeg>16||f.pitchDeg>16)
     if(cut) throw Error(`${file} cut at frame ${cut.frame}, yaw ${cut.yawDeg}, pitch ${cut.pitchDeg}`)
     // The recorded duel runs at 24 Hz. Use CameraStep's maximum

@@ -4,7 +4,7 @@ if ($Hatch -or $Snack -or $Corner -or $Latch -or $Cable -or $Leap -or $Hang -or 
     if ($Mode -ne 'Controls' -or @($cases).Count -ne 1) {throw 'Select one route with -Mode Controls.'}
 }
 if ($Orbit) {
-    if ($Mode -notin 'Breach','Cover','Collapse') {throw 'Use -Orbit with Breach, Cover or Collapse.'}
+    if ($Mode -notin 'Breach','Cover','Collapse','Counter') {throw 'Use -Orbit with Breach, Cover, Collapse or Counter.'}
     '-StreetOrbit'
 }
 if ($Snack) { '-StreetSnack' }

@@ -1512,6 +1512,44 @@ double FFlood::PeelRise(V Top,double DepthCm) const
     return Water.Wet*Water.VerticalCurrent(*this,Middle.Z,Half);
 }
 
+// Curl reads the last published waterline before it advances the arc.
+// A fresh layer can start higher only on the rising, open source face.
+// It must still supply the original velocity at that release height.
+void FFlood::ReadFeed(FBreaker& Lip) const
+{
+    auto& Line=Lip.SupplyLine.GetValue();
+    if(Lip.Age<=Line.Sampled) return;
+    const double Duration=2.*Lip.HalfWidth/Lip.Throw.Size();
+    if(Line.Sampled>=Duration) return;
+    const V Run=Flat(Lip.Flow+Lip.Throw),Axis=Dir(Run);
+    V Site=Lip.Foot+Lip.Flow*Lip.Age;
+    const int Cell=CellAt(Site),Beyond=CellAt(Site+Axis*Width);
+    double Level=0.;
+    if(RunoutFraction(Cell)>0.f&&RunoutFraction(Beyond)>0.f) {
+        Site.Z=SurfaceZ(Site-Origin,Cell);
+        if(Site.Z>Lip.Foot.Z) {
+            const double Head=Site.Z-SurfaceZ(Site-Origin+Axis*Width,Beyond);
+            const double Speed=FMath::Max(.0,FWaterQuad(Cell,Site-Origin).Line(*this,Cell).Current|Axis);
+            double Missing=Run.SizeSquared()+FMath::Square(Lip.Throw.Z)-Speed*Speed;
+            if(Missing>0.) Missing-=FMath::Square(FMath::Clamp(PeelRise(Site,Lip.FeedDepth),0.,Lip.Throw.Z));
+            // Use potential energy in the raised column to pay any
+            // missing kinetic head first. Never enlarge the feed.
+            const double Free=Site.Z-Lip.Foot.Z-FMath::Max(.0,Missing)/(2.*Gravity);
+            Level=FMath::Max(.0,FMath::Min3(Free,Head,double(Lip.FeedDepth)));
+        }
+    }
+    // Clamp the still attached end to the latest observation. Once a
+    // row has left, neither later rises nor falling water can move it.
+    constexpr int Last=FBreaker::Rows-1;
+    const double Old=Line.Height[Last];
+    for(int i=Last;i>0;--i) {
+        const double Shed=Duration*i/Last;
+        if(Shed<=Line.Sampled) break;
+        Line.Height[i]=float(FMath::Lerp(Old,Level,FMath::Min(1.,(Shed-Line.Sampled)/(Lip.Age-Line.Sampled))));
+    }
+    Line.Sampled=Lip.Age;
+}
+
 V FFlood::FRing::FallingSlip(const FFlood& Flood,double Dt,double Fall) const
 {
     // Point follows the free parcel. Sample the water under the
@@ -6113,17 +6151,23 @@ void FFlood::Whitewater(FStreet& S,float Dt)
         if(Flight<0.||Flight>=.56f||(k<PreviousRings&&Wave.Age-Dt>=Shed)) continue;
         const double BeadTravel=DriftTime(Flight);
         const auto Load=Wave.Entrain(Shed,Gravity);
+        const V Base=Origin+Wave.Point-Load.Lag-Wave.Drift*Flight;
+        const double SpreadSpeed=.29*Wave.Ejection+.34*Wave.Speed;
         for(int j=0;j<FRing::TipCount&&Sprays.Num()<ImpactSprayLimit;j++) {
             const auto Tip=Wave.Lip(j*2.*PI/FRing::TipCount);
             if(Tip.Jet<.72) continue;
             const double Vertical=Wave.Ejection*Tip.Height;
-            const double Span=Tip.Footprint();
-            const double Radial=(.29*Wave.Ejection+.34*Wave.Speed)*Span;
-            const V At=Origin+Wave.Point-Load.Lag+Tip.Out*(Tip.Seat*Span+Radial*Shed+Load.Stretch(Tip))
-                -Wave.Drift*Flight;
+            const double Radial=SpreadSpeed*Tip.Footprint();
+            const double Edge=Tip.Seat+SpreadSpeed*Shed;
+            const V At=Base+Tip.Out*(Edge*Tip.Footprint()+Load.Stretch(Tip));
             const int Cell=CellAt(At);
             if(Cell<0||H[Cell]<.12) continue;
-            const V Lip=V(At.X,At.Y,SurfaceZ(At-Origin,Cell)+Shed*(Vertical-.5*Gravity*Shed));
+            // At release DrawCrowns still carries the rising jet on
+            // the shoulder of a contact wave, or the centre of a ring.
+            const V Root=Wave.Upstream.IsZero()?Base:Base+Tip.Out*(Edge*Tip.Footprint(0.));
+            const int SeatCell=CellAt(Root);
+            if(SeatCell<0||H[SeatCell]<.12) continue;
+            const V Lip(At.X,At.Y,SurfaceZ(Root-Origin,SeatCell)+Shed*(Vertical-.5*Gravity*Shed));
             const V Depart=Wave.Drift+Load.ShedCorrection(Tip,Wave.LaunchSlip)+Tip.Out*Radial+Up*(Vertical-Gravity*Shed);
             FDroplet Bead{Lip,Depart,float(.56f-Flight),float(.91+Tip.Ridge*.81)};
             FlyBead(Bead,Flight,BeadTravel);

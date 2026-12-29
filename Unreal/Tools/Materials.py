@@ -1586,14 +1586,7 @@ for name in ['SheetWater','SpraySheet']:
     foam=op('LinearInterpolate',stained,vector('Foam',(.56,.68,.71,1),-552,-321),-229,-400)
     def bubbles(at,y):
         sample=link(at,node('TextureSample',-1150,y,texture=assets.load_asset(root+'whitecaps')),'UVs')
-        mask=part(sample,'R',-902,y)
-        if name=='SheetWater':
-            # Whitecaps stores bubble area in R. The shared sRGB sample
-            # darkens that field just like the elevation in G. Recover
-            # area before blending the carried film and the local cells.
-            area=link(mask,node('SquareRoot',-756,y-98))
-            mask=link(carried,op('LinearInterpolate',mask,area,-591,y-54),'Alpha')
-        return mask
+        return part(sample,'R',-902,y)
     # The two flow phases transport a coarse envelope and separate, finer
     # bubble cells. Mirror the fine octave to avoid repeating parallel bands.
     if name=='SheetWater':
@@ -1626,6 +1619,16 @@ for name in ['SheetWater','SpraySheet']:
         link(label,renew,'FilmUV')
         retention=op('Multiply',carried,renew,-1660,1680)
         trail=bubbles(label,1134)
+        # Measure the two populations in the filter's linear space. This
+        # is the mean red after sRGB decoding Whitecaps.py, before mips.
+        red_mean=.4305381
+        fine_ratio=.51/.69
+        pool_mean=red_mean+(1.-red_mean)*fine_ratio*red_mean
+        # Express density in the pool's existing Bubble units (Flood.cpp).
+        pool_gain=1.13
+        fine_share=node('Constant',-901,2217,r=fine_ratio)
+        full=node('Constant',-694,2261,r=1.)
+        density=node('Constant',-510,2261,r=1./(pool_mean*pool_gain))
     def foam_phase(at,y):
         mask=bubbles(at,y)
         if name=='SheetWater':
@@ -1634,8 +1637,16 @@ for name in ['SheetWater','SpraySheet']:
             mask=link(retention,op('LinearInterpolate',mask,trail,-750,y+72),'Alpha')
         scale=node('Constant2Vector',-1742,y+221,r=-3.68,g=3.12)
         cells=bubbles(op('Multiply',at,scale,-1422,y+201),y+232)
-        return op('Add',op('Multiply',mask,node('Constant',-741,y,r=.69),-553,y),
+        ordinary=op('Add',op('Multiply',mask,node('Constant',-741,y,r=.69),-553,y),
             op('Multiply',cells,node('Constant',-741,y+213,r=.51),-553,y+213),-364,y+50)
+        if name=='SheetWater':
+            # Small bubbles occupy the remaining clear area. A carried
+            # white patch stays full as the local flow phases crossfade.
+            small=op('Multiply',cells,fine_share,-682,y+158)
+            patch=link(small,op('LinearInterpolate',mask,full,-491,y+114),'Alpha')
+            ink=op('Multiply',patch,density,-318,y+155)
+            return link(carried,op('LinearInterpolate',ordinary,ink,-203,y+75),'Alpha')
+        return ordinary
     lacing=blend(foam_phase(a,1393),foam_phase(b,1908),-123,1572)
     bubble=scalar('Bubble',1.64,-504,1820)
     crest=link(flow,node('Multiply',-271,1390),'A','R')
@@ -1646,11 +1657,11 @@ for name in ['SheetWater','SpraySheet']:
         # The pool already supplies covered area. Move the bubbles
         # around that mean. Limit the brightest cell by the remaining
         # clear area, so a saturated return has no transparent holes.
-        # Whitecaps.py red averages .6190 across the periodic tile.
+        # Below pool_mean scale the filled area. Above it scale the gaps.
         area=part(flow,'R',-1278,2410)
         bare=link(area,node('OneMinus',-1090,2500))
-        centre=node('Constant',-1120,2700,r=(.69+.51)*.6190)
-        headroom=node('Constant',-1120,2840,r=1./((.69+.51)*(1.-.6190)))
+        centre=node('Constant',-1120,2700,r=1./pool_gain)
+        headroom=node('Constant',-1120,2840,r=pool_gain*pool_mean/(1.-pool_mean))
         contrast=op('Min',op('Multiply',area,bubble,-905,2360),
             op('Multiply',bare,headroom,-905,2500),-704,2430)
         grain=op('Subtract',lacing,centre,-706,2660)

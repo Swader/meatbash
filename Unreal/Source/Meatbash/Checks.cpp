@@ -8705,6 +8705,66 @@ void FStreet::Verify(bool Write)
                 FMath::Abs(LargeCm2-StillCm2)<.01&&FMath::Abs(AreaRatio-FogRatio)<.001,
                 TEXT("Free spray extinction follows the physical drop area and leaves slow beads clear of airborne mist"));
         }
+        // A 17.59 cm returning rim rose 5.56 cm on a face falling
+        // 20 cm in 37. Compare the pinch in its own moving frame.
+        // Keep the vertex-to-bead offset of the flat sheet on either
+        // grade. The drop leaves the finger above the pool.
+        for(int CrownSign:{-1,0,1}) {
+            constexpr int SpoutCount=FFlood::FRing::TipCount;
+            uint64 FlatSpouts=0;
+            V SpoutOffsets[SpoutCount]{};
+            for(double CrownGrade:{0.,-.1,.1,-.48,.48}) {
+                auto CrownProbe=MakeUnique<FFlood>();
+                CrownProbe->Sheet=Shower.Sheet;
+                CrownProbe->Mist=Shower.Mist;
+                CrownProbe->H.Init(108.f,FFlood::Cells);
+                CrownProbe->Bed.Init(0.f,FFlood::Cells);
+                CrownProbe->Qx=CrownProbe->Qy=CrownProbe->Bed;
+                CrownProbe->MeshBounds=FIntRect(0,0,3,3);
+                CrownProbe->Colors.Init(FColor::White,9);
+                for(int j=-1;j<=1;++j) {
+                    CrownProbe->MeshX.Sample[FFlood::N/2+j]=CrownProbe->MeshY.Sample[FFlood::N/2+j]=j+1;
+                    for(int i=-1;i<=1;++i)
+                        CrownProbe->P.Emplace(FFlood::Width*i,FFlood::Width*j,108.+CrownGrade*FFlood::Width*i);
+                }
+                auto& Spout=CrownProbe->Rings.Add_GetRef({V::ZeroVector,V::ZeroVector,0.f,17.59f,2.7244f,
+                    FMath::Sqrt(2.f*CrownProbe->Gravity*17.59f/.48f),FMath::Sqrt(2.f*CrownProbe->Gravity*5.56f),
+                    V::ForwardVector*CrownSign});
+                if(CrownSign) Spout.BeamAspect=2.;
+                Spout.Age=float(Spout.PinchTime(CrownProbe->Gravity)+.000001);
+                CrownProbe->Whitewater(*this,1.f/60);
+                CrownProbe->DrawCrowns();
+                const auto* SpoutMesh=CrownProbe->Sheet->GetProcMeshSection(4);
+                const uint64 ReleasedSpouts=CrownProbe->Rings[0].ReleasedTips;
+                if(CrownGrade==0.) FlatSpouts=ReleasedSpouts;
+                bool SeatedSpouts=SpoutMesh&&SpoutMesh->bSectionVisible&&SpoutMesh->ProcVertexBuffer.Num()>=CrownPoints;
+                int PairedSpouts=0,SubmergedTips=0;
+                double SpoutMiss=0.;
+                uint64 ExposedSpouts=FlatSpouts;
+                for(int j=0;SeatedSpouts&&j<SpoutCount;++j) if(FlatSpouts&(uint64(1)<<j)) {
+                    const auto& Vertex=SpoutMesh->ProcVertexBuffer[6*2*SpoutCount+2*j];
+                    // Compare the published rim with the known water plane.
+                    // On a steep bank the uphill finger of the round splash
+                    // is still under water and cannot release an airborne bead.
+                    const V SpoutPoint=Vertex.Position-SpoutOffsets[j];
+                    if(SpoutPoint.Z<=108.+CrownGrade*SpoutPoint.X) {
+                        ExposedSpouts&=~(uint64(1)<<j);
+                        ++SubmergedTips;
+                        continue;
+                    }
+                    if(!Vertex.Color.A||!CrownProbe->Sprays.IsValidIndex(PairedSpouts)) {SeatedSpouts=false;break;}
+                    const V Offset=Vertex.Position+CrownProbe->Origin-CrownProbe->Sprays[PairedSpouts++].Point;
+                    if(CrownGrade==0.) SpoutOffsets[j]=Offset;
+                    SeatedSpouts&=Offset.Size2D()<.01&&SpoutOffsets[j].Size()<1.;
+                    SpoutMiss=FMath::Max(SpoutMiss,V::Dist(Offset,SpoutOffsets[j]));
+                }
+                UE_LOG(LogTemp,Display,TEXT("Spout pinch sign %d grade %.2f paired %d submerged %d miss %.4f cm"),
+                    CrownSign,CrownGrade,PairedSpouts,SubmergedTips,SpoutMiss);
+                Require(SeatedSpouts&&ReleasedSpouts==ExposedSpouts&&SubmergedTips==int(!CrownSign&&FMath::Abs(CrownGrade)>.4)&&
+                    PairedSpouts>0&&PairedSpouts==CrownProbe->Sprays.Num()&&SpoutMiss<.01,
+                    TEXT("A bead leaving a crown on either slope keeps its measured offset from the same visible finger at release"));
+            }
+        }
         // Raise the fall speed at the same beam, feed and impact point.
         // Once the two pressure waves are slope limited, only the part
         // of the normal impulse they could not carry can turn upward.
@@ -9061,6 +9121,9 @@ void FStreet::Verify(bool Write)
                 (PeelStart.Size2D()>580.)==(LateralIn>0)&&RisenSheet.FeedDepth==40.f,
                 TEXT("A rising layer pays only the remaining lift from horizontal motion and can overtake the lower current"));
         }
+        extern bool CheckMovingFeed(UProceduralMeshComponent* Sheet);
+        Require(CheckMovingFeed(Pond.Sheet),
+            TEXT("The rising feed carries younger rows from their own surface with one unchanged leading impact"));
         CheckCrest(650.f,40.f,1.f,true);
         CheckCrest(-650.f,40.f,1.f,true);
         CheckCrest(650.f,0.f,1.f,false);
@@ -18086,8 +18149,9 @@ void FStreet::Verify(bool Write)
             }
             // The core-height ray clips a hanging shelf above the paw.
             // The path from the shoulder to the print and the entire
-            // withdrawal on the floor are open in both shelf positions.
-            for(int WithdrawLeg:{0,1}) for(int RetractHz:{24,60,120}) for(bool RaisedLip:{false,true}) {
+            // withdrawal on the floor are open in the first four positions.
+            for(int WithdrawLeg:{0,1}) for(int RetractHz:{24,60,120}) for(int LipTier:{0,1,2,3,4}) {
+                const bool RaisedLip=LipTier==1;
                 FCreature WithdrawRig;
                 WithdrawRig.Mass=100.f;
                 WithdrawRig.Squeeze=1.f;
@@ -18098,13 +18162,20 @@ void FStreet::Verify(bool Write)
                 for(int Beat=0;Beat<8;++Beat) Animate(WithdrawRig,RetractDt);
                 const int PalmSlot=6+WithdrawLeg,BraceSlot=6+(WithdrawLeg^1);
                 const V WristStation=WithdrawRig.Feet[PalmSlot],OtherStation=WithdrawRig.Feet[BraceSlot];
-                const V ReturnAxis=Dir(CrawlOrigin-WristStation);
-                const V OutPrint=WristStation-ReturnAxis*(.58*ReachSpan);
+                const V WristRay=Dir(WristStation-CrawlOrigin);
+                const V ReturnAxis=LipTier==4?(Up^WristRay)*FMath::Sign(WristRay.Y):-WristRay;
+                V OutPrint=WristStation-ReturnAxis*(.58*ReachSpan);
+                // A pad leaving high debris can be level with the core.
+                if(LipTier==3) OutPrint.Z=CrawlOrigin.Z;
                 const double ReturnLimit=WithdrawRig.PadSpeedLimit()*RetractDt*ReachSpan/WithdrawRig.Radius();
                 const V FirstReach=OutPrint+ReturnAxis*ReturnLimit;
-                const V LipSite=CrawlOrigin+Flat(WristStation-CrawlOrigin)-
+                V LipSite=CrawlOrigin+Flat(WristStation-CrawlOrigin)-
                     ReturnAxis*(.23*ReachSpan)+Up*((RaisedLip?.26:.13)*ReachSpan);
-                auto* CrawlLip=PrepareShape(TEXT("Cube"),TEXT("cement"),LipSite,V(.08,.51,.08)*ReachSpan,ReturnAxis.Rotation());
+                // In the third case the upper edge of the wide cuff sweep
+                // also clips the lip. The returning ankle still fits below.
+                if(LipTier==2) LipSite.Z=OutPrint.Z+.28*ReachSpan;
+                if(LipTier==4) LipSite=CrawlOrigin+.8*Flat(FirstReach-CrawlOrigin)+Up*(.13*ReachSpan);
+                auto* CrawlLip=PrepareShape(TEXT("Cube"),TEXT("cement"),LipSite,V(.08,LipTier==4?.12:.51,LipTier==2?.20:.08)*ReachSpan,ReturnAxis.Rotation());
                 Solid(CrawlLip,false);
                 const auto HighLine=Trace(CrawlOrigin,CrawlOrigin+Flat(FirstReach-CrawlOrigin),.118*ReachSpan,WithdrawRig.Body);
                 const double LipGauge=FMath::Clamp(.81*LoadScan(WithdrawRig.Anatomy)[0].Pads[WithdrawLeg].Z,.054,.143)*ReachSpan;
@@ -18112,7 +18183,33 @@ void FStreet::Verify(bool Write)
                     !Trace(OutPrint,WristStation,LipGauge,WithdrawRig.Body).bBlockingHit;
                 const bool TwoSeats=WithdrawRig.Pads[0].Support.Get()==BearingDeck&&WithdrawRig.Pads[1].Support.Get()==BearingDeck;
                 Require(TwoSeats&&WristClear&&(RaisedLip?!HighLine.bBlockingHit:HighLine.GetComponent()==CrawlLip),
-                    TEXT("Only the shoulder-height probe meets the low shelf above the returning palm"));
+                    TEXT("The shoulder-height probe meets the low shelves above the returning palm"));
+                if(LipTier==2||LipTier==3) {
+                    const double CuffWidth=.118*ReachSpan;
+                    const V CuffLane=FirstReach+Up*FMath::Max(.0,CuffWidth-LipGauge);
+                    Require((LipTier==2?Trace(CrawlOrigin,CuffLane,CuffWidth,WithdrawRig.Body).GetComponent()==CrawlLip:
+                            CuffLane.Z>=CrawlOrigin.Z)&&
+                        !Trace(OutPrint,FirstReach,LipGauge,WithdrawRig.Body).bBlockingHit&&
+                        !Trace(CrawlOrigin,FirstReach,LipGauge,WithdrawRig.Body).bBlockingHit,
+                        TEXT("The broad return fails while the ankle clears the first stroke and the route from the shoulder"));
+                }
+                // A 26 cm iron beam crosses the return below shoulder height.
+                // The old print and the chest are both on the approach side.
+                UPrimitiveComponent* ReturnBeam=nullptr;
+                const V BeamPull=.6*WristRay+.8*ReturnAxis;
+                if(LipTier==4) {
+                    V BeamSite=OutPrint+BeamPull*(LipGauge+1.5+13.);
+                    BeamSite.Z=DeckTop.Z+11.5;
+                    ReturnBeam=PrepareShape(TEXT("Cube"),TEXT("iron"),BeamSite,V(26.,142.59,23.),BeamPull.Rotation());
+                    Solid(ReturnBeam,false);
+                    const auto BeamEntry=Trace(OutPrint,FirstReach,LipGauge,WithdrawRig.Body);
+                    Require(BeamEntry.GetComponent()==ReturnBeam&&BeamEntry.IsValidBlockingHit()&&
+                        (BeamEntry.ImpactNormal|BeamPull)<-.99&&((CrawlOrigin-BeamEntry.ImpactPoint)|BeamPull)<-LipGauge&&
+                        ((WristStation-BeamEntry.ImpactPoint)|BeamPull)>26.+LipGauge&&
+                        !Trace(CrawlOrigin,OutPrint,LipGauge,WithdrawRig.Body).bBlockingHit&&
+                        !Trace(CrawlOrigin,CrawlOrigin+Flat(WristStation-CrawlOrigin),.118*ReachSpan,WithdrawRig.Body).bBlockingHit,
+                        TEXT("The first ankle stroke meets the near face while the shoulder can see the far tread over the beam"));
+                }
                 WithdrawRig.Feet[PalmSlot]=OutPrint;
                 WithdrawRig.Pads[WithdrawLeg].Support.Reset();
                 WithdrawRig.SupportMask&=~(1<<PalmSlot);
@@ -18122,15 +18219,72 @@ void FStreet::Verify(bool Write)
                 const bool PartnerSeated=WithdrawRig.Pads[WithdrawLeg^1].Support.Get()==BearingDeck&&
                     WithdrawRig.Feet[BraceSlot].Equals(OtherStation,.1);
                 UE_LOG(LogTemp,Display,TEXT("Shelf return %d Hz leg %d raised %d high %s low clear %d stroke %.4f of %.4f inward %.4f pivot %d"),
-                    RetractHz,WithdrawLeg,int(RaisedLip),*GetNameSafe(HighLine.GetComponent()),int(WristClear),
+                    RetractHz,WithdrawLeg,LipTier,*GetNameSafe(HighLine.GetComponent()),int(WristClear),
                     WristReturn.Size2D(),ReturnLimit,WristReturn|ReturnAxis,int(PartnerSeated));
-                Require(PartnerSeated&&WithdrawRig.Pos().Equals(CrawlOrigin,.001)&&(WristReturn|ReturnAxis)>.1*ReturnLimit&&
+                if(ReturnBeam) {
+                    const auto CrossPrint=Trace(OutPrint,WithdrawRig.Feet[PalmSlot],LipGauge,WithdrawRig.Body);
+                    UE_LOG(LogTemp,Display,TEXT("Beam return %d Hz leg %d stroke %.4f of %.4f normal %.4f crossing %s pivot %d"),
+                        RetractHz,WithdrawLeg,WristReturn.Size2D(),ReturnLimit,WristReturn|BeamPull,
+                        *GetNameSafe(CrossPrint.GetComponent()),int(PartnerSeated));
+                    Require(PartnerSeated&&WithdrawRig.Pos().Equals(CrawlOrigin,.001)&&WristReturn.Size2D()<=ReturnLimit+.1&&
+                        (!CrossPrint.bBlockingHit||V::Distance(CrossPrint.Location,WithdrawRig.Feet[PalmSlot])<=.1),
+                        TEXT("A blocked cuff cannot propel the returning paw through the iron beam or spend another stride"));
+                    ReturnBeam->DestroyComponent();
+                } else Require(PartnerSeated&&WithdrawRig.Pos().Equals(CrawlOrigin,.001)&&(WristReturn|ReturnAxis)>.1*ReturnLimit&&
                     WristReturn.Size2D()<=ReturnLimit+.1,
                     TEXT("A static shelf above a free toe gives no extra withdrawal speed or motion to the other shoulder"));
                 CrawlLip->DestroyComponent();
                 for(auto* Member:{WithdrawRig.Hide,WithdrawRig.Legs,WithdrawRig.Ribbons,WithdrawRig.Tendon,WithdrawRig.Fibres})
                     Member->DestroyComponent();
                 WithdrawRig.Body->DestroyComponent();
+            }
+            // The heel has already risen over a beam. The direct reach
+            // from the chest cuts the rim, but the raised elbow and the
+            // old heel both have clear paths to this step's destination.
+            for(int ShelfLeg:{0,1}) for(int ShelfHz:{24,60,120}) {
+                FCreature ElbowRig;
+                ElbowRig.Mass=100.f;
+                ElbowRig.Squeeze=1.f;
+                const double ElbowSpan=ElbowRig.FreeRadius();
+                const float ShelfDt=1.f/ShelfHz;
+                const V ElbowCore=DeckTop+Up*(.41*ElbowSpan);
+                Spawn(ElbowRig,ElbowCore,0);
+                for(int ShoulderBeat=0;ShoulderBeat<8;++ShoulderBeat) Animate(ElbowRig,ShelfDt);
+                const int BeamArm=6+ShelfLeg,BeamMate=6+(ShelfLeg^1);
+                const V ShelfMate=ElbowRig.Feet[BeamMate],ElbowAxis=Dir(ElbowRig.Feet[BeamArm]-ElbowCore);
+                const V ElbowPrint=ElbowCore+Flat(ElbowRig.Feet[BeamArm]-ElbowCore)+Up*(.06*ElbowSpan);
+                const V ElbowHigh=ElbowCore+Up*(.32*ElbowSpan);
+                const double ElbowStep=ElbowRig.PadSpeedLimit()*ShelfDt*ElbowSpan/ElbowRig.Radius();
+                const V HookHeel=ElbowPrint-ElbowStep*ElbowAxis;
+                const double ElbowGate=FMath::Clamp(.81*LoadScan(ElbowRig.Anatomy)[0].Pads[ShelfLeg].Z,.054,.143)*ElbowSpan;
+                auto* ElbowBar=PrepareShape(TEXT("Cube"),TEXT("iron"),ElbowCore+ElbowAxis*(.74*ElbowSpan)-Up*11.5,
+                    V(26.,142.59,23.),ElbowAxis.Rotation());
+                Solid(ElbowBar,false);
+                const auto ElbowRay=Trace(ElbowCore,HookHeel,ElbowGate,ElbowRig.Body);
+                Require(ElbowRig.Pads[0].Support.Get()==BearingDeck&&ElbowRig.Pads[1].Support.Get()==BearingDeck&&
+                    ElbowRay.IsValidBlockingHit()&&ElbowRay.GetComponent()==ElbowBar&&
+                    !Trace(ElbowCore,ElbowHigh,.118*ElbowSpan,ElbowRig.Body).bBlockingHit&&
+                    !Trace(ElbowHigh,HookHeel,.118*ElbowSpan,ElbowRig.Body).bBlockingHit&&
+                    !Trace(ElbowPrint,HookHeel,ElbowGate,ElbowRig.Body).bBlockingHit,
+                    TEXT("Only the straight chest reach meets the beam on the raised return"));
+                ElbowRig.Feet[BeamArm]=ElbowPrint;
+                ElbowRig.Pads[ShelfLeg].Support.Reset();
+                ElbowRig.SupportMask&=~(1<<BeamArm);
+                ElbowRig.Plants.RemoveAll([&](const auto& Seat){return Seat.Index==BeamArm;});
+                Animate(ElbowRig,ShelfDt);
+                const V ElbowReturn=ElbowPrint-ElbowRig.Feet[BeamArm];
+                const bool ShelfMateHeld=ElbowRig.Pads[ShelfLeg^1].Support.Get()==BearingDeck&&
+                    ElbowRig.Feet[BeamMate].Equals(ShelfMate,.1);
+                UE_LOG(LogTemp,Display,TEXT("Elbow return %d Hz leg %d stroke %.4f of %.4f inward %.4f on beam %d pivot %d"),
+                    ShelfHz,ShelfLeg,ElbowReturn.Size2D(),ElbowStep,ElbowReturn|ElbowAxis,
+                    int(ElbowRig.Pads[ShelfLeg].Support.Get()==ElbowBar),int(ShelfMateHeld));
+                Require(ShelfMateHeld&&ElbowRig.Pos().Equals(ElbowCore,.001)&&(ElbowReturn|ElbowAxis)>.1*ElbowStep&&
+                    ElbowReturn.Size2D()<=ElbowStep+.1&&ElbowRig.Pads[ShelfLeg].Support.Get()!=ElbowBar,
+                    TEXT("A raised elbow keeps the return on its own clock instead of planting early on the beam"));
+                ElbowBar->DestroyComponent();
+                for(auto* Member:{ElbowRig.Hide,ElbowRig.Legs,ElbowRig.Ribbons,ElbowRig.Tendon,ElbowRig.Fibres})
+                    Member->DestroyComponent();
+                ElbowRig.Body->DestroyComponent();
             }
             // A turn has left both wrists close together on one slab.
             // Compare the actual next stroke on an ordinary receiver
@@ -27299,6 +27453,60 @@ void FStreet::Verify(bool Write)
                 if(PadCase!=3) Require(MovingBody&&(PadCase==2?(ReactionAccel.X<-.01&&-ReactionAccel.X<=.97*ReactionAccel.Z+.01):
                     ReactionAccel.Size2D()<.01),TEXT("A stunned body can brake only through measured ground pressure"));
                 Flung.Body->DestroyComponent();
+            }
+            // Counter turns call Move on both bodies before the wrist adds
+            // tension. Isolate the opponent's share at that point. A deck
+            // carrying the foot faster than the body reverses the slip.
+            for(int HaulHz:{24,60,120}) for(int HaulCase:{0,1,2,3,4,5,6,7}) {
+                auto HaulRig=MakeUnique<FStreet>(Pawn);
+                HaulRig->Tune=Tune;
+                HaulRig->Invasion=Invasion;
+                HaulRig->Wet=0.f;
+                HaulRig->Counter.Side=1;
+                const V HaulSeat=StepBase+V(0.,-2200.,0.);
+                // The wrist spins the hips during a catch. A pad 40 cm
+                // out moves at 320 cm/s while the centre moves at 440.
+                const bool HaulSpin=HaulCase==4||HaulCase==5;
+                const V HaulNormal=HaulCase<6?Up:V(HaulCase==6?.6:-.6,0.,.8);
+                const double DeckPace=HaulCase<3?440.*HaulCase:HaulCase==4?390.:HaulCase==5?320.:HaulCase>=6?440.:0.;
+                auto* HaulDeck=PrepareShape(TEXT("Cube"),TEXT("cement"),HaulSeat-HaulNormal*10.,
+                    V(230.,230.,20.),FRotationMatrix::MakeFromZ(HaulNormal).Rotator());
+                Solid(HaulDeck,true,700.f);
+                HaulDeck->SetPhysicsLinearVelocity(V(DeckPace,0.,0.));
+                auto& HaulBody=HaulRig->Rival;
+                HaulBody.Form=3;
+                HaulBody.Mass=97.46f;
+                HaulBody.Load=.56f;
+                HaulBody.Stun=.12f;
+                HaulBody.Body=Component<USphereComponent>();
+                HaulBody.Body->SetSphereRadius(HaulBody.FreeRadius());
+                HaulBody.Body->SetWorldLocation(HaulSeat+Up*((HaulCase==3?1.27:1.046)*HaulBody.Radius()));
+                Solid(HaulBody.Body,true,HaulBody.PhysicalMass());
+                HaulBody.Body->SetPhysicsLinearVelocity(V(440.,0.,HaulCase==3?101.:-63.));
+                HaulBody.Hide=Rival.Hide;
+                HaulBody.Feet.Init(HaulBody.Pos(),10);
+                const V HaulPrint=HaulSeat+V(0.,HaulSpin?40.:0.,0.);
+                if(HaulSpin) HaulBody.Body->SetPhysicsAngularVelocityInRadians(Up*3.);
+                HaulBody.Plants.Add({HaulDeck,HaulPrint,HaulNormal,6});
+                HaulBody.SupportMask=1<<6;
+                HaulBody.RefreshPlants(true);
+                HaulRig->Move(HaulBody,{},1.f/HaulHz);
+                auto HaulForce=[](UPrimitiveComponent* Body) {
+                    return V(Body->BodyInstance.GetPhysicsActor()->GetGameThreadAPI().Acceleration())*Body->GetMass()*.01;
+                };
+                const V HaulTread=HaulForce(HaulBody.Body),HaulFloor=HaulForce(HaulDeck);
+                UE_LOG(LogTemp,Display,TEXT("Caught tread %d case %d N %s return %s"),
+                    HaulHz,HaulCase,*HaulTread.ToCompactString(),*HaulFloor.ToCompactString());
+                const double HaulLoad=HaulTread|HaulNormal;
+                const V TangentLoad=V::VectorPlaneProject(HaulTread,HaulNormal);
+                const double SlipX=HaulSpin?320.-DeckPace:440.-DeckPace;
+                const V HaulSlip=V::VectorPlaneProject(V(SlipX,0.,-63.),HaulNormal);
+                Require((HaulTread+HaulFloor).Size()<.01&&FMath::Abs(HaulTread.Y)<.01&&
+                    (HaulCase==3?HaulTread.Size()<.01:HaulLoad>1.&&TangentLoad.Size()<=.97*HaulLoad+.01&&
+                        (HaulSlip.IsNearlyZero()?TangentLoad.Size()<.01:(TangentLoad|HaulSlip.GetSafeNormal())<-.01)),
+                    TEXT("A caught rival resists slip only through a loaded foot and pays the opposite force into the tread"));
+                HaulBody.Body->DestroyComponent();
+                HaulDeck->DestroyComponent();
             }
             // Give the same order in calm water and in a uniform current.
             // Keep the sphere off centre to check all four receiving columns.
@@ -55671,6 +55879,9 @@ void FStreet::Verify(bool Write)
                 extern bool CheckRackStep(FStreet&,V);
                 Require(CheckRackStep(*FanRig,TestBase+Up*2300.),
                     TEXT("The printed foot stops at a cabinet tray and passes through open lanes while crawling or standing"));
+                extern bool CheckCrawlShoe(FStreet&,V);
+                Require(CheckCrawlShoe(*FanRig,TestBase+Up*2300.),
+                    TEXT("A crawling paw clears a loose concrete shoe in either box basis and leaves a missed or withdrawing block alone"));
                 extern bool CheckRailSweep(FStreet&,V);
                 Require(CheckRailSweep(*FanRig,TestBase+Up*2300.),
                     TEXT("The outer toe and shin steer together around a loose upright and release above its end"));
