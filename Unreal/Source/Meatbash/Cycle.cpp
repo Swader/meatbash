@@ -7,7 +7,7 @@
 namespace
 {
 constexpr int Flock=6;
-const V Shore(0,185000,0);
+const V CycleShore(0,185000,0);
 }
 
 // The last arrival is close enough to see the bird shift its neck.
@@ -337,10 +337,10 @@ void FStreet::Disperse()
         Seeds.Emplace(FQuat::Identity,Player.Pos(),V(.0));
     }
     SkySeeds->AddInstances(Seeds,false,true,false);
-    Shoreline(*this,Shore);
-    NextBird=Model(TEXT("bird"),Shore,44);
+    Shoreline(*this,CycleShore);
+    NextBird=Model(TEXT("bird"),CycleShore,44);
     NextBird->PrestreamTextures(90,true);
-    NewSeed=Model(TEXT("morsel"),Shore+Up*500,13);
+    NewSeed=Model(TEXT("morsel"),CycleShore+Up*500,13);
     NewSeed->SetMaterial(0,Surface(TEXT("pulse")));
     Sound(TEXT("buckle1"),Player.Pos());
 }
@@ -415,7 +415,7 @@ void FStreet::Cycle(float Dt)
         const double T=StageTime-4.55;
         const double Hit=FMath::Max(0.,T-.97);
         const double Bounce=FMath::Max(0.,Hit*(65-490*Hit));
-        const V Touch=Shore+V(-53+6*FMath::Min(1.,Hit*4),4,0);
+        const V Touch=CycleShore+V(-53+6*FMath::Min(1.,Hit*4),4,0);
         NewSeed->SetWorldLocation(Touch+Up*(9+FMath::Max(0.,461.-490*T*T)+Bounce));
         NewSeed->SetWorldScale3D(V(1.13,1.04,.89)*15);
         NewSeed->SetWorldRotation(Rot(33+FMath::Min(.97,T)*301+11*FMath::Min(1.,Hit*6),77,0));
@@ -431,10 +431,10 @@ void FStreet::Cycle(float Dt)
             LoadTissue(NewSeed,NewSeed->GetComponentLocation()+Direction*13,Direction,Dt*16.*FMath::Sin(12*Hit));
         }
         RelaxTissue(Dt);
-        Camera=Shore+V(-75+T*11,-104+T*13,25);
-        Lens=(Shore+V(-20,0,22)-Camera).Rotation();
+        Camera=CycleShore+V(-75+T*11,-104+T*13,25);
+        Lens=(CycleShore+V(-20,0,22)-Camera).Rotation();
         double Alarm=FMath::SmoothStep(.92,1.12,T)-FMath::SmoothStep(1.12,1.36,T);
-        NextBird->SetWorldLocation(Shore+V(7*Alarm,0,5*Alarm));
+        NextBird->SetWorldLocation(CycleShore+V(7*Alarm,0,5*Alarm));
         NextBird->SetWorldRotation(Rot(Alarm*11,169,0));
         LookAtSeed(NextBird,LoadScan(TEXT("bird"))[0],FMath::SmoothStep(1.36,1.93,T)-.57*FMath::SmoothStep(2.41,2.76,T));
         if(T>=3.12) {

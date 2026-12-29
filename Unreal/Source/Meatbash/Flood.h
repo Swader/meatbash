@@ -227,6 +227,9 @@ struct FFlood
         // samples with the airborne parcel as the current moves on.
         struct FEdge {float Drop=0.f,Head=1.f;};
         FEdge Inlet[2]{};
+        // Difference in forward current across a separating crest,
+        // in units of its launch speed. Stays with the parcel in flight.
+        float BankShear=0.f;
         // Pressure can change between the leading and trailing parcels.
         // A closed height stops feeding this pulse even if it reopens.
         static constexpr int Bands=13;

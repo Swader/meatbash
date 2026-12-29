@@ -4438,20 +4438,29 @@ void FFlood::PrintCrests(bool Breached)
         const int Seat=CellAt(Origin+Centre);
         if(RunoutFraction(Seat)<=0.f||Froth[Seat]<=0.f) return;
         auto* Existing=Strips.Find(Seat);
+        const float Credit=FMath::Min(Froth[Seat],Lip.PrintAir)*Active;
         if(!Existing) {
-            Strips.Add(Seat,FStrip{&Lip,Centre,FMath::Min(Froth[Seat],Lip.PrintAir)*Active,Elapsed});
+            Strips.Add(Seat,FStrip{&Lip,Centre,Credit,Elapsed});
             return;
         }
-        // Display the full first return on one real footprint. Keep an
-        // older carrier or a pending impact separate from this landing.
         const auto& Prior=*Existing->Lip;
-        if(Lip.Age!=Lip.ReturnedAt||Prior.ReturnedAt<=0.f||Prior.Age!=Prior.ReturnedAt) return;
+        if(Prior.ReturnedAt<=0.f) return;
+        // Only one footprint can shape a knot. Keep the larger surviving
+        // share when streaks converge, without pooling older claims.
+        if(Lip.Age!=Lip.ReturnedAt) {
+            if(Credit>Existing->Credit) *Existing=FStrip{&Lip,Centre,Credit,Elapsed};
+            return;
+        }
         Existing->Credit=FMath::Min(Froth[Seat],Existing->Credit+Lip.PrintAir*Active);
         if(Lip.PrintAir>Prior.PrintAir||(Lip.PrintAir==Prior.PrintAir&&Elapsed>Existing->Elapsed))
             *Existing=FStrip{&Lip,Centre,Existing->Credit,Elapsed};
     };
-    for(const auto& Lip:FallingFilm) Gather(Lip,Lip.Age-Lip.ReturnedAt+Lip.FirstWet);
-    for(const auto& Lip:SurfacePrints) Gather(Lip,0.);
+    // Combine the first returns sharing a new dose before comparing
+    // them with older marks. Pending impacts keep their own footprint.
+    for(bool Fresh:{true,false}) {
+        for(const auto& Lip:FallingFilm) if((Lip.Age==Lip.ReturnedAt)==Fresh) Gather(Lip,Lip.Age-Lip.ReturnedAt+Lip.FirstWet);
+        for(const auto& Lip:SurfacePrints) if((Lip.Age==Lip.ReturnedAt)==Fresh) Gather(Lip,0.);
+    }
     struct FDebit {int Slot;double Change,Area;};
     TArray<FDebit,TInlineAllocator<128>> Moves;
     TMap<int,float,TInlineSetAllocator<128>> Caps;
@@ -6237,8 +6246,8 @@ void FFlood::DrawSpray(FStreet& S)
         const V Previous=Hull.Centre-Linear*Film.Interval;
         if(V::DistSquared(Previous,Film.Centre)>Radius*Radius) FMemory::Memzero(Film.DrainUntil);
         const double Lifetime=FMath::Sqrt(2.*Radius/Gravity);
-        // As in DryTimberFilm, free water on a cut can last at most
-        // one diameter of fall, even if the wood falls with it.
+        // One diameter of fall on a stationary cut. Use this clock to
+        // recover the interval since immersion, including a moving cut.
         const double DiskTime=FMath::Sqrt(4.*Radius/Gravity);
         // Diameter at Bond number one, in cm (water at 0.072 N/m).
         const double CapillaryDepth=200.*FMath::Sqrt(.072/(1000.*.01*Gravity));
@@ -6267,20 +6276,19 @@ void FFlood::DrawSpray(FStreet& S)
                     Film.WetLift[Band+2][j]=float(Lift);
                     continue;
                 }
-                if(End<=Seconds||Instances.Num()>=ImpactSprayLimit) continue;
+                if(End<=0.f||(!Cap&&End<=Seconds)||Instances.Num()>=ImpactSprayLimit) continue;
+                const double Age=FMath::Max(0.,Limit-(End-Seconds));
+                // The cut can fall with its water. Retire the trailing
+                // parcel by the same relative travel that positions it.
+                // Free fall alone cannot start a trail on dry grain.
+                const double Delta=Lift-Film.WetLift[Band+2][j];
+                const double Travel=.5*Gravity*Age*Age+.5*Age*Delta;
+                if(Travel>=(Cap?2.:1.)*Radius) {End=0.f;continue;}
+                if(Travel<=0.) {if(End<=Seconds) End=0.f;continue;}
                 V Normal=Cap?Axis*(Band*.5):Spoke;
                 V Down=V::VectorPlaneProject(-Up,Normal);
                 const double Fall=Down.Size();
                 if(!Down.Normalize()) continue;
-                const double Age=FMath::Max(0.,Limit-(End-Seconds));
-                // Bark and end grain leave the pool moving with the wood.
-                // Integrate relative fall from the last wet point. The
-                // barrel streak runs out after one radius, before the
-                // chord calculation can see a negative width.
-                const double Delta=Lift-Film.WetLift[Band+2][j];
-                const double Travel=.5*Gravity*Age*Age+.5*Age*Delta;
-                if(Travel<=0.) continue;
-                if(!Cap&&Travel>=Radius) {End=0.f;continue;}
                 // The growing trail fills from the coating. Its volume
                 // scales with x*(1-x)^2 for x=Travel/Radius, peaking at
                 // x=1/3. Beyond that point stretch the same parcel until
@@ -6300,8 +6308,10 @@ void FFlood::DrawSpray(FStreet& S)
                 const double FrontCm=FMath::Min3(Room,Clear,Travel*Fall);
                 const double BackCm=Cap?FMath::Max(0.,Travel-Radius)*Fall:0.;
                 const double Length=FrontCm-BackCm;
-                if(Cap&&Length<=0.) End=0.f;
-                if(Length<=WidthCm) continue;
+                if(Length<=WidthCm) {
+                    if(Cap&&(Length<=0.||End<=Seconds)) End=0.f;
+                    continue;
+                }
                 V Centre=Site+Down*(BackCm+.5*Length);
                 if(!Cap) {
                     Normal=V::VectorPlaneProject(Centre-Hull.Centre,Axis).GetSafeNormal();

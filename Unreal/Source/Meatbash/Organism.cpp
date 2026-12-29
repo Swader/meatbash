@@ -607,8 +607,20 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
             // A moving sheet can redirect the crawling ankle. A loose
             // packet exchanges only the first closing toe impulse, never
             // the sheet's full-pad correction, even when it is crushed.
-            if(G.Squeeze&&(!Fixture||Fixture->Kind!=FPart::Loose||
-                (!CrawlPlate&&!LoosePlate(*Fixture)&&!Fixture->Product())||!Object->IsSimulatingPhysics())) continue;
+            // Furniture still has a rigid shell when the animal
+            // crawls. Route the compressed sole against each shelf
+            // before the skin tries to fit individual toe triangles.
+            if(G.Squeeze&&!(Fixture&&Fixture->Furnished())) {
+                if(!Fixture) continue;
+                // The folded foot still sweeps its sole. A cut can yield
+                // to it or become load-bearing as the animal loses mass.
+                // Leave the actual supporting cut to the planted reaction.
+                if(Fixture->LooseCut()) {
+                    if(Object==Street.Held||Object==G.Grip.Get()||Object==G.Pads[Leg].Support.Get()) continue;
+                } else if(Fixture->Kind!=FPart::Loose||
+                    (!CrawlPlate&&!LoosePlate(*Fixture)&&!Fixture->Product())) continue;
+                if(!Object->IsSimulatingPhysics()) continue;
+            }
             const bool Rooted=Fixture&&Fixture->Kind==FPart::Timber&&Fixture->Finish==TEXT("bark")&&
                 !G.Pads[Leg].Support.IsValid();
             if(Object->IsSimulatingPhysics()) {
@@ -1121,6 +1133,70 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
         if(Shift.Equals(Start,.01)) break;
     }
     return Shift;
+}
+
+// The ankle passes a steel tray while the core crawls below rubble.
+// The gap between trays and the aisle past the end must stay open.
+bool CheckRackStep(FStreet& Rig,V Base)
+{
+    FPart Rack;
+    Rack.Kind=FPart::Prop;
+    Rack.Finish=TEXT("display");
+    Rack.Size=V(75.,412.,223.);
+    Rack.Center=Base;
+    auto* Piece=Rig.Add(Rack);
+    const FStreet::FCaseLayout Layout(Rack.Size);
+    const V Lip=Layout.Tray(1)+V::ForwardVector*(.5*Layout.TraySize().X);
+    FCreature Foot;
+    Foot.Body=Rig.Player.Body;
+    Foot.Hide=Rig.Player.Hide;
+    const auto Original=Foot.Hide->GetComponentTransform();
+    const double Scale=Foot.FreeRadius();
+    const FTransform Basis(FQuat::Identity,Base,V(Scale));
+    Foot.Hide->SetWorldTransform(Basis);
+    FScan Print;
+    const V Home=Print.Pads[0]=Up*.115;
+    const V SolePoints[]={V(-6.,-5.,-3.),V(-6.,5.,-3.),V(-6.,0.,3.),
+        V(6.,-5.,-3.),V(6.,5.,-3.),V(6.,0.,3.)};
+    for(V P:SolePoints) {
+        const int Vertex=Foot.Rest.Add(Home+P/Scale);
+        Print.Soles[0].Add(Vertex);
+        Print.P.Add(Foot.Rest[Vertex]);
+    }
+    bool Valid=true;
+    for(float Fold:{0.f,1.f}) for(int Lane:{0,1,2}) {
+        Foot.Squeeze=Fold;
+        const V Path=Lip+V(0.,Lane==2?.5*Rack.Size.Y+7.:0.,Lane==1?.5*Layout.Step:0.);
+        const V Start=Path+V::ForwardVector*19.,End=Path-V::ForwardVector*12.;
+        Foot.Pads[0].Joint=FTransform(FQuat::Identity,Start/Scale-Home);
+        Foot.Pose.Reset();
+        for(V P:SolePoints) Foot.Pose.Add((Start+P)/Scale);
+        FSoftTreads Touch;
+        FStreet::FHeelStrike Blow{};
+        const V Move=CarryPad(Rig,Foot,Print,0,Basis,FQuat::Identity,End/Scale,FCollisionQueryParams(),
+            nullptr,Scale,FQuat::Identity,false,Touch,Blow,FHitResult(),1./24.,false,nullptr,V::ZeroVector);
+        double Raw=0.,Fitted=0.;
+        VisitContactHulls(Piece->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox&) {
+            for(int j=0;j<=32;++j) {
+                const double T=j/32.;
+                for(bool Guided:{false,true}) {
+                    const V Shift=Guided?Move:V::ZeroVector;
+                    V Tri[3],Point;
+                    for(int k=0;k<3;++k)
+                        Tri[k]=Frame.InverseTransformPosition(Base+SolePoints[k]+FMath::Lerp(Start,End+Shift,T));
+                    double& Depth=Guided?Fitted:Raw;
+                    Depth=ProbeTriangle(Hull,Tri[0],Tri[1],Tri[2],Point,Depth);
+                }
+            }
+        });
+        UE_LOG(LogTemp,Display,TEXT("Rack step fold %.1f lane %d cut %.4f after %.4f move %s"),
+            Fold,Lane,Raw,Fitted,*Move.ToString());
+        Valid&=Touch.IsEmpty()&&Fitted<.01&&(Lane?Raw<.01&&Move.IsZero():
+            Raw>1.&&Move.X>=18.&&Move.Size()<V::Dist(Start,End));
+    }
+    Foot.Hide->SetWorldTransform(Original);
+    Rig.Remove(Piece);
+    return Valid;
 }
 
 // The loose shop upright just misses both bone centres. The edge
@@ -3725,7 +3801,6 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
     // excursion, so walking farther cannot offset the next rib stroke.
     const double BreathTravel=G.UsesPads()&&!G.Severed?Run*FMath::Sin(Beat):G.Phase;
     const double Air=FMath::Sin(Street.Time*4.3+.11*BreathTravel);
-    const V Into=Frame.InverseTransformPosition(G.DrawTo);
     const V Bearing=Frame.InverseTransformVectorNoScale(G.Strike);
     const V ActiveSide=Frame.InverseTransformVectorNoScale(FVector::VectorPlaneProject(G.Body->GetPhysicsLinearVelocity(),Up).GetSafeNormal());
     const double Active=G.ShoulderOpen();
@@ -4220,12 +4295,6 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             // keeping a narrow neck while the free end travels.
             Point+=(Branch*(.21+.19*Tether.Pull-.19*Haul)+Radial*(.51*Haul-.16))*DrawWeight;
         }
-        if(G.Enveloped>0) {
-            // The nearest folds enter the throat first.
-            const double Gap=FMath::Clamp(V::Dist(Point,Into)/3.7,0.,1.);
-            const double Draw=FMath::SmoothStep(Gap*.41,.75+.25*Gap,double(G.Enveloped));
-            Point=FMath::Lerp(Point,Into,Draw);
-        }
     });
     const double BeginSkin=FPlatformTime::Seconds();
     if(&G==&Street.Player) Street.Rival.StrikeSeat.Imprint(Street.Rival,G);
@@ -4625,6 +4694,83 @@ static double TrayFront(const FPart& Part)
     return Rack.Tray(0).X+.5*Rack.TraySize().X;
 }
 
+static constexpr int CordPitch=5;
+static constexpr double CordInset=.35;
+
+// Two arches can straddle a corner while all their vertices miss.
+// Press the raised part into the seated sleeve, keeping the width,
+// insertion and original diagonal. A clear span takes no pressure.
+static void SeatCordSpans(TArray<V>& Points,TConstArrayView<int32> Faces,const FBox& Box,
+    const Chaos::FImplicitObject& Hull,const FTransform& Frame,const FBox& Bounds,V From)
+{
+    constexpr int Band=2*CordPitch,Indices=6*(CordPitch-1);
+    for(int t=0;t<Faces.Num();t+=Indices) {
+        V* Strip=Points.GetData()+Faces[t];
+        if(!Box.Intersect(FBox(Strip,Band))) continue;
+        V Tip[Band],Bed[Band];
+        for(int i=0;i<Band;++i) Tip[i]=From+Frame.InverseTransformVectorNoScale(Strip[i]);
+        // A common separator for two complete arches can fail
+        // even at a clear bevel. Require an actual cord edge inside
+        // the convex before allowing it to press the raised fibres.
+        auto Cuts=[&](V A,V B) {
+            if(!Bounds.Intersect(FBox(A.ComponentMin(B),A.ComponentMax(B)))) return false;
+            for(int i=0;i<10;++i) {
+                const V Mid=(A+B)*.5;
+                Chaos::FVec3 Axis;
+                const double Gap=Hull.PhiWithNormal(Mid,Axis);
+                if(Gap<0.) return true;
+                const double Fall=(Mid-B)|Axis;
+                if(FMath::Abs(Fall)<=Gap) return false;
+                if(Fall>0.) A=Mid;
+                else B=Mid;
+            }
+            return false;
+        };
+        bool Crossed=Cuts(Tip[0],Tip[CordPitch]);
+        for(int i=1;i<CordPitch&&!Crossed;++i)
+            Crossed=Cuts(Tip[i],Tip[CordPitch+i])||Cuts(Tip[i-1],Tip[CordPitch+i])||
+                Cuts(Tip[i-1],Tip[i])||Cuts(Tip[CordPitch+i-1],Tip[CordPitch+i]);
+        if(!Crossed) continue;
+        for(int r:{0,CordPitch}) {
+            const V Height=Tip[r+CordPitch/2]-(Tip[r]+Tip[r+CordPitch-1])*.5;
+            for(int j=0;j<CordPitch;++j)
+                Bed[r+j]=Tip[r+j]-Height*FMath::Sin(UE_DOUBLE_PI*j/(CordPitch-1));
+        }
+        FSkinPlane Stop;
+        if(!HoldSkinPatch(Hull,Bounds,Bed,Tip,Stop)) continue;
+        for(int r:{0,CordPitch}) {
+            double Press=0.;
+            for(int i=r;i<r+CordPitch;++i) {
+                const double Depth=Stop.Height-(Tip[i]|Stop.Normal);
+                const double Travel=(Bed[i]-Tip[i])|Stop.Normal;
+                if(Depth>0.&&Travel>0.) Press=FMath::Max(Press,FMath::Min(1.,Depth/Travel));
+            }
+            for(int i=r;i<r+CordPitch;++i)
+                Strip[i]+=Frame.TransformVectorNoScale((Bed[i]-Tip[i])*Press);
+        }
+    }
+}
+
+static bool ClearSleeveFace(TConstArrayView<V> Stroke,TConstArrayView<FSkinPlane> Planes)
+{
+    // A convex combination of two supporting planes also
+    // supports the hull. Intersect the permitted weight
+    // intervals across the triangle or swept prism.
+    for(int i=0;i<Planes.Num();++i) for(int k=i+1;k<Planes.Num();++k) {
+        double Lo=0.,Hi=1.;
+        for(V Point:Stroke) {
+            const double U=(Point|Planes[i].Normal)-Planes[i].Height;
+            const double W=(Point|Planes[k].Normal)-Planes[k].Height;
+            if(U<=0.&&W<=0.) {Hi=-1.;break;}
+            if(U<=0.) Lo=FMath::Max(Lo,U/(U-W));
+            if(W<=0.) Hi=FMath::Min(Hi,U/(U-W));
+            if(Lo>=Hi) break;
+        }
+        if(Lo<Hi) return true;
+    }
+    return false;
+}
+
 // The combat sweep transfers momentum before Chaos advances the
 // receiver. Seat the final skin and its tendon sheaths against the
 // individual hulls in their solved pose. A thin plate can already have
@@ -4646,7 +4792,7 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
     if(!FindSurfaces()) return Shortening;
     const bool Bracing=Welded&&Street.Held&& &G==&Street.Player&&!G.DrivingStroke();
     const bool Stroke=G.Connected&&(G.DrivingStroke()||G.Returning()>0.);
-    struct FPadSeat { FSkinPlane Face; int Point; FBox Bounds; };
+    struct FPadSeat { FSkinPlane Face; int Point; FBox Bounds; FTransform Frame; FBox LocalBox; };
     TArray<FPadSeat,TInlineAllocator<4>> PadSeats;
     auto Seat=[&](const FOverlapResult& Hit) {
         auto* Object=Hit.GetComponent();
@@ -4759,6 +4905,9 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                     if(Bend>Slope) { Slope=Bend; Limiting=i; }
                 }
             }
+            if(!Welded&&Limiting==INDEX_NONE&&
+               (SkinBox.GetCenter()|Axis)-(SkinBox.GetExtent()|Axis.GetAbs())<Limit-Clearance)
+                SeatCordSpans(Points,Faces,Box,Hull,Frame,Bounds,From);
             if(Limiting==INDEX_NONE||(NeedsRing&&!WithinBox)||
                FBearingPatch::ClearsRim(Box,Socket,Points[Limiting],Points)) return;
             if(InHand) {
@@ -4986,24 +5135,69 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                 // bend drives a seated fibre back through the first edge,
                 // slide the whole patch in its tangent. Pay the same
                 // depth on the new face within the local bend width.
+                auto Overdraw=[&](const FPadSeat& SeatAt,double Into,double Band) {
+                    const V N=SeatAt.Face.Normal;
+                    const V P=Points[SeatAt.Point];
+                    const double Room=(P|N)-SeatAt.Face.Height;
+                    // Allow for rounding on the contact face. Keep the
+                    // same conservative world footprint for other seats.
+                    const V Witness=P-N*(Room/N.SizeSquared());
+                    if(SeatAt.Bounds.ComputeSquaredDistanceToPoint(Witness)>FMath::Square(UE_KINDA_SMALL_NUMBER)) return false;
+                    const V Local=From+Frame.InverseTransformVectorNoScale(P);
+                    return Into*FBearingPatch::LocalBend(Footprint,Local,Band,First,0.)>FMath::Max(.0,Room);
+                };
                 V Across=Push;
                 for(const auto& SeatAt:PadSeats) {
                     const V N=SeatAt.Face.Normal;
                     const double Into=-(Push|N);
-                    if(Into<=0.) continue;
-                    const V P=Points[SeatAt.Point];
-                    const double Room=(P|N)-SeatAt.Face.Height;
-                    if(!SeatAt.Bounds.IsInsideOrOn(P-N*Room)) continue;
-                    const V Local=From+Frame.InverseTransformVectorNoScale(P);
-                    if(Into*FBearingPatch::LocalBend(Footprint,Local,Span,First,0.)<=FMath::Max(.0,Room)) continue;
-                    const V Slide=V::VectorPlaneProject(Push,N);
+                    if(Into<=0.||!Overdraw(SeatAt,Into,Span)) continue;
+                    // A cooked bevel can return a slightly short normal.
+                    // The slide must be tangent to its own seated face.
+                    const V Slide=V::VectorPlaneProject(Push,N.GetSafeNormal());
                     const double Advance=Slide|Push;
-                    if(Advance<=1.e-8||First*First>Width*Width*Advance) continue;
+                    if(Advance<=1.e-8) continue;
                     V Trial=Slide/Advance;
+                    // A finite rim may end before the infinite tangent
+                    // is affordable. Keep the full new normal pressure,
+                    // spending only the remaining reach along the face.
+                    const bool Rim=First*First>Width*Width*Advance;
+                    if(Rim) {
+                        const double Reserve=Width*Width-First*First*Push.SizeSquared();
+                        if(Reserve<=0.||Faces.IsEmpty()) continue;
+                        const V Side=V::VectorPlaneProject(N,Push.GetSafeNormal()).GetSafeNormal();
+                        // A short second plate can lose the very point
+                        // that paid for the slide. Stop at its actual
+                        // edge before checking the earlier support.
+                        const V Seat=From+Frame.InverseTransformVectorNoScale(Points[Contact]+Push*First);
+                        const V Along=Frame.InverseTransformVectorNoScale(Side);
+                        auto Touches=[&](double Travel) {
+                            Chaos::FVec3 Face;
+                            return Hull.PhiWithNormal(Seat+Along*Travel,Face)<=Clearance+UE_KINDA_SMALL_NUMBER;
+                        };
+                        double Travel=FMath::Sqrt(Reserve);
+                        if(!Touches(Travel)) {
+                            if(!Touches(0.)) continue;
+                            double Low=0.,High=Travel;
+                            for(int k=0;k<16;++k) {
+                                const double Mid=.5*(Low+High);
+                                if(Touches(Mid)) Low=Mid;
+                                else High=Mid;
+                            }
+                            Travel=Low;
+                        }
+                        Trial=Push+Side*(Travel/First);
+                    }
                     auto Reentry=[&](const FPadSeat& Prior) {
-                        return (Trial|Prior.Face.Normal)<FMath::Min(.0,Push|Prior.Face.Normal)-1.e-8;
+                        if(Rim&& &Prior==&SeatAt) return false; // check the finite rim below
+                        const double Along=Trial|Prior.Face.Normal;
+                        if(Along>=-1.e-8) return false;
+                        // Even a shallower slide can spend more room than
+                        // remains at a second contact. Use its actual reach.
+                        return Along<FMath::Min(.0,Push|Prior.Face.Normal)-1.e-8||
+                            Overdraw(Prior,-Along,FMath::Max(Width,3.8*First*Trial.Size()));
                     };
                     if(const auto* Other=PadSeats.FindByPredicate(Reentry)) {
+                        if(Rim) continue;
                         // Two earlier faces leave one common tangent.
                         // Pay the new depth along that edge only if the
                         // bend fits and no other contact becomes deeper.
@@ -5012,6 +5206,32 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                         if(FMath::Abs(AlongEdge)<=1.e-8) continue;
                         Trial=Edge/AlongEdge;
                         if(First*First*Trial.SizeSquared()>Width*Width||PadSeats.ContainsByPredicate(Reentry)) continue;
+                    }
+                    if(Rim) {
+                        // The old witness can clear while a different
+                        // ring cuts the edge. Require a common separator
+                        // for each real triangle against the old box.
+                        const FBox& EdgeBox=SeatAt.LocalBox;
+                        const double Band=FMath::Max(Width,3.8*First*Trial.Size());
+                        TArray<V> Bent;
+                        Bent.Reserve(Points.Num());
+                        for(int i=0;i<Points.Num();++i) {
+                            const V Local=From+Frame.InverseTransformVectorNoScale(Points[i]);
+                            const double Travel=i<Welded?0.:FBearingPatch::LocalBend(Footprint,Local,Band,First,0.);
+                            Bent.Add(SeatAt.Frame.InverseTransformPosition(Root+(Points[i]+Trial*Travel)));
+                        }
+                        FSkinPlane Limits[6];
+                        for(int i=0;i<3;++i) {
+                            V BoxAxis=V::ZeroVector; BoxAxis[i]=1.;
+                            Limits[2*i]={BoxAxis,EdgeBox.Max[i]};
+                            Limits[2*i+1]={-BoxAxis,-EdgeBox.Min[i]};
+                        }
+                        bool Free=true;
+                        for(int i=0;i<Faces.Num()&&Free;i+=3) {
+                            const V Tri[3]={Bent[Faces[i]],Bent[Faces[i+1]],Bent[Faces[i+2]]};
+                            if(EdgeBox.Intersect(FBox(Tri,3))) Free=ClearSleeveFace(Tri,Limits);
+                        }
+                        if(!Free) continue;
                     }
                     Across=Trial;
                     break;
@@ -5048,7 +5268,7 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                     const V Local=From+Frame.InverseTransformVectorNoScale(Vertex);
                     Vertex+=Across*FBearingPatch::LocalBend(Footprint,Local,Blend,Penetration,0.);
                 }
-                if(!Bracing) PadSeats.Add(FPadSeat{{Push,Plane},Contact,Box});
+                if(!Bracing) PadSeats.Add(FPadSeat{{Push,Plane},Contact,Box,Frame,Bounds});
                 return;
             }
             for(int i=Welded;i<Points.Num();++i) {
@@ -5397,6 +5617,102 @@ bool CheckTraySleeve(FStreet& Rig)
         Valid&=Before>.5&&After<.01&&Reentry<.01&&Witness<.01&&Anchored&&Idle==Clear;
         Rig.Remove(Goods);
     }
+    // Two disjoint plates reopen a paid contact. Reproduce the
+    // opposing normals and both measured signed gaps. Extending the
+    // lip into the open side closes the same escape around the rim.
+    for(bool Closed:{false,true}) {
+        TGuardValue<UPrimitiveComponent*> Dropped(Rig.Held,nullptr);
+        TGuardValue<bool> Released(Rig.Player.Connected,false);
+        const V Origin=Root+Up*600.,Base=Origin+V(13.,1.,-107.),Socket=Up*78.;
+        constexpr double Depth=20.2954,Opposition=.836877406;
+        const double Across=FMath::Sqrt(1.-Opposition*Opposition);
+        const V Push(-Opposition,Across,0.),Rim(Across,Opposition,0.);
+        const double Width=.28*Rig.Player.Radius();
+        FPart Chip;
+        Chip.Kind=FPart::Loose;
+        Chip.Finish=TEXT("repair_closed");
+        Chip.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+        Chip.Size=V(24.,Closed?60.:26.,24.);
+        Chip.Center=Origin+V(-12.,Closed?4.:-13.,0.);
+        Chip.Angle=Rot::ZeroRotator;
+        auto* Old=Rig.Add(Chip);
+        TArray<V> Raw;
+        auto Ring=[&](V Centre,double Wide,double Tall) {
+            for(int j=0;j<Pitch;++j) {
+                const double Angle=2.*UE_DOUBLE_PI*j/Pitch;
+                Raw.Add(Origin-Base+Centre+Push*(Wide*FMath::Cos(Angle))-Rim*(Tall*FMath::Sin(Angle)));
+            }
+        };
+        Ring(V(13.,1.,-29.),6.,6.);
+        for(V P:{V(-1.5139,-4.3,.7),V(-1.1496,-5.8177,0.),V(4.25978,-11.2,-2.),
+             V(9.70721,-16.57285,-4.60989),V(14.73977,-14.,-3.),V(15.87832,-7.,0.),
+             V(10.3902,-2.,2.),V(3.25728,-1.,2.)}) Raw.Add(Origin-Base+P);
+        Ring(V(13.,1.,25.),6.,6.);
+        Ring(Push*(-18.7654)+Rim*7.+Up*55.,21.3,5.);
+        const auto Strip=MakeConstArrayView(Faces.GetData(),18*Pitch);
+        auto Paid=Raw;
+        SeatStroke(Rig,Rig.Player,Base,Paid,Pitch,Socket,Up,Strip);
+        Chip.Size=V(24.,60.,32.);
+        Chip.Center=Origin-32.*Push-8.*Rim+Up*54.522445;
+        Chip.Angle=Push.Rotation();
+        auto* Late=Rig.Add(Chip);
+        auto Seated=Raw;
+        SeatStroke(Rig,Rig.Player,Base,Seated,Pitch,Socket,Up,Strip);
+        // A constructive witness uses one smooth falloff. The first
+        // leg stays on the old face. The second clears its 45 degree
+        // rim. The new plate follows the normal component of each leg.
+        // All three separations are linear on each triangle and leg.
+        const V Turn=V::RightVector*7.,End=Push*Depth+Rim*10.;
+        const double Path=Turn.Size()+(End-Turn).Size();
+        double Gap=DBL_MAX,Cut=0.,Error=0.,Travelled=0.,LateCut=0.,SeatGap=DBL_MAX;
+        auto Direct=Paid;
+        VisitContactHulls(Late->BodyInstance,[&](const auto&,const FTransform& Frame,const FBox& Bounds) {
+            const FBox Box=Bounds.ExpandBy(.23);
+            for(int i=0;i<Paid.Num();++i) {
+                const V P=Base+Paid[i]-Origin;
+                const V Local=Frame.InverseTransformPosition(Base+Paid[i]);
+                const double Blend=i<Pitch?0.:FBearingPatch::LocalBend(Box,Local,3.8*End.Size(),1.,0.);
+                if(i>=Pitch) Direct[i]+=Push*FBearingPatch::LocalBend(Box,Local,3.8*Depth,Depth,0.);
+                Gap=FMath::Min(Gap,P.X);
+                for(V Travel:{V::ZeroVector,Turn,End}) {
+                    const V Q=P+Travel*Blend;
+                    if(!Travel.IsZero()) Gap=FMath::Min(Gap,(Q.X+Q.Y-(Closed?34.:0.))/FMath::Sqrt(2.));
+                    Gap=FMath::Min(Gap,(Push|(Q-Travel))+20.+Depth);
+                }
+                Error=FMath::Max(Error,V::Dist(Direct[i],Seated[i]));
+                Travelled=FMath::Max(Travelled,V::Dist(Paid[i],Seated[i]));
+                if(i<Pitch) Valid&=Seated[i]==Raw[i];
+            }
+        });
+        for(auto* Plate:{Old,Late}) {
+            VisitContactHulls(Plate->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+                double Worst=0.;
+                for(int t=0;t<Strip.Num();t+=3) {
+                    V Tri[3],Point;
+                    for(int j=0;j<3;++j) Tri[j]=Frame.InverseTransformPosition(Base+Seated[Strip[t+j]]);
+                    if(Bounds.Intersect(FBox(Tri,3))) Worst=ProbeTriangle(Hull,Tri[0],Tri[1],Tri[2],Point,Worst);
+                }
+                Cut=FMath::Max(Cut,Worst);
+                if(Plate==Late) {
+                    LateCut=FMath::Max(LateCut,Worst);
+                    Chaos::FVec3 FaceNormal;
+                    const V P=Frame.InverseTransformPosition(Base+Seated[3*Pitch+Pitch/2]);
+                    SeatGap=FMath::Min(SeatGap,double(Hull.PhiWithNormal(P,FaceNormal)));
+                }
+            });
+        }
+        auto Offset=[&](int j) {return Base+Direct[Pitch+j]-Origin;};
+        UE_LOG(LogTemp,Display,TEXT("Plate turn closed %d tangent %.4f width %.4f path %.4f gap %.4f key %.4f tip %.4f error %.4f travel %.4f seat %.4f late %.4f cut %.4f"),
+            int(Closed),Depth/Across,Width,Path,Gap,Offset(1).Y,Offset(3).X,Error,Travelled,SeatGap,LateCut,Cut);
+        Valid&=Depth/Across>Width&&Path<Width&&Travelled<=Width+.001&&LateCut<.01&&FMath::Abs(SeatGap-.23)<.01&&
+            FMath::Abs(Offset(1).Y-3.0302)<.01&&FMath::Abs(Offset(3).X+1.7587)<.01;
+        // A closed rim must not spend extra travel to push through a
+        // different part of the same plate. A true clearance is valid.
+        if(Closed) Valid&=Gap<0.&&(Error<.01||Cut<.01);
+        else Valid&=Gap>.22&&Gap<.24&&Cut<.01;
+        Rig.Remove(Late);
+        Rig.Remove(Old);
+    }
     // Two separated guard fragments bear on opposite sides of the
     // same free pad. Sliding up the open crease clears both faces.
     for(double Lead:{-1.,1.}) {
@@ -5449,7 +5765,10 @@ bool CheckTraySleeve(FStreet& Rig)
     // Three loose faces close on one rounded pad. Each footprint
     // spans less than 80 degrees of its own 120-degree sector.
     // The common upward opening still gives the pad a clear route.
-    for(int Lead:{-1,1}) {
+    // Also register a skew group in all six orders. The two nearer
+    // normals now have a positive dot. A slide along one can still
+    // cross the other. The 12 cm faces span less than 68 degrees.
+    for(int Skew=0;Skew<=3;++Skew) for(int Lead:{-1,1}) {
         TGuardValue<UPrimitiveComponent*> Dropped(Rig.Held,nullptr);
         TGuardValue<bool> Released(Rig.Player.Connected,false);
         const V Origin=Root+Up*600.,Socket=V::ForwardVector*78.;
@@ -5458,12 +5777,15 @@ bool CheckTraySleeve(FStreet& Rig)
         const V PadCentre=Origin+Socket+V::ForwardVector*(Step*CrownRow);
         UPrimitiveComponent* Cheeks[3];
         for(int k=0;k<3;++k) {
-            const double Angle=(Lead>0?k:2-k)*2.*UE_DOUBLE_PI/3.;
+            constexpr double SkewAngles[]={0.,80.,225.};
+            const int Sector=Lead>0?k:2-k;
+            const double Angle=Skew?FMath::DegreesToRadians(SkewAngles[(Sector+Skew-1)%3]):
+                Sector*2.*UE_DOUBLE_PI/3.;
             const V N(-FMath::Sqrt(.84)*FMath::Cos(Angle),FMath::Sqrt(.84)*FMath::Sin(Angle),.4);
             FPart Chip;
             Chip.Kind=FPart::Loose;
             Chip.Finish=TEXT("repair_closed");
-            Chip.Size=V(10.,15.,14.);
+            Chip.Size=V(10.,15.,Skew?12.:14.);
             Chip.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
             Chip.Center=PadCentre-N*18.;
             Chip.Angle=FRotationMatrix::MakeFromXY(N,Up).Rotator();
@@ -5501,9 +5823,56 @@ bool CheckTraySleeve(FStreet& Rig)
         }
         for(int i=0;i<Raw.Num();++i) Draw=FMath::Max(Draw,V::Dist(Seated[i],Raw[i]));
         for(int i=0;i<Pitch;++i) Valid&=Seated[i]==Raw[i];
-        UE_LOG(LogTemp,Display,TEXT("Three faces %d loaded %d after %.4f witness %.4f draw %.4f idle %d"),
-            Lead,Loaded,After,Witness,Draw,int(Idle==Clear));
+        UE_LOG(LogTemp,Display,TEXT("Three faces %d loaded %d after %.4f witness %.4f draw %.4f idle %d skew %d"),
+            Lead,Loaded,After,Witness,Draw,int(Idle==Clear),Skew);
         Valid&=Loaded==3&&After<.01&&Witness<.01&&Draw<=16.&&Idle==Clear;
+    }
+    // Two rows of a wrist cord straddle the corner of the garage
+    // handle. All ten corners clear the steel. The strip between the
+    // arches still cuts both faces, while the sleeve below is clear.
+    for(double Side:{-1.,1.}) {
+        const V Origin=Root+Up*600.,Socket=V::ForwardVector*78.;
+        FPart Handle;
+        Handle.Kind=FPart::Post;
+        Handle.Finish=TEXT("iron");
+        Handle.Center=Origin+V(178.,0.,0.);
+        Handle.Size=V(18.,7.,40.);
+        auto* SteelHandle=Rig.Add(Handle);
+        const V Corner(169.,Side*3.5,0.),Across(1.,Side,0.),Normal(1.,-Side,0.);
+        TArray<V> Raw,Clear;
+        TArray<int32> CordFaces;
+        for(int i=0;i<4;++i) for(int j=0;j<5;++j) {
+            const double Arch=j*UE_DOUBLE_PI/4.,Width=i==1||i==2?.85:0.;
+            const V Base=Corner+Across*((i-1.5)*1.92)-Normal*.1925;
+            const V P=Base+Normal*(Width*(FMath::Sin(Arch)-.35))+Up*(FMath::Sqrt(2.)*Width*FMath::Cos(Arch));
+            const int K=Raw.Add(P);
+            Clear.Add(P-Normal*Width);
+            if(i&&j) CordFaces.Append({K-6,K-5,K,K-6,K,K-1});
+        }
+        auto Seated=Raw,Idle=Clear;
+        SeatStroke(Rig,Rig.Player,Origin,Seated,0,Socket,V::ForwardVector,CordFaces);
+        SeatStroke(Rig,Rig.Player,Origin,Idle,0,Socket,V::ForwardVector,CordFaces);
+        double Before=0.,After=0.,Gap=DBL_MAX,Witness=0.;
+        VisitContactHulls(SteelHandle->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox&) {
+            auto Check=[&](const TArray<V>& Strip,double& Worst) {
+                for(int t=0;t<CordFaces.Num();t+=3) {
+                    V Tri[3],Point;
+                    for(int j=0;j<3;++j) Tri[j]=Frame.InverseTransformPosition(Origin+Strip[CordFaces[t+j]]);
+                    Worst=ProbeTriangle(Hull,Tri[0],Tri[1],Tri[2],Point,Worst);
+                }
+            };
+            for(const V& P:Raw) {
+                Chaos::FVec3 N;
+                Gap=FMath::Min(Gap,double(Hull.PhiWithNormal(Frame.InverseTransformPosition(Origin+P),N)));
+            }
+            Check(Raw,Before);Check(Seated,After);Check(Clear,Witness);
+        });
+        Rig.Remove(SteelHandle);
+        bool Fixed=true;
+        for(int j=0;j<5;++j) Fixed&=Seated[j]==Raw[j]&&Seated[15+j]==Raw[15+j];
+        UE_LOG(LogTemp,Display,TEXT("Cord corner %.0f gap %.4f cut %.4f after %.4f witness %.4f anchors %d idle %d"),
+            Side,Gap,Before,After,Witness,int(Fixed),int(Idle==Clear));
+        Valid&=Gap>.5&&Before>.35&&After<.01&&Witness<.01&&Fixed&&Idle==Clear;
     }
     Valid&=CheckTrayFinger(Rig);
     Case->SetWorldTransform(Saved,false,nullptr,ETeleportType::TeleportPhysics);
@@ -5578,23 +5947,7 @@ bool FSkinStrip::SleeveAcross(const FCreature& G,V Root,const TArray<V>& SkinPoi
                     Stroke[n++]=Frame.InverseTransformPosition(Previous.TransformPosition(Old->ProcVertexBuffer[j].Position));
                     Stroke[n++]=Frame.InverseTransformPosition(Root+SkinPoints[j]);
                 }
-                // A convex combination of two supporting planes also
-                // supports the hull. Intersect the permitted weight
-                // intervals across the triangle's entire swept prism.
-                for(int i=0;i<Count;++i) for(int k=i+1;k<Count;++k) {
-                    double Lo=0.,Hi=1.;
-                    for(int j=0;j<n;++j) {
-                        const V Point=Stroke[j];
-                        const double U=(Point|Planes[i].Normal)-Planes[i].Height;
-                        const double W=(Point|Planes[k].Normal)-Planes[k].Height;
-                        if(U<=0.&&W<=0.) {Hi=-1.;break;}
-                        if(U<=0.) Lo=FMath::Max(Lo,U/(U-W));
-                        if(W<=0.) Hi=FMath::Min(Hi,U/(U-W));
-                        if(Lo>=Hi) break;
-                    }
-                    if(Lo<Hi) return true;
-                }
-                return false;
+                return ClearSleeveFace(MakeConstArrayView(Stroke,n),MakeConstArrayView(Planes,Count));
             };
             for(int j=0;j<Pitch;++j) {
                 const int A=At-Pitch+j,B=At-Pitch+(j+1)%Pitch;
@@ -5985,7 +6338,14 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
         // A blunt contact arrests the leading crown first. Trailing
         // folds close the remaining gap progressively, almost tangent
         // to the contact face at the centre, without reversing a row.
-        const double Seating=Crown+Load*(1.-Crown)*(SeatFraction+(.481-.159*Stop)*Crown);
+        // The free knuckle gains area in proportion to Ring squared.
+        // Give that belly the same share of axial travel. This keeps
+        // both ends fixed and the rows ordered (minimum slope 1-PadTravel).
+        // Pressurize below balances the volume on the actual mesh.
+        constexpr double PadTravel=FCreature::FFleshSeat::PadTravel;
+        const double Ring=Crown*Crown;
+        const double Setback=TendonDraw*PadTravel*Crown*(1.-Ring*Ring);
+        const double Seating=Crown-Setback+Load*(1.-Crown)*(SeatFraction+(.481-.159*Stop)*Crown);
         // Once the pad meets resistance the forearm behind it still
         // advances. Feed the displaced tissue back along the loaded
         // arm. The shoulder, wrist and contact patch all stay fixed.
@@ -6067,7 +6427,11 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
         const double ThroatPull=FMath::Lerp(.07*Biceps+.054*Flexors,AxialBand,TendonDraw);
         const double Throat=R*(.183+.061*(1.-S)+Biceps*(.036+.029*Crush)+Flexors*.039
             +Joint*ElbowWidth+Wrist*(.016+.018*Crush)+.026*Slack+.008*Wave
-            +TendonLoad*(1.-Brace)*(ThroatPull-.084*Joint-.036*Wrist));
+            // The taut sleeve still crosses the two joints. As the
+            // bellies draw apart, keep half the material that would
+            // otherwise leave these two bands. Pressurize charges
+            // the change to the same exposed volume.
+            +TendonLoad*(1.-Brace)*(ThroatPull-(.084*Joint+.036*Wrist)*(1.-.5*TendonDraw)));
         // The muscle belly stops short of the loaded wrist. Leave
         // a narrowing where the cords pass between belly and palm.
         const double Heel=Throat*(1.+Palm*(.28*Flexors-.46*Wrist)+
@@ -6086,9 +6450,7 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
         // crown closes over a leading muscle belly. Under contact
         // that belly spreads back along the pad. For u = Crown^2
         // the section is weighted by 1-u. Mean u is 1/5 and mean
-        // u^2 is 3/35, so both contours carry the same volume.
-        constexpr double PadTravel=FCreature::FFleshSeat::PadTravel;
-        const double Ring=Crown*Crown;
+        // u^2 is 3/35 before axial transport.
         const double Closed=1.-PadTravel+PadTravel*Ring*(1.+28./3.*Ring);
         const double PressedArea=1.-PadTravel+5.*PadTravel*Ring;
         const double Section=FMath::Lerp(Closed,PressedArea,FMath::SmoothStep(.0,PadTravel,Crush));
@@ -6341,7 +6703,7 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
     TArray<V> Cords,Perp;
     TArray<FVector2D> CordUV;
     TArray<int32> CordFaces;
-    constexpr int Threads=11,Cross=5;
+    constexpr int Threads=11,Cross=CordPitch;
     for(int f=0;f<Threads;f++) {
         const double Phase=f*2.399963;
         // Short aponeuroses fan from each belly into the longer
@@ -6368,7 +6730,7 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
             for(int j=0;j<Cross;j++) {
                 double Arch=PI*j/(Cross-1);
                 V Normal=OutNormal*FMath::Sin(Arch)+Lateral*FMath::Cos(Arch);
-                Cords.Add(Vein+Width*(Normal-OutNormal*.35));
+                Cords.Add(Vein+Width*(Normal-OutNormal*CordInset));
                 Perp.Add(Normal);
                 CordUV.Emplace(double(j)/Cross,S*2+f*.23);
                 if(i>Start&&j) {
@@ -6378,7 +6740,7 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
             }
         }
     }
-    SeatStroke(Street,G,Root,Cords,0,Shoulder-Root,Out,{});
+    SeatStroke(Street,G,Root,Cords,0,Shoulder-Root,Out,CordFaces);
     if(New) G.Tendon->CreateMeshSection(1,Cords,CordFaces,Perp,CordUV,{},{},false);
     else G.Tendon->UpdateMeshSection(1,Cords,Perp,CordUV,{},{});
     return true;

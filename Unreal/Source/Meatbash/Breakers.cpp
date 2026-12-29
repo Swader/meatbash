@@ -194,6 +194,7 @@ void FFlood::PeelCrests()
             // The crest can run across a hollow beside a swimmer or
             // log. Only the exposed column can leave the water there.
             // Neither edge may draw more head than the source.
+            double ForwardSpeed[2]{};
             for(int j=0;j<2;++j) {
                 const V From=Peak.Root+(Up^Peak.Axis)*(j?Peak.Radius:-Peak.Radius);
                 const V To=From+Peak.Axis*Width;
@@ -204,9 +205,11 @@ void FFlood::PeelCrests()
                     Level=FMath::Clamp(SurfaceZ(From-Origin,Start),Bottom,Peak.Root.Z);
                     const double Pool=FMath::Max(Bottom,SurfaceZ(To-Origin,End));
                     Column=FMath::Clamp(Level-Pool,0.,FMath::Min(Peak.Depth,double(H[Start])));
+                    ForwardSpeed[j]=FMath::Max(0.,(V(Qx[Start],Qy[Start],0.)|Peak.Axis)/H[Start]);
                 }
                 Face.Inlet[j]={float(Peak.Root.Z-Level),float(Column/Peak.Depth)};
             }
+            Face.BankShear=float(FMath::Clamp((ForwardSpeed[1]-ForwardSpeed[0])/Peak.Speed,-1.,1.));
             ++Added;
         }
     }
@@ -1036,7 +1039,16 @@ void FFlood::DrawBreakers()
                     const double PanelSpeed=VariableHead?JetSpeed[WingIndex][x].AcrossPanels:SpeedRatio;
                     Delivery[y*Across+x]=BandFeed[x]*Through*(2.*A.HalfHeight)*PanelSpeed*FeedWeight/((Along-1)*(Across-1));
                 }
-                const double Fraction=1.-S*S*(.74-.11*(Ridge+Returned));
+                double Fraction=1.-S*S*(.74-.11*(Ridge+Returned));
+                if(A.BankShear!=0.f) {
+                    // Forward shear carries the faster flank farther. Trade
+                    // head only between matching lanes. Neither may pass
+                    // the centreline speed, reverse or change the sum.
+                    const double Opposite=1.-S*S*(.74-.11*(Ridges[Across-1-x]+Returned));
+                    const double Share=S*A.BankShear;
+                    const double Room=Share>0.?FMath::Min(1.-Fraction,Opposite):FMath::Min(1.-Opposite,Fraction);
+                    Fraction+=Share*FMath::Max(.0,Room);
+                }
                 V D;
                 if(Slit) {
                     D=SlitTravel(A,Gravity,Time,S*A.HalfHeight,SpeedRatio,Side,Wing,Ridge);

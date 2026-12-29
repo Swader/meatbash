@@ -20,6 +20,14 @@ def has(root, kind, name):
                for expr in walk(root))
 
 
+normal = edit.get_material_property_input_node(mat, u.MaterialProperty.MP_NORMAL)
+if not has(normal, u.MaterialExpressionScalarParameter, 'FoldGain'):
+    raise RuntimeError('Folds do not affect the surface normal')
+if not any(isinstance(expr, u.MaterialExpressionTextureCoordinate) and
+           expr.get_editor_property('coordinate_index') == 3 for expr in walk(normal)):
+    raise RuntimeError('The normal no longer receives the local skin area')
+u.log('Loaded folds modulate the anatomical normal from UV3')
+
 for output in ('BASE_COLOR', 'SUBSURFACE_COLOR'):
     source = edit.get_material_property_input_node(mat, getattr(u.MaterialProperty, 'MP_' + output))
     # Find the blend driven directly by local thickness loss, independent

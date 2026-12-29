@@ -825,7 +825,12 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
     // A lock already has a turn and a sightline to the other body.
     // Pulling back toward a passing bonnet fights that turn.
     const bool Passing=!Targeting()&&Screen.bBlockingHit&&Coachwork.Contains(Screen.GetComponent())&&
-        Screen.GetComponent()->Bounds.GetBox().Max.Z>Pivot.Z+R*.8;
+        Screen.GetComponent()->Bounds.GetBox().Max.Z>Pivot.Z+R*.8&&
+        // A vehicle behind a clear carrying eye can stop the boom
+        // extending without covering the grip. Yield to it when the
+        // moving face will reach the lens, including the usual stand-off.
+        (!Held||!Screen.IsValidBlockingHit()||
+         ((Camera+Motion-Screen.Location-Screen.GetComponent()->GetPhysicsLinearVelocity()*Dt)|Screen.Normal)<=.25);
     // The carrying eye can reach the rack at full extension and then
     // slide vertically along it. Retain the same stand-off as SlideEye
     // before the full eye and shoulder sweeps, even on a long frame.

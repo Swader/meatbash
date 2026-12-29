@@ -552,7 +552,13 @@ return lerp(textile,float3(.016,.004,.005),saturate(Opening*1.35));
         uncovered=link(wound,node('OneMinus',-1355,5550),'','A')
         n=op('Multiply',anatomy,uncovered,-1060,5870)
         fibres=op('Multiply',anatomy,vector('Folds',(.39,.39,0.,1),-967,5470),-775,5050)
-        n=op('Add',n,fibres,-578,5020)
+        # UV3.y is the fraction of this patch's rest area taken up
+        # by a fold. The slope steepens across the bunching fibres.
+        # Leave the pore scale, cuts and the wet surface intact.
+        gather=link(draw_uv,node('ComponentMask',-1532,10053,r=False,g=True,b=False,a=False))
+        pleat=op('Multiply',gather,scalar('FoldGain',1.5,-1312,10214),-1100,10053)
+        slope=op('Add',node('Constant',-913,10358,r=1.),pleat,-737,10053)
+        n=op('Add',n,op('Multiply',fibres,slope,-622,5534),-578,5020)
         pores=link(fine_uv,node('TextureSample',-1111,8185,texture=assets.load_asset(root+'muscle_n'),sampler_type=u.MaterialSamplerType.SAMPLERTYPE_NORMAL),'UVs')
         n=op('Add',n,op('Multiply',pores,vector('TissueRelief',(.53,.53,0.,1),-1097,8500),-870,8025),-448,5132)
         layer=op('LinearInterpolate',relief,n,-300,3240)
@@ -1696,6 +1702,9 @@ for name in ['SheetWater','SpraySheet']:
             inputs.append(pin)
         lip=node('Custom',1328,3070,description='Detached liquid and mist',
             inputs=inputs,output_type=u.CustomMaterialOutputType.CMOT_FLOAT1,code="""
+            // The attached film stores height in x and zero in y.
+            // Its thickness is already in the water extinction path.
+            if (Limits.y <= 0.) return Holes;
             float liquid = lerp(Limits.x,Limits.y,saturate(Bubbles));
             float total = max(max(Edge,Limits.y),1.e-6);
             return saturate(Holes + (liquid - Holes*Limits.y)/total);

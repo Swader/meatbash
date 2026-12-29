@@ -674,6 +674,7 @@ struct FCreature
     bool ReadWounds(FArchive& Ar,uint32 Version);
     TArray<V> Rest,Pose;
     int SkinStep=INDEX_NONE;
+    FVector4 SkinIntake{0.,0.,0.,0.}; // Local throat and progress of that submitted skin.
     TArray<FColor> Pigment;
     int32 ScarCount=-1;
     struct FIncision {

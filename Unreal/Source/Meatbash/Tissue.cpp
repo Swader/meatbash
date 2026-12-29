@@ -1065,6 +1065,18 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         }
         for(int k=0;k<4;k++) if(!(Severed&(1<<k))) BendCalf(D,Pose,k,[](int,V Target){return Target;});
     }
+    // The nearest folds enter the throat first. Draw the finished
+    // ankle and calf together before fitting contacts. Carrying the
+    // toes back to their joints afterwards strands the foot.
+    const FVector4 IntakePose(Enveloped>0.f?SkinFrame.InverseTransformPosition(DrawTo):V::ZeroVector,Enveloped);
+    auto InThroat=[](V Point,const FVector4& PullPose) {
+        if(PullPose.W<=0.) return Point;
+        const V Into(PullPose.X,PullPose.Y,PullPose.Z);
+        const double Gap=FMath::Clamp(V::Dist(Point,Into)/3.7,0.,1.);
+        const double Draw=FMath::SmoothStep(Gap*.41,.75+.25*Gap,PullPose.W);
+        return FMath::Lerp(Point,Into,Draw);
+    };
+    if(Enveloped>0.f) for(V& Point:Pose) Point=InThroat(Point,IntakePose);
     // Resolve the moving sole before fitting the skin to the crowd.
     // If a runner loses balance, the shin can roll over the new bones
     // instead of folding around a full-height capsule for one frame.
@@ -1421,7 +1433,8 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                     if(Grip.IsValid()||ReachTime<=0.f||D.Rims.IsEmpty()||D.Rims[0].IsEmpty()) continue;
                     if(V::DistSquared(Socket(D.Rims[0]),Object->GetComponentLocation())>Part->Size.SizeSquared()) continue;
                 }
-                auto Bear=[&](const FPart* Stone,V AnchorPoint,V SurfacePoint,double Gap,const FKConvexElem* Member=nullptr) {
+                auto Bear=[&](const FPart* Stone,V AnchorPoint,V SurfacePoint,double Gap,
+                              const FKConvexElem* Member=nullptr,const FKBoxElem* Panel=nullptr) {
                     // A reaching foot can be beyond the mantle radius.
                     // It must still be able to use the incoming side of
                     // the solid if its own pivot has become embedded.
@@ -1439,9 +1452,19 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                     const double Edge=(Under||RollingStock)?.24:Stone&&Stone->Kind==FPart::Loose?FMath::Min(4.6,Stone->Size.GetMin()*.16):.89;
                     const double TravelToCore=Under?0.:RollingStock?FMath::Min(Lead,FMath::Max(0.,Gap-Radius())):Lead;
                     const double Limit=FMath::Max(.07,(Gap-Edge-TravelToCore)/Scale);
-                    if(Member||(Stone&&(Stone->Kind==FPart::Loose||Stone->Kind==FPart::FallingSpan||Stone->Kind==FPart::Timber))) {
+                    if(Member||Panel||(Stone&&(Stone->Kind==FPart::Loose||Stone->Kind==FPart::FallingSpan||Stone->Kind==FPart::Timber))) {
+                        V Span=Member?Member->ElemBox.GetSize():Stone->Size;
+                        FQuat Turn=Object->GetComponentQuat();
+                        if(Panel) {
+                            // Match FKBoxElem's closest point query, including
+                            // a scaled offset and the individual panel axes.
+                            const auto& Mount=Object->GetComponentTransform();
+                            const auto Scaled=Panel->GetFinalScaled(Mount.GetScale3D(),FTransform::Identity);
+                            Span=V(Scaled.X,Scaled.Y,Scaled.Z);
+                            Turn=(Panel->GetTransform()*Mount).GetRotation();
+                        }
                         const V Middle=Frame.InverseTransformPosition(AnchorPoint)-Center;
-                        const FQuat Orientation=Frame.GetRotation().Inverse()*Object->GetComponentQuat();
+                        const FQuat Orientation=Frame.GetRotation().Inverse()*Turn;
                         const int Patch=Patches.AddDefaulted();
                         FBearingPatch& Bounds=Patches[Patch];
                         Bounds.Depth=Gap/Scale;
@@ -1449,7 +1472,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         V Longest=V::ZeroVector;
                         for(int i=0;i<3;i++) {
                             V EdgeAxis=V::ZeroVector;
-                            EdgeAxis[i]=Member?Member->ElemBox.GetSize()[i]:Stone->Size[i];
+                            EdgeAxis[i]=Span[i];
                             EdgeAxis=V::VectorPlaneProject(Orientation.RotateVector(EdgeAxis),Axis);
                             if(EdgeAxis.SizeSquared()>Longest.SizeSquared()) Longest=EdgeAxis;
                         }
@@ -1474,9 +1497,9 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                             }
                         } else {
                             auto Include=[&](FVector2D Corner) {
-                                for(double Side:{-.5,.5}) Project(Stone->Size*V(Side,Corner.X-.5,Corner.Y-.5));
+                                for(double Side:{-.5,.5}) Project(Span*V(Side,Corner.X-.5,Corner.Y-.5));
                             };
-                            if(Stone->Outline.IsEmpty()) {
+                            if(Panel||Stone->Outline.IsEmpty()) {
                                 Include({0.,0.});Include({0.,1.});Include({1.,0.});Include({1.,1.});
                             } else for(const auto& Corner:Stone->Outline) Include(Corner);
                         }
@@ -1499,8 +1522,17 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                     // convex members. A single tangent to the nearest
                     // rib leaves the next one free to pierce the skin.
                     const auto* Setup=Object->GetBodySetup();
-                    if(Setup&&!Setup->AggGeom.ConvexElems.IsEmpty()) {
+                    // A case uses native boxes for the back and each tray.
+                    // Keep both lips of a slot even after it tears loose.
+                    const bool Panels=Setup&&Part&&Part->Furnished()&&!Setup->AggGeom.BoxElems.IsEmpty();
+                    if(Setup&&(Panels||!Setup->AggGeom.ConvexElems.IsEmpty())) {
                         VisitSkinBearings(*Setup,Object->GetComponentTransform(),Part,Vehicle,Root,Bear);
+                        if(Panels) for(const auto& Box:Setup->AggGeom.BoxElems) {
+                            const auto& Mount=Object->GetComponentTransform();
+                            V NearPoint,Normal;
+                            const double Gap=Box.GetClosestPointAndNormal(Root,Mount,NearPoint,Normal);
+                            Bear(Part,Mount.TransformPosition(Box.Center),NearPoint,Gap,nullptr,&Box);
+                        }
                         continue;
                     }
                 }
@@ -2006,8 +2038,16 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                             // A tread carries a seated ankle. A free ankle
                             // can step away while the stretched pad recovers.
                             // Subtract the previous joint motion in both cases.
-                            Held+=Pads[Leg].Joint.TransformPositionNoScale(Rest[i])-
-                                CarriedSkin.TransformPosition(PriorJoints[Leg].TransformPositionNoScale(Rest[i]));
+                            V JointNow=Pads[Leg].Joint.TransformPositionNoScale(Rest[i]);
+                            V JointBefore=PriorJoints[Leg].TransformPositionNoScale(Rest[i]);
+                            // Intake moves the anatomical target. Charge only
+                            // the remaining skin recovery to the muscle. A
+                            // broken bite cannot pay a reverse throw.
+                            if(Enveloped>0.f) {
+                                JointNow=InThroat(JointNow,IntakePose);
+                                JointBefore=InThroat(JointBefore,SkinIntake);
+                            }
+                            Held+=JointNow-CarriedSkin.TransformPosition(JointBefore);
                             PriorSole=Held;
                         } else Relative=Held+(Relative-Held).GetClampedToMaxSize(ReleasedPadStroke);
                     }
@@ -3124,6 +3164,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
             SlideHide(Street,D,*PriorFrame);
         if(Street.Stress) Street.Cost.HideSlide+=FPlatformTime::Seconds()-HideBegin;
         PawStage(TEXT("slide"));
+        SkinIntake=IntakePose;
         SkinStep=Street.Frame;
         if(MeasureBrace) {
             double Front=-DBL_MAX;
@@ -3326,7 +3367,9 @@ void FCreature::PublishSkin(const FScan& D)
         // With the same amount of tissue, thickness falls as area grows.
         // Sum the unsigned triangle areas on both sides of a UV seam.
         // The length of the averaged normal would thin a fold as it opens.
-        SkinDraw[i]=FVector2D(Area>Rest&&Rest>0.?1.-Rest/Area:0.,0.);
+        // Stretch thins a patch. When it shortens, the same welded
+        // area supplies excess skin for the fine folds in the shader.
+        SkinDraw[i]=FVector2D(Area>Rest&&Rest>0.?1.-Rest/Area:0.,Area<Rest?1.-Area/Rest:0.);
         // A collapsed fold may have almost no oriented area. Borrow
         // the adjacent moving surface before falling back to the scan.
         if(N.SizeSquared()<1.e-12) {

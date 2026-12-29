@@ -1053,7 +1053,36 @@ struct FLimbMotion
             }
             if(InReach&&Leading&&Tail>=0) {Side=i;Rear=Tail;Over[i]=Sign;break;}
         }
-        if(Side<0) return false;
+        if(Side<0) {
+            // Entering lengthwise, all three points can start beyond
+            // the end but slightly inside the sheet's thickness. Tilt
+            // that support toward the near face before towing the
+            // whole patch back by the length of the incoming stroke.
+            if(Axis.GetAbsMax()<1.-1.e-8||FMath::Abs(Axis[Thin])>1.e-8||
+               FMath::Min3(Press[0],Press[1],Press[2])<=Draw) return false;
+            const FSkinPlane Cap{Axis,(Mid|Axis)+(Extent|Axis.GetAbs())+FSkinPlane::Clearance};
+            Out[Thin]=FMath::Sign(Old[0][Thin]-Mid[Thin]);
+            double Range=0.,Stroke=0.;
+            for(int j=0;j<3;++j) {
+                if((Old[j]|Axis)<Cap.Height||((Old[j]-Mid)|Out)<=0.||
+                   (Aim[j]|Axis)>Cap.Height-Draw) return false;
+                Range=FMath::Max3(Range,Old[j].Size(),Aim[j].Size());
+                Stroke=FMath::Max(Stroke,V::Dist(Start.TransformVector(Old[j]),End.TransformVector(Aim[j])));
+            }
+            const auto Seat=Cap.RollToward({Out,(Mid|Out)+Extent[Thin]+FSkinPlane::Clearance},Old[0],Old[1],Old[2]);
+            // Local chord error <= Bend*t*(1-t)/2. Pay it at the
+            // arriving end, so the previous seat needs no extra room.
+            const double Gap=.5*Travel(Range+Draw,Stroke+Draw).Bend;
+            double Price[3];
+            for(int j=0;j<3;++j) {
+                Price[j]=Seat.Height+Gap-(Aim[j]|Seat.Normal);
+                if(Price[j]<.001||Price[j]>Draw||
+                   (Used&&(Used[j]+Seat.Normal*Price[j]).SizeSquared()>Draw*Draw)) return false;
+            }
+            Axis=Seat.Normal;
+            for(int j=0;j<3;++j) Press[j]=Price[j];
+            return true;
+        }
         Out[Thin]=FMath::Sign(Old[Rear][Thin]-Mid[Thin]);
         const double Turn=Start.GetRotation().AngularDistance(End.GetRotation());
         if(Turn>=UE_DOUBLE_PI*.25) return false;
