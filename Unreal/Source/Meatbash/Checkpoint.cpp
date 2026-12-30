@@ -109,6 +109,20 @@ bool CheckBearingResume(FStreet& Source)
     Wall.Outline={{0.,0.},{1.,0.},{1.,.96},{0.,1.}};
     const auto Bays=Wall.SplitBays(Rig->Tune);
     if(Bays.Num()<3) return false;
+    // The upper row starts on the actual sloping bed of this wall.
+    // An isolated middle bay has no deck or returns to bridge the site.
+    FPart Course=Wall;
+    const double RightFraction=Wall.Outline[2].Y;
+    Course.Center.Z+=RightFraction*Rise;
+    Course.UV.A-=float(RightFraction)*Wall.UV.G;
+    Course.Outline={{0.,1.-RightFraction},{1.,0.},{1.,1.},{0.,1.}};
+    const auto NextBays=Course.SplitBays(Rig->Tune);
+    if(!NextBays.IsValidIndex(1)) return false;
+    FPart MiddleBay=NextBays[1];
+    MiddleBay.Kind=FPart::Hanging;
+    V Joint=MiddleBay.Center;
+    const double Bed=FPart::SharedCut(Bays[1],MiddleBay,0.,Joint);
+    if(Bed<=0.) return false;
     auto FreeBay=[&](int Index) {
         auto* Lower=Rig->Add(Bays[Index]);
         Rig->LoseBearing(Lower,{});
@@ -175,21 +189,51 @@ bool CheckBearingResume(FStreet& Source)
     // Three neighbours on one wall can hold one bay above them. They
     // cannot balance a whole floor on one side of its gravity line.
     auto* Middle=FreeBay(1);
-    auto DeckHolds=[&]() {
-        FPart Deck;
-        Deck.Site=0; Deck.Kind=FPart::Hanging; Deck.Finish=TEXT("cement");
-        Deck.Center=Tower.Center+Up*(410.+Rise);
-        Deck.Size=V(1668.,1668.,23.);
-        auto* Above=Rig->Add(Deck);
+    FPart Deck;
+    Deck.Site=0; Deck.Kind=FPart::Hanging; Deck.Finish=TEXT("cement");
+    Deck.Center=Tower.Center+Up*(410.+Rise);
+    Deck.Size=V(1668.,1668.,23.);
+    auto StaysUp=[&](const FPart& Member) {
+        auto* Above=Rig->Add(Member);
         Rig->Failing.Add(0);
         Rig->FailureFront();
         const auto State=Rig->Parts.FindChecked(Above).Kind;
         const bool Standing=State==FPart::Hanging;
         Valid&=(Standing||State==FPart::FallingSpan)&&Above->IsSimulatingPhysics()!=Standing;
         Rig->Remove(Above);
+        Rig->FailureFront();
+        Valid&=Rig->Failing.IsEmpty();
         return Standing;
     };
-    const bool OneWall=DeckHolds();
+    const bool OneWall=StaysUp(Deck);
+    Valid&=Rig->Parts.Num()==3;
+    const bool NearBay=StaysUp(MiddleBay);
+    FPart Opposed=MiddleBay;
+    Opposed.Center-=2.*Flat(Opposed.Center-Tower.Center);
+    Opposed.Angle.Yaw+=180.;
+    auto Landing=[&](const FPart& Member) {
+        FPart Platform;
+        Platform.Site=0;Platform.Kind=FPart::Prop;Platform.Finish=TEXT("EscapeLanding");
+        Platform.Angle=Member.Angle;Platform.Size=V(130.,474.,164.);
+        Platform.Center=Member.Center+Platform.Angle.Vector()*88.;
+        return Rig->Add(Platform);
+    };
+    for(bool Struck:{false,true}) {
+        auto* Near=Rig->Add(MiddleBay);
+        auto* Far=Rig->Add(Opposed);
+        auto* Kept=Landing(MiddleBay);
+        auto* Lost=Landing(Opposed);
+        if(Struck) Rig->LoseBearing(Far,{});
+        Rig->Failing.Add(0);
+        Rig->FailureFront();
+        const bool Independent=Rig->Parts.FindChecked(Near).Kind==FPart::Hanging&&!Near->IsSimulatingPhysics()&&
+            Rig->Parts.FindChecked(Far).Kind==FPart::FallingSpan&&Far->IsSimulatingPhysics()&&
+            Rig->Parts.FindChecked(Kept).Kind==FPart::Prop&&!Kept->IsSimulatingPhysics()&&
+            Rig->Parts.FindChecked(Lost).Kind==FPart::Loose&&Lost->IsSimulatingPhysics();
+        UE_LOG(LogTemp,Display,TEXT("Independent bays and landings struck %d valid %d"),int(Struck),int(Independent));
+        Valid&=Independent;
+        Rig->Remove(Near);Rig->Remove(Far);Rig->Remove(Kept);Rig->Remove(Lost);
+    }
     TArray<UPrimitiveComponent*,TInlineAllocator<3>> FarWall;
     for(int i=0;i<3;i++) {
         FPart Opposite=Bays[i];
@@ -199,15 +243,102 @@ bool CheckBearingResume(FStreet& Source)
         Rig->LoseBearing(Bay,{});
         FarWall.Add(Bay);
     }
-    const bool Balanced=DeckHolds();
+    const bool Balanced=StaysUp(Deck);
+    // Punch the standing slab before losing support. Only
+    // the plug leaves. The same ring then sees both walls or just one.
+    FPart Plate=Deck;
+    Plate.Kind=FPart::Floor;
+    FRandomStream Cracks(712);
+    const auto Cut=Plate.PunchPlate(Plate.Center,153.,Cracks);
+    bool Ring=Cut.Num()>2&&Cut[0].Kind==FPart::Loose&&!Cut[0].Outline.IsEmpty();
+    for(int i=1;i<Cut.Num()&&Ring;++i) {
+        const auto& Rim=Cut[i];
+        V Seam=Deck.Center;
+        Ring=Rim.Kind==FPart::Floor&&Rim.Deck()&&!Rim.HasWindows()&&!Rim.Outline.IsEmpty()&&
+            FMath::IsNearlyEqual(Rim.Center.Z,Deck.Center.Z,.001)&&FPart::SharedCut(Rim,Cut[0],0.,Seam)>0.;
+    }
+    Valid&=Ring;
+    auto CheckRing=[&](bool Both) {
+        if(!Ring) return;
+        const int Before=Rig->Parts.Num();
+        TArray<UPrimitiveComponent*> Members;
+        for(int i=1;i<Cut.Num();++i) {
+            auto* Slab=Rig->Add(Cut[i]);
+            Rig->Parts.FindChecked(Slab).Kind=FPart::Hanging;
+            Members.Add(Slab);
+        }
+        Rig->Failing.Add(0);
+        Rig->FailureFront();
+        int Held=0,Fell=0;
+        for(auto* Slab:Members) {
+            const auto State=Rig->Parts.FindChecked(Slab).Kind;
+            Held+=State==FPart::Hanging&&!Slab->IsSimulatingPhysics();
+            Fell+=State==FPart::FallingSpan&&Slab->IsSimulatingPhysics();
+            Rig->Remove(Slab);
+        }
+        Rig->FailureFront();
+        UE_LOG(LogTemp,Display,TEXT("Punched deck both %d remnants %d held %d fell %d"),
+            int(Both),Members.Num(),Held,Fell);
+        Valid&=(Both?Held:Fell)==Members.Num()&&Rig->Parts.Num()==Before&&Rig->Failing.IsEmpty();
+    };
+    CheckRing(true);
     Rig->Remove(Middle);
     Rig->Remove(Left);
     Rig->Remove(Right);
-    const bool OtherWall=DeckHolds();
+    const bool OtherWall=StaysUp(Deck);
+    CheckRing(false);
+    Valid&=Rig->Parts.Num()==3;
+    const bool FarBay=StaysUp(MiddleBay);
     for(auto* Member:FarWall) Rig->Remove(Member);
     UE_LOG(LogTemp,Display,TEXT("Deck balance near %d both %d far %d"),
         int(OneWall),int(Balanced),int(OtherWall));
     Valid&=!OneWall&&Balanced&&!OtherWall;
+    UE_LOG(LogTemp,Display,TEXT("Isolated bay bed %.2f cm near %d far %d"),Bed,int(NearBay),int(FarBay));
+    Valid&=NearBay&&!FarBay&&Rig->Parts.IsEmpty();
+    if(Ring) {
+        // The surviving beds straddle both coordinates of the load, but
+        // all three lie behind one diagonal, even at full wall thickness.
+        double RingKg=0.;
+        V RingMoment=V::ZeroVector;
+        for(int i=1;i<Cut.Num();++i) {
+            const double Kg=Cut[i].Kilograms();
+            RingKg+=Kg;
+            RingMoment+=Kg*Cut[i].MassCenter();
+        }
+        if(RingKg<=0.) return false;
+        const V Load=RingMoment/RingKg;
+        FBox Bounds(ForceInit);
+        TArray<UPrimitiveComponent*,TInlineAllocator<3>> Seats;
+        auto SeatAt=[&](double Side,double Y) {
+            FPart Strip=Wall;
+            Strip.Angle.Yaw=Side>0.?0.:180.;
+            Strip.Center=Tower.Center+V(858.*Side,Y,410.+.5*Rise);
+            Strip.Size.Y=200.;
+            Strip.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+            Strip.Finish=TEXT("loft1"); // One 940 cm repeat over the service level.
+            const double Height=Tower.Size.Z-410.;
+            Strip.UV=FLinearColor(Strip.Size.Y/Wall.Size.Y,Rise/Height,
+                .5+(Side*Y-.5*Strip.Size.Y)/Wall.Size.Y,1.-Rise/Height);
+            auto* Member=Rig->Add(Strip);
+            Rig->LoseBearing(Member,{});
+            Seats.Add(Member);
+            const V End(0.,.5*Strip.Size.Y,0.);
+            Bounds+=Strip.Center-End;
+            Bounds+=Strip.Center+End;
+            return Strip.Center+End;
+        };
+        SeatAt(1.,-700.);
+        const V East=SeatAt(1.,-500.);
+        const V West=SeatAt(-1.,100.);
+        const V Out=(Up^(East-West)).GetSafeNormal();
+        const double Margin=(West-Load)|Out;
+        UE_LOG(LogTemp,Display,TEXT("Offset deck kg %.1f centre %s margin %.3f cm box %d"),
+            RingKg,*(Load-Deck.Center).ToCompactString(),Margin,int(Bounds.IsInsideOrOnXY(Load)));
+        Valid&=Bounds.IsInsideOrOnXY(Load)&&Margin<-.5*Wall.Size.X*FMath::Abs(Out.X);
+        CheckRing(false);
+        for(auto* Member:Seats) Rig->Remove(Member);
+        Valid&=Rig->Parts.IsEmpty()&&Rig->Failing.IsEmpty();
+    }
     return Valid;
 }
 }

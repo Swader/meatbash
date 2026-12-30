@@ -83,6 +83,10 @@ TArray<FPart> FPart::Divide(int Across,int Rise,FRandomStream& Noise,const FHitR
 // thickness. Repeated impacts release the remaining pieces independently.
 double FPart::BreakingSpeed() const
 {
+    // A slab has the same bending resistance on its last bearing
+    // and after release. Full slabs use world-up thickness until cut.
+    auto PlateLimit=[](double Length){return FMath::Clamp(146000./Length,312.,553.);};
+    if(Kind==FallingSpan&&Deck()) return PlateLimit(FMath::Max(Size.Y,Outline.IsEmpty()?Size.X:Size.Z));
     if(Kind!=Loose||Outline.Num()<3||RollingDoor()) return DBL_MAX;
     const double Span=FMath::Max(Size.Y,Size.Z);
     // A clipped patch of the facade atlas can describe just one
@@ -126,7 +130,7 @@ double FPart::BreakingSpeed() const
         if(Span>138.&&Area()>7700.) return FMath::Clamp(115000./Span,312.,553.);
     }
     if((Finish==TEXT("cement")||ShopInfill())&&Size.X<30&&Area()>32400.)
-        return FMath::Clamp(146000./Span,312.,553.);
+        return PlateLimit(Span);
     // The long direction may be horizontal along a lintel or vertical
     // through a pier. Both can split when they strike a rigid object.
     if((Finish==TEXT("brick")||Finish==TEXT("ph_edge"))&&Span>94.&&Area()>6350.) {

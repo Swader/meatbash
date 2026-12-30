@@ -527,7 +527,7 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
             const bool Leverage=IntoWall||ThrownSide||Living||HumanLimb||Flexible||Shelf||Fabric||Vehicle||Victim==StockLenses||
                 (Other&&Other->Kind==FPart::Prop&&Other->Finish==TEXT("register"))||
                 (Part&&(Rubble||Part->Kind==FPart::FallingSpan)&&Part->HasWindows());
-            const bool DeckLanding=SpanImpact&&Victim==Asphalt&&Part->Deck();
+            const bool DeckLanding=SpanImpact&&Part->Deck();
             const bool Walker=(SpanImpact||Vehicle||Core)&&Victim->IsA<UCapsuleComponent>()&&!Victim->IsSimulatingPhysics()&&
                 Crowd.ContainsByPredicate([Victim](const FPedestrian& P){return P.Body==Victim&&!P.Down&&!P.Escaped;});
             if(Leverage||Supported||SpanImpact||Walker) {

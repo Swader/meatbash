@@ -2481,7 +2481,8 @@ struct FStreet
         const FPanePulse* Pulse=nullptr,const V* CastingContact=nullptr);
     void BuildFrame(int Index,int Storeys,double Rise);
     static void SetDebrisDrag(UPrimitiveComponent* Body,const FPart& Piece);
-    void ReleasePost(UPrimitiveComponent* Member,FPart& Beam);
+    void ReleaseMember(UPrimitiveComponent* Member,FPart& Piece);
+    void CheckWallSupport(const FPart& Cut);
     void Redistribute(int Index);
     TSet<int32> Failing;
     void LoseBearing(UPrimitiveComponent* M,TConstArrayView<V> Seats);

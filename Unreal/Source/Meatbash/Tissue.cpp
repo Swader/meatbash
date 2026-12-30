@@ -1508,12 +1508,26 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                     if(Travelling||FixedHook) {
                                         const V HookBase=D.Pads[k]+Up*(.115-D.Pads[k].Z);
                                         const V HookOldWorld=PriorFrame->TransformPosition(PriorJoints[k].TransformPositionNoScale(HookBase));
-                                        const FLimbMotion HookTrack(Travelling?HookCarrier->Start:BodyFrame,BodyFrame);
+                                        FLimbMotion HookTrack(Travelling?HookCarrier->Start:BodyFrame,BodyFrame);
+                                        // Chaos rotations can arrive with float roundoff.
+                                        // Separate the shortest rigid arc from any scale.
+                                        HookTrack.Start.NormalizeRotation();
+                                        HookTrack.End.NormalizeRotation();
                                         const V HookFrom[]={HookTrack.Start.InverseTransformPositionNoScale(HookOldWorld)},HookTo[]={Probe};
                                         const double HookSide=Gap+FMath::Min(.0,(HookFrom[0]-Probe)|Out);
                                         FBox HookEnvelope(ForceInit);
                                         double HookExtentSq=0.;
-                                        if(HookSide-.125*HookTrack.ChordBend(HookFrom,HookTo,HookEnvelope,HookExtentSq)>.012*Scale+.31) {
+                                        double Deviation=.125*HookTrack.ChordBend(HookFrom,HookTo,HookEnvelope,HookExtentSq);
+                                        // A straight world stroke bends only transverse to
+                                        // a rigid turn's axis. Only the normal component can
+                                        // close the supporting gap. Keep the full allowance
+                                        // when the receiver also changes scale.
+                                        const FLimbMotion::FChordTurn Turn(HookTrack);
+                                        if(Turn.Rigid&&Turn.S>0.) {
+                                            const V Axis=HookTrack.Start.InverseTransformVectorNoScale(Turn.Axis/Turn.S);
+                                            Deviation*=FMath::Min(1.,(Axis^Out).Size()+1.e-10);
+                                        }
+                                        if(HookSide-Deviation>.012*Scale+.31) {
                                             Toe.Embedded=false;
                                             ClearHooks.Add({Rigid,FitMember,k});
                                         }

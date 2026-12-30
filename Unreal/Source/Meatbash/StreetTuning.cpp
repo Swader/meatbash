@@ -208,7 +208,7 @@ void FStreet::ApplyTuning()
     for(const TCHAR* TubeName:{FSite::WarmTube,FSite::CoolTube}) if(auto* Glass=Materials.FindRef(FString(TubeName)))
         Glass->SetScalarParameterValue(TEXT("Glow"),Surface(TEXT("lamp"))->K2_GetScalarParameterValue(TEXT("Glow"))*Tune.ShopLight);
     for(int Site=0;Site<Sites.Num();++Site) if(!Sites[Site].Fixtures.IsEmpty()) SoffitLights(Site);
-    for(auto& [M,Part]:Parts) if(Part.Kind==FPart::Loose) {
+    for(auto& [M,Part]:Parts) if(Part.Kind==FPart::Loose||Part.Kind==FPart::FallingSpan) {
         Part.BendLimit=Tune.BreakingSpeed(Part);
         if(Part.Finish==TEXT("sewerIron")) {
             M->SetMassOverrideInKg(NAME_None,Tune.CoverMass,true);

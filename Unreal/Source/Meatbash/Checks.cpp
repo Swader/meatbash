@@ -3369,6 +3369,167 @@ void FStreet::Verify(bool Write)
             Require(SamePress&&HoleHits&&HoleClear&&(BayBreak||LiveHooks>0),
                 TEXT("A released wall or reinforced deck retains its layers, bars, solids, mass, motion and sweep after a small split"));
         }
+        // Widen an existing opening at both ends. The adjoining pour
+        // keeps its registered hull while its exposed edge is republished.
+        {
+            auto PourRig=MakeUnique<FStreet>(Pawn);
+            PourRig->Materials=Materials;
+            PourRig->Tune=Tune;
+            FPart RimPlate=LayerPlate;
+            RimPlate.Kind=FPart::Wall;
+            RimPlate.Site=PourRig->Sites.AddDefaulted();
+            RimPlate.Size.X=24.;
+            RimPlate.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+            FPart RimGap=RimPlate;
+            RimGap.Kind=FPart::Loose;
+            RimGap.Size.Y=RimGap.Size.Z=64.;
+            RimGap.Center+=RimPlate.Angle.RotateVector(V(0.,.5*(RimPlate.Size.Y+RimGap.Size.Y),0.));
+            const bool FirstHole=RimPlate.ExposeCut(RimGap);
+            auto* RimBody=CastChecked<Skin>(PourRig->Add(RimPlate));
+            const int RimLayers=RimBody->GetNumSections();
+            Require(FirstHole&&RimPlate.TornEdges.Num()==1&&PourRig->Reinforcement.Contains(RimBody),
+                TEXT("The first breach exposes steel in a standing concrete return"));
+            RimGap.Kind=FPart::Wall;
+            FHitResult RimHits[2];
+            for(int j=0;j<2;++j) {
+                FPart Tab=RimGap;
+                Tab.Center+=Tab.Angle.RotateVector(Up*((2*j-1)*Tab.Size.Z));
+                RimHits[j].Component=PourRig->Add(Tab);
+                RimHits[j].ImpactNormal=Tab.Angle.Vector();
+                RimHits[j].ImpactPoint=Tab.Center+Tab.Angle.Vector()*(.5*Tab.Size.X);
+            }
+            for(int j=0;j<2;++j) {
+                PourRig->Impact(RimHits[j],-RimPlate.Angle.Vector()*278.2,1.54f,32000.);
+                const auto* TornPour=PourRig->Parts.Find(RimBody);
+                Require(TornPour&&RimBody->IsRegistered()&&TornPour->TornEdges.Num()==2+j&&
+                    FMath::Abs(TornPour->Kilograms()-RimPlate.Kilograms())<.001,
+                    TEXT("The next cut extends the lip on the original wall without removing any of its mass"));
+                if(!TornPour) break;
+                auto* FreshRim=PourRig->WallMesh(*TornPour);
+                const auto* PourSteel=PourRig->Reinforcement.Find(RimBody);
+                const auto* Rods=PourSteel?RimBody->GetProcMeshSection(PourSteel->Section):nullptr;
+                const int Bars=PourSteel?PourSteel->Bars.Num():0;
+                bool Centred=Bars>0&&Rods&&Rods->bSectionVisible&&!Rods->bEnableCollision&&
+                    RimBody->GetMaterial(PourSteel->Section)==PourRig->Surface(TEXT("oxidized"))&&
+                    Rods->ProcIndexBuffer.Num()==Bars*(FExposedBar::Rings-1)*FExposedBar::Sides*6&&
+                    Rods->ProcVertexBuffer.Num()==Bars*FExposedBar::Rings*FExposedBar::Sides;
+                int Vertex=0;
+                if(Centred) for(const auto& Bar:PourSteel->Bars) for(int k=0;k<FExposedBar::Rings;++k) {
+                    V Ring=V::ZeroVector;
+                    for(int s=0;s<FExposedBar::Sides;++s) Ring+=Rods->ProcVertexBuffer[Vertex++].Position;
+                    Centred&=Bar.At(k).Equals(Ring/FExposedBar::Sides,.001);
+                }
+                const bool Matched=SameLayers(RimBody,FreshRim);
+                UE_LOG(LogTemp,Display,TEXT("Rebar return %d bars %d vertices %d layers %d of %d centred %d matched %d"),
+                    j+1,Bars,Rods?Rods->ProcVertexBuffer.Num():0,RimBody->GetNumSections(),RimLayers,int(Centred),int(Matched));
+                Require(Centred&&Matched&&RimBody->GetNumSections()==RimLayers,
+                    TEXT("Every contact hook stays visible on its centre line and agrees with a freshly built return"));
+                PourRig->Remove(FreshRim);
+            }
+            TArray<UPrimitiveComponent*> PourBodies;
+            PourRig->Parts.GenerateKeyArray(PourBodies);
+            for(auto* Member:PourBodies) PourRig->Remove(Member);
+            for(auto* Pool:PourRig->ChipPools) if(Pool) Pool->DestroyComponent();
+        }
+        // Punch a 24 cm cast wall, then open both jambs to the outside.
+        // No backing, return, header, tether or second storey in this site.
+        {
+            auto PeelRig=MakeUnique<FStreet>(Pawn);
+            PeelRig->Materials=Materials;
+            PeelRig->Tune=Tune;
+            FPart Pour=LayerPlate;
+            Pour.Site=PeelRig->Sites.AddDefaulted();
+            Pour.Kind=FPart::Wall;
+            Pour.Size=V(24.,400.,300.);
+            Pour.Angle=Rot::ZeroRotator;
+            Pour.Center=V(29800.,41000.,150.);
+            Pour.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+            FPart Footing=Pour;
+            Footing.Kind=FPart::Floor;
+            Footing.Outline.Reset();
+            Footing.Size=V(64.,440.,24.);
+            Footing.Center=Pour.Center-Up*162.;
+            auto* BedBody=PeelRig->Add(Footing);
+            auto* WholePour=PeelRig->Add(Pour);
+            PeelRig->Scatter.Initialize(1542);
+            // Follow only the through path of the struck plug. Take it
+            // away after proving that it was released as a real body.
+            auto CutPour=[&](double Across,double Joules) {
+                const V Mid=Pour.Center+V(0.,Across,0.);
+                const V Ray(45.,0.,0.);
+                auto Through=[&](UPrimitiveComponent* Body,FHitResult& Hole) {
+                    return Body->BodyInstance.Sweep(Hole,Mid+Ray,Mid-Ray,FQuat::Identity,FCollisionShape::MakeSphere(1.),false);
+                };
+                for(int Blow=0;Blow<6;++Blow) {
+                    FHitResult Hole;
+                    UPrimitiveComponent* Target=nullptr;
+                    for(const auto& [Panel,Stone]:PeelRig->Parts)
+                        if(Stone.CastWall()&&Through(Panel,Hole)) {Target=Panel;break;}
+                    if(!Target||Hole.ImpactNormal.X<.99) return false;
+                    Hole.Component=Target;
+                    PeelRig->Impact(Hole,-V::ForwardVector*FMath::Sqrt(20000.*Joules/32000.),float(Joules/38000.),32000.);
+                    if(!PeelRig->Parts.Contains(Target)) break;
+                }
+                UPrimitiveComponent* PlugBody=nullptr;
+                for(const auto& [Panel,Stone]:PeelRig->Parts) {
+                    FHitResult Hole;
+                    if(!Through(Panel,Hole)) continue;
+                    if(PlugBody||Stone.Kind!=FPart::Loose||!Panel->IsSimulatingPhysics()) return false;
+                    PlugBody=Panel;
+                }
+                if(!PlugBody) return false;
+                PeelRig->Remove(PlugBody);
+                PeelRig->FailureFront();
+                return true;
+            };
+            const bool Drilled=CutPour(0.,PI*2500.*Pour.Size.X*Tune.StoneBonds);
+            double OnBed=0.,ExpectedHead=0.;
+            int Posts=0;
+            for(const auto& [Panel,Stone]:PeelRig->Parts) if(Stone.CastWall()&&!Panel->IsSimulatingPhysics()) {
+                OnBed+=Stone.Kilograms();
+                if(Stone.Center.Z-Stone.Size.Z*.5>Pour.Center.Z) ExpectedHead+=Stone.Kilograms();
+                if(FMath::Abs(Stone.Center.Z-Pour.Center.Z)>=Stone.Size.Z*.5) continue;
+                bool Head=false,Sill=false;
+                for(const auto& [Adjacent,OtherStone]:PeelRig->Parts) {
+                    if(Adjacent==Panel||!OtherStone.CastWall()) continue;
+                    V Joint=Stone.Center;
+                    if(FPart::SharedCut(Stone,OtherStone,0.,Joint)<80.) continue;
+                    Head|=OtherStone.Center.Z-OtherStone.Size.Z*.5>Pour.Center.Z;
+                    Sill|=FMath::Abs(OtherStone.Center.Z-OtherStone.Size.Z*.5)<.01;
+                }
+                if(Head&&Sill) ++Posts;
+            }
+            const bool Bridged=Drilled&&!PeelRig->Parts.Contains(WholePour)&&Posts==2&&
+                OnBed>.90*Pour.Kilograms()&&OnBed<.99*Pour.Kilograms();
+            Require(Bridged,TEXT("A metre through-hole leaves both cast jambs connected to the head and the standing base"));
+            const bool Severed=Bridged&&CutPour(120.,1.54*38000.)&&CutPour(-120.,1.54*38000.);
+            double HeadLow=DBL_MAX,BedHigh=-DBL_MAX,TopKg=0.,FreeKg=0.;
+            int Seated=0;
+            for(const auto& [Panel,Stone]:PeelRig->Parts) if(Panel!=BedBody) {
+                const bool Above=Stone.Center.Z>Pour.Center.Z;
+                for(auto Corner:Stone.Outline) {
+                    const double Z=Stone.Center.Z+(Corner.Y-.5)*Stone.Size.Z;
+                    if(Above) HeadLow=FMath::Min(HeadLow,Z);
+                    else BedHigh=FMath::Max(BedHigh,Z);
+                }
+                if(Above) {
+                    TopKg+=Stone.Kilograms();
+                    if(Panel->IsSimulatingPhysics()) FreeKg+=Stone.Kilograms();
+                } else if(Stone.CastWall()&&!Panel->IsSimulatingPhysics()&&
+                    FMath::Abs(Stone.Center.Z-Stone.Size.Z*.5)<.01) ++Seated;
+            }
+            UE_LOG(LogTemp,Display,TEXT("Cast peel jambs %d held %.2f severed %d headLow %.2f bedHigh %.2f base %d free %.2f of %.2f expected %.2f"),
+                Posts,OnBed,int(Severed),HeadLow,BedHigh,Seated,FreeKg,TopKg,ExpectedHead);
+            Require(Severed&&Seated==3&&BedHigh<120.&&HeadLow>172.&&ExpectedHead>1400.&&
+                FMath::Abs(ExpectedHead-TopKg)<.01,
+                TEXT("Opening both jambs leaves more than half a metre of air above the three grounded stones"));
+            Require(Severed&&ExpectedHead>0.&&FMath::Abs(FreeKg-ExpectedHead)<.01,
+                TEXT("Every part of the unanchored cast head starts falling when its final jamb leaves"));
+            TArray<UPrimitiveComponent*> PeelBodies;
+            PeelRig->Parts.GenerateKeyArray(PeelBodies);
+            for(auto* Member:PeelBodies) PeelRig->Remove(Member);
+            for(auto* Pool:PeelRig->ChipPools) if(Pool) Pool->DestroyComponent();
+        }
         for(const auto& LayerInput:LayerInputs) {
             auto* FirstDraw=WallMesh(LayerInput);
             auto* Redrawn=WallMesh(LayerInput);
@@ -11924,6 +12085,118 @@ void FStreet::Verify(bool Write)
             Surface->GetCollisionResponseToChannel(Player.Body->GetCollisionObjectType())==ECR_Block&&
             Player.Body->GetCollisionResponseToChannel(Surface->GetCollisionObjectType())==ECR_Block;
     };
+    // Repeat the cast peel on the actual Barricade infill. Copy the
+    // resolved piece before the door trial removes its handle. Translate
+    // the whole rig clear of the street, retaining its angle, UV and gauge.
+    auto CheckBarricadePeel=[&](FPart Bay) {
+        const V Shift(0.,0.,23000.);
+        const V Aim=V::RightVector;
+        const V Shots[]={V(2948.85,830.,73.63),V(2880.,830.,175.),V(2905.,830.,274.),
+                         V(2995.,830.,274.),V(3030.,830.,175.)};
+        const auto& OriginalShop=Sites[Bay.Site];
+        Bay.Center+=Shift;
+        Bay.Site=0;
+        Bay.Wear=0.f; // Discard only the setup tap on the fitting.
+        for(int Pattern:{1907,28}) {
+            auto Peel=MakeUnique<FStreet>(Pawn);
+            Peel->Materials=Materials;
+            Peel->Tune=Tune;
+            auto& Store=Peel->Sites.AddDefaulted_GetRef();
+            Store.Center=OriginalShop.Center+Shift;
+            Store.Size=OriginalShop.Size;
+            Store.Front=OriginalShop.Front;
+            Store.Open=true;
+            FPart Foot;
+            Foot.Kind=FPart::Floor;Foot.Site=Bay.Site;Foot.Finish=TEXT("cement");
+            Foot.Size=V(Bay.Size.Y,64.,24.);
+            Foot.Center=Bay.Center-Up*(.5*(Bay.Size.Z+Foot.Size.Z));
+            Peel->Add(Foot);
+            Peel->Add(Bay);
+            Peel->Scatter.Initialize(Pattern);
+            // Use the ordinary unbraced wall stroke. A separate striker
+            // keeps the player's hit pause and the save fixture untouched.
+            auto Driver=MakeUnique<FCreature>();
+            Driver->Hide=Player.Hide;
+            Driver->WeightScale=Tune.MonsterWeight;
+            Driver->Body=Component<USphereComponent>();
+            Driver->Body->SetSphereRadius(Driver->FreeRadius());
+            Driver->Body->SetWorldLocation(Shift+BarricadeStart());
+            Solid(Driver->Body,true,Driver->PhysicalMass());
+            const double Pad=Driver->Radius()*Driver->PadScale(1.);
+            // Follow unstruck polygons already inside the loop of blows.
+            // Test the actual distance to the rest of the pour both ways.
+            TArray<FPart> Inner;
+            auto Clearance=[&]() {
+                double Gap=DBL_MAX;
+                auto Measure=[&](const FPart& A,const FPart& B) {
+                    for(auto UV:A.Outline) {
+                        const V At=A.Center+A.Angle.RotateVector(V(0.,UV.X-.5,UV.Y-.5)*A.Size);
+                        Gap=FMath::Min(Gap,V::Distance(At,B.ClosestOnPrism(At)));
+                    }
+                };
+                for(const auto& [Body,Piece]:Peel->Parts) if(Piece.Kind==FPart::Wall&&
+                    !Inner.ContainsByPredicate([&](const FPart& Core){return Core.Center.Equals(Piece.Center,.001);}))
+                    for(const auto& Core:Inner) {Measure(Core,Piece);Measure(Piece,Core);}
+                return Gap;
+            };
+            double FirstHeld=0.,Bridge=DBL_MAX,Expected=0.,Freed=0.;
+            int Strikes=0;
+            for(const V& Mark:Shots) {
+                const V Spot=Shift+Mark;
+                const V Windup=Shift+V(Mark.X,BarricadeStart().Y,FMath::Max(Mark.Z,BarricadeStart().Z));
+                Driver->Body->SetWorldLocation(Windup,false,nullptr,ETeleportType::TeleportPhysics);
+                Driver->ResetImpact();
+                Driver->Facing=Aim;
+                Driver->Strike=(Spot-Aim*Pad-Windup).GetSafeNormal();
+                Driver->Power=1.f;Driver->Swing=.16f;Driver->Connected=false;
+                const auto Hit=Peel->Trace(Windup,Windup+Driver->Strike*240.,Pad,Driver->Body);
+                auto* Receiver=Hit.GetComponent();
+                UE_LOG(LogTemp,Display,TEXT("Barricade cut %d attempt %d pad %.2f actual %s want %s part %s valid %d"),
+                    Pattern,Strikes+1,Pad,*(Hit.ImpactPoint-Shift).ToCompactString(),*Mark.ToCompactString(),
+                    Peel->Parts.Contains(Receiver)?*Peel->Parts[Receiver].Finish:*GetNameSafe(Receiver),int(Hit.IsValidBlockingHit()));
+                if(!Hit.IsValidBlockingHit()||!Hit.ImpactPoint.Equals(Spot,.25)||
+                    !Peel->Parts.Contains(Receiver)||Peel->Parts[Receiver].Kind!=FPart::Wall) break;
+                if(Strikes==4) {
+                    for(const auto& [Body,Piece]:Peel->Parts) if(Body!=Receiver&&Piece.Kind==FPart::Wall&&!Body->IsSimulatingPhysics()) {
+                        const V A=Shift+V(2918.,842.,197.),B=Shift+V(2974.,842.,197.);
+                        if(Piece.ClosestOnPrism(A).Equals(A,.01)||Piece.ClosestOnPrism(B).Equals(B,.01)) {
+                            Inner.Add(Piece);
+                            Expected+=Piece.Kilograms();
+                        }
+                    }
+                    Bridge=Clearance();
+                }
+                Peel->MeetStroke(*Driver,Peel->Rival,Hit,Pad,V::ZeroVector);
+                if(!Driver->Connected||Peel->Parts.Contains(Receiver)) break;
+                Peel->FailureFront();
+                ++Strikes;
+                if(Strikes==5) break;
+                TArray<UPrimitiveComponent*> Plugs;
+                for(const auto& [Body,Piece]:Peel->Parts) {
+                    if(Body->IsSimulatingPhysics()) Plugs.Add(Body);
+                    else if(Strikes==1&&Piece.Kind==FPart::Wall) FirstHeld+=Piece.Kilograms();
+                }
+                for(auto* Plug:Plugs) Peel->Remove(Plug);
+            }
+            const double After=Clearance();
+            for(const auto& [Body,Piece]:Peel->Parts) if(Body->IsSimulatingPhysics())
+                for(const auto& Core:Inner) if(Piece.Center.Equals(Core.Center,.01)&&Piece.Size.Equals(Core.Size,.01))
+                    Freed+=Body->GetMass();
+            UE_LOG(LogTemp,Display,TEXT("Barricade peel %d strikes %d held %.2f inner %d gap %.3f to %.3f free %.2f of %.2f kg"),
+                Pattern,Strikes,FirstHeld,Inner.Num(),Bridge==DBL_MAX?-1.:Bridge,After==DBL_MAX?-1.:After,Freed,Expected);
+            Require(FirstHeld>.94*Bay.Kilograms()&&FirstHeld<.97*Bay.Kilograms(),
+                TEXT("The first charged Barricade strike opens a local hole with the surrounding wall still supported"));
+            Require(Strikes==5&&Inner.Num()==2&&Expected>200.&&Bridge<.01&&After>5.&&After<DBL_MAX,
+                TEXT("The final cut leaves a gap around previously connected, unstruck shop infill"));
+            Require(Expected>200.&&FMath::Abs(Freed-Expected)<.1,
+                TEXT("The disconnected shop infill carries its own mass away separately from the punched plugs"));
+            TArray<UPrimitiveComponent*> Left;
+            Peel->Parts.GenerateKeyArray(Left);
+            for(auto* Member:Left) Peel->Remove(Member);
+            for(auto* Pool:Peel->ChipPools) if(Pool) Pool->DestroyComponent();
+            Driver->Body->DestroyComponent();
+        }
+    };
     // The diner has a matching pair of short fittings on the other
     // side of the road. Exercise the actual edge and its steel backing.
     // Load the small steel fitting itself, then remove the bearing
@@ -11955,6 +12228,19 @@ void FStreet::Verify(bool Write)
                     FMath::Abs(BackingWear()-StartWear-Knock)<.00001&&
                     AtFitting(PlateCentre).GetComponent()==Tap.GetComponent(),
                     TEXT("A knock on the steel plate loads the local door once without losing either fitting"));
+                if(DirectPin) {
+                    const FPart* Backing=nullptr;
+                    int Matches=0;
+                    for(const auto& [Panel,Piece]:Parts) if(Piece.Site==RepairIndex&&Piece.Kind==FPart::Wall&&
+                        Piece.Finish==TEXT("repair_closed")&&Piece.Center.Equals(V(3011.,842.,214.),.01)) {
+                        ++Matches;
+                        Backing=&Piece;
+                    }
+                    const bool Resolved=Matches==1&&Backing->ShopInfill()&&Backing->Size.Equals(V(24.,778.,410.),.01)&&
+                        Backing->UV.Equals(FLinearColor(778.f/1736.f,1.f,0.f,0.f),.0001f);
+                    Require(Resolved,TEXT("Barricade resolves the original 24 cm repair course with its storefront UVs"));
+                    if(Resolved) CheckBarricadePeel(*Backing);
+                }
                 const auto Blow=AtFitting(PinCentre-SideAxis*(DirectPin?7.83:21.)-Up*2.);
                 Require(Blow.IsValidBlockingHit()&&(DirectPin?Blow.Item!=INDEX_NONE&&Blow.Item==IntactPin.Item&&
                     Blow.GetComponent()==IntactPin.GetComponent():Parts.Contains(Blow.GetComponent())),
@@ -18443,12 +18729,14 @@ void FStreet::Verify(bool Write)
             // same previously planted pose and all three real hull paths.
             for(bool ArchSqueeze:{false,true}) for(int ArchSide:{0,1}) {
                 V EmptyToe=V::ZeroVector;
-                for(int ArchCase:{0,1,2,3,4}) {
+                for(int ArchCase:{0,1,2,3,4,5,6}) {
+                    const bool ArchTurn=ArchCase>=5,ArchSpin=ArchCase==6;
+                    if(ArchTurn&&ArchSqueeze) continue;
                     const bool ArchFixed=ArchCase==4;
                     if(ArchFixed&&!ArchSqueeze) continue;
                     TGuardValue<int> ArchStep(Frame,Frame);
                     FCreature ArchWalker;
-                    ArchWalker.Mass=32000.f;
+                    ArchWalker.Mass=ArchTurn?100.f:32000.f;
                     ArchWalker.Facing=V::ForwardVector;
                     Spawn(ArchWalker,DeckTop+Up*ArchWalker.FreeRadius(),0);
                     Animate(ArchWalker,1.f/24);
@@ -18471,7 +18759,8 @@ void FStreet::Verify(bool Write)
                     // The heel is already past a finite loose edge. Move
                     // the edge into the bent shin, leaving the ankle and
                     // the entire printed sole clear throughout the stroke.
-                    const bool ArchClip=ArchCase==3||ArchFixed;
+                    const bool ArchClip=ArchCase==3||ArchFixed||ArchTurn;
+                    if(ArchTurn) ArchBlock.Size.X=6.; // Leave the chest clear at the smaller scale.
                     if(ArchFixed) ArchBlock.Kind=FPart::Prop;
                     V ArchIn=V::ZeroVector;
                     double ArchSideGap=DBL_MAX;
@@ -18501,6 +18790,16 @@ void FStreet::Verify(bool Write)
                         ArchBlock.Center+=ArchIn*(ArchInner-ArchRadius-1.);
                     }
                     auto* ArchSteel=ArchCase?Add(ArchBlock):nullptr;
+                    // Same player, path and final plate. Roll one plate about
+                    // its normal, moving the rim tangentially by its arc length.
+                    // The initial face leaves 2 cm under the nearest toe.
+                    constexpr double ArchTwist=PI/4.;
+                    if(ArchTurn) {
+                        const V ArchStart=ArchBlock.Center+ChestTowardToe*(ArchSideGap-2.)-ArchIn*(ArchRadius*ArchTwist);
+                        const FQuat Turned=FQuat(ChestTowardToe,ArchSpin?(ArchSide?-ArchTwist:ArchTwist):0.)*
+                            ArchBlock.Angle.Quaternion();
+                        ArchSteel->SetWorldLocationAndRotation(ArchStart,Turned,false,nullptr,ETeleportType::TeleportPhysics);
+                    }
                     bool CrossesChord=false;
                     const FTransform ArchBegin=ArchSpace;
                     auto ArchGap=[&]() {
@@ -18522,12 +18821,15 @@ void FStreet::Verify(bool Write)
                         return Closest;
                     };
                     double ArchPriorGap=0.;
+                    double ArchRoom=-DBL_MAX,ArchWhole=-DBL_MAX,ArchFirst=DBL_MAX;
+                    const double ArchMargin=.012*ArchSpace.GetScale3D().X+.31;
                     bool ArchContinuous=false;
                     TArray<FTransform,TInlineAllocator<4>> ArchPrior;
                     TArray<V> ArchPrint;
                     if(ArchClip) {
                         ArchPriorGap=ArchGap();
                         for(const auto& LimbJoint:ArchWalker.Pads) ArchPrior.Add(LimbJoint.Joint);
+                        if(ArchTurn) for(int Id:ArchScan.Soles[ArchSide]) ArchPrint.Add(ArchWalker.Pose[Id]);
                     }
                     if(ArchFixed) {
                         // Reverse the same relative motion. The
@@ -18547,9 +18849,43 @@ void FStreet::Verify(bool Write)
                         };
                         RecordArch();
                         ++Frame;
-                        ArchSteel->SetWorldLocation(ArchBlock.Center+ArchIn*2.,false,nullptr,ETeleportType::TeleportPhysics);
+                        if(ArchTurn) ArchSteel->SetWorldLocationAndRotation(ArchBlock.Center+ArchIn*2.,ArchBlock.Angle,
+                            false,nullptr,ETeleportType::TeleportPhysics);
+                        else ArchSteel->SetWorldLocation(ArchBlock.Center+ArchIn*2.,false,nullptr,ETeleportType::TeleportPhysics);
                         RecordArch();
                         ArchContinuous=ArchWalker.SkinStep+1==Frame&&ArchTrack.Continuous;
+                        if(ArchTurn) {
+                            CrossesChord=false;
+                            const FLimbMotion ArchMotion(ArchTrack.Start,ArchTrack.End);
+                            // The animal stays in place. Check the real prior joint.
+                            // Deform uses the lifted pad pivot for the hook test.
+                            const V ArchPivot=ArchBegin.TransformPosition(ArchPrior[ArchSide].TransformPositionNoScale(
+                                ArchLocal+Up*(.115-ArchLocal.Z)));
+                            const V ArchFrom[]={ArchTrack.Start.InverseTransformPositionNoScale(ArchPivot)};
+                            const V ArchTo[]={ArchTrack.End.InverseTransformPositionNoScale(PivotPoint)};
+                            VisitContactHulls(ArchSteel->BodyInstance,[&](const auto& Hull,const FTransform& ArchBasis,const FBox&) {
+                                Chaos::FVec3 ArchOut;
+                                const double Gap=Hull.PhiWithNormal(ArchTo[0],ArchOut);
+                                // The same support normal in world space at both ends
+                                // stays fixed throughout shortest-arc rotation. Signed
+                                // distance to this plane is linear along every toe chord.
+                                ArchContinuous&=ArchTrack.Step==Frame&&ArchSpace.Equals(ArchBegin)&&ArchPivot.Equals(PivotPoint,.001)&&
+                                    FMath::Abs(ArchTrack.Start.GetRotation().GetNormalized().AngularDistance(
+                                        ArchTrack.End.GetRotation().GetNormalized())-(ArchSpin?ArchTwist:0.))<.0001&&
+                                    ArchTrack.Start.TransformVectorNoScale(ArchOut).Equals(ChestTowardToe,.0001)&&
+                                    ArchTrack.End.TransformVectorNoScale(ArchOut).Equals(ChestTowardToe,.0001)&&
+                                    ArchBasis.InverseTransformPositionNoScale(PivotPoint).Equals(ArchTo[0],.001);
+                                ArchRoom=Gap+FMath::Min(.0,(ArchFrom[0]-ArchTo[0])|ArchOut);
+                                const double ArchLipPlane=(ArchTo[0]|ArchOut)-Gap;
+                                for(int j=0;j<ArchPrint.Num();++j) {
+                                    const V ArchOldPoint=ArchBegin.TransformPosition(ArchPrint[j]);
+                                    ArchFirst=FMath::Min(ArchFirst,(ArchTrack.Start.InverseTransformPositionNoScale(ArchOldPoint)|ArchOut)-ArchLipPlane);
+                                }
+                                FBox ArchBounds(ForceInit);
+                                double ArchRadius2=0.;
+                                ArchWhole=ArchRoom-.125*ArchMotion.ChordBend(ArchFrom,ArchTo,ArchBounds,ArchRadius2);
+                            });
+                        }
                     }
                     const double BareGap=ArchGap();
                     if(ArchSqueeze) ArchWalker.Squeeze=1.f;
@@ -18590,6 +18926,22 @@ void FStreet::Verify(bool Write)
                         Require(ArchContinuous&&!ArchPad.Support.IsValid()&&CrossesChord&&ArchPriorGap>.31&&
                             BareGap<-.1&&ArchFinal>=-.25&&ArchSideGap>ArchStroke+.31&&ArchEndRoom>.31&&ArchPeak<=ArchStroke,
                             TEXT("A fixed ledge catches the squeezed shin without pulling any clear toe back through it"));
+                        Remove(ArchSteel);
+                    }
+                    else if(ArchTurn) {
+                        const double ArchFinal=ArchGap(),ArchEndRoom=SoleSideRoom();
+                        const double ArchStroke=ArchWalker.PadSpeedLimit()/24.;
+                        double ArchPeak=0.;
+                        int ArchIndex=0;
+                        for(int Id:ArchScan.Soles[ArchSide])
+                            ArchPeak=FMath::Max(ArchPeak,ArchBegin.TransformVector(ArchPrint[ArchIndex++]-ArchWalker.Pose[Id]).Size());
+                        UE_LOG(LogTemp,Display,TEXT("Turning arch %d spin %d prior %.3f hit %.3f final %.3f normal %.3f whole %.3f limit %.3f sole %.3f to %.3f peak %.3f stroke %.3f continuous %d free %d chord %d"),
+                            ArchSide,int(ArchSpin),ArchPriorGap,BareGap,ArchFinal,ArchRoom,ArchWhole,ArchMargin,
+                            ArchFirst,ArchEndRoom,ArchPeak,ArchStroke,int(ArchContinuous),int(!ArchPad.Support.IsValid()),int(CrossesChord));
+                        Require(ArchContinuous&&!ArchPad.Support.IsValid()&&ArchRoom>ArchMargin&&FMath::Abs(ArchFirst-2.)<.02&&
+                            CrossesChord&&ArchPriorGap>.31&&BareGap<-.1&&ArchFinal>=-.25&&
+                            ArchEndRoom>.31&&ArchPeak<=ArchStroke,
+                            TEXT("A turning plate can catch a shin without pulling any clear toe through its face"));
                         Remove(ArchSteel);
                     }
                     else if(ArchClip) {
@@ -43829,6 +44181,54 @@ void FStreet::Verify(bool Write)
                     TEXT("A falling core clears the sill on a sighted shelf strike without steering a rising jump or bypassing a post"));
             }
             Shelf->DestroyComponent();
+            if(HandSize==88.) {
+                // At the market threshold the eye sees the back between trays.
+                // Reverse the cabinet about its centre without moving that face.
+                // Only the forward tray can meet the closing pad in this step.
+                const V TrayAimStart=AisleRoot+Up*13.;
+                const V TrayAimMark=TrayAimStart+V(540.,88.,-27.);
+                PalmOwner.Body->SetWorldLocation(TrayAimStart,false,nullptr,ETeleportType::TeleportPhysics);
+                PalmOwner.Body->SetPhysicsLinearVelocity(V(140.,0.,0.));
+                AisleRig->Camera=TrayAimMark-LookLow.Vector()*1110.;
+                const double TrayAimTime=.5*PalmOwner.SwingDuration/PalmOwner.StrokeRate(1.);
+                const double TrayAimPad=HandSize*PalmOwner.PadScale(1.);
+                const V TrayAimSpeed=PalmOwner.Body->GetPhysicsLinearVelocity();
+                auto TrayAimTouch=[&](V TrayAxis) {
+                    const V TrayAimShift=(TrayAimSpeed+TrayAxis*PalmOwner.LungeSpeed(1.f))*TrayAimTime;
+                    return AisleRig->Trace(PalmOwner.StrokePoint(1.,0.,TrayAxis),
+                        PalmOwner.StrokePoint(1.,1.,TrayAxis)+TrayAimShift,TrayAimPad,PalmOwner.Body);
+                };
+                for(bool TrayAimForward:{false,true}) {
+                    FPart TrayAimCase;
+                    TrayAimCase.Kind=FPart::Prop;
+                    TrayAimCase.Finish=TEXT("display");
+                    TrayAimCase.Size=V(75.,412.,223.);
+                    TrayAimCase.Center=AisleRoot+V(577.5,0.,111.5-HandSize);
+                    TrayAimCase.Angle=Rot(0.,TrayAimForward?180.:0.,0.);
+                    FDisplay TrayAimStock;
+                    auto* TrayAimBody=AisleRig->Add(TrayAimCase,V::ZeroVector,V::ZeroVector,&TrayAimStock);
+                    FHitResult TrayAimPick;
+                    const V TrayAimRay=AisleRig->SightAim(TrayAimStart,&TrayAimPick);
+                    const V TrayAimStroke=AisleRig->WindupDirection(PalmOwner);
+                    const auto TrayAimProof=TrayAimTouch(TrayAimRay);
+                    const auto TrayAimHit=TrayAimTouch(TrayAimStroke);
+                    const double TrayAimReach=HandSize*PalmOwner.ReachScale(1.)+TrayAimPad+
+                        ((TrayAimSpeed|TrayAimRay)+PalmOwner.LungeSpeed(1.f))*TrayAimTime;
+                    const double TrayAimShort=V::Dist(TrayAimStart,TrayAimPick.ImpactPoint)-TrayAimReach;
+                    const bool TrayAimProven=TrayAimProof.IsValidBlockingHit()&&TrayAimProof.GetComponent()==TrayAimBody;
+                    UE_LOG(LogTemp,Display,TEXT("Aisle lip %d short %.3f proof %d reached %d floor %d"),
+                        int(TrayAimForward),TrayAimShort,int(TrayAimProven),int(TrayAimHit.GetComponent()==TrayAimBody),
+                        int(TrayAimHit.GetComponent()==Walk));
+                    Require(TrayAimPick.GetComponent()==TrayAimBody&&TrayAimPick.ImpactPoint.Equals(TrayAimMark,.05)&&
+                        TrayAimShort>0.&&TrayAimTouch(LookLow.Vector()).GetComponent()==Walk&&
+                        (TrayAimForward?TrayAimProven:!TrayAimProof.bBlockingHit),
+                        TEXT("The sighted point stays outside reach and only the facing tray meets the real palm"));
+                    Require(TrayAimStroke.Equals(TrayAimForward?TrayAimRay:LookLow.Vector(),.0001)&&
+                        TrayAimHit.GetComponent()==(TrayAimForward?TrayAimBody:Walk),
+                        TEXT("Keep convergence when the same fixture meets the wrist and raw pitch when the whole case is out of reach"));
+                    AisleRig->Remove(TrayAimBody);
+                }
+            }
             Walk->DestroyComponent();
             PalmOwner.Body->DestroyComponent();
         }
@@ -52635,6 +53035,53 @@ void FStreet::Verify(bool Write)
                 UE_LOG(LogTemp,Display,TEXT("Concrete deck road %.2f J wear %.6f target %.6f"),BedJoules,DeckWear,TargetWear);
                 Require(FMath::Abs(BedJoules-.2*DeckKg)<.01&&FMath::Abs(DeckWear-TargetWear)<.00001,
                     TEXT("The intact floor delivers the measured stopping work to asphalt without raising its own bending load"));
+                // Replay one gravity increment at a time, keeping the real
+                // support impulse. Then pay the same 20 cm/s stop as above
+                // on a concrete bearing, separate from the road.
+                constexpr float SupportDt=1.f/120.f;
+                const double Settle=SlabRig->Tune.Gravity*SupportDt;
+                auto BearDeck=[&](UPrimitiveComponent* Support,const FBodyInstance& DeckSeat,V Contact,double Incident,double Paid) {
+                    Chaos::FCollisionEventData Event;
+                    Event.CollisionData.TimeCreated=SlabRig->LastContactTime+SupportDt;
+                    auto& Pulse=Event.CollisionData.AllCollisionsArray.Emplace_GetRef();
+                    Pulse.Proxy1=DeckBody->BodyInstance.GetPhysicsActor();
+                    Pulse.Proxy2=DeckSeat.GetPhysicsActor();
+                    Pulse.Location=Contact;
+                    Pulse.Normal=Up;
+                    Pulse.Velocity1=Up*(Paid-Incident);
+                    Pulse.DeltaVelocity1=Up*Paid;
+                    Pulse.AccumulatedImpulse=Up*(DeckKg*Paid);
+                    auto& Links=Event.PhysicsProxyToCollisionIndices.PhysicsProxyToIndicesMap;
+                    Links.FindOrAdd(Pulse.Proxy1).Add(Chaos::FEventManager::EncodeCollisionIndex(0,false));
+                    SlabRig->CollectContacts(Event);
+                    const bool Received=SlabRig->Contacts.Num()==1&&SlabRig->Contacts[0].Hit.GetComponent()==Support&&
+                        FMath::Abs((SlabRig->Contacts[0].Impulse|Up)/DeckKg-Paid)<.0001;
+                    SlabRig->ProcessContacts(SupportDt);
+                    return Received;
+                };
+                bool AllPaid=true;
+                for(int PulseIndex=0;PulseIndex<6;++PulseIndex) AllPaid&=BearDeck(Asphalt,*RoadBody,Paving.ImpactPoint,Settle,Settle);
+                const double RoadRest=SlabRig->Parts.FindChecked(DeckBody).Wear;
+                const V BearingPoint=Paving.ImpactPoint+Up*23000.;
+                FPart LowerDeck=FallingDeck;
+                LowerDeck.Kind=FPart::Floor;
+                LowerDeck.Center=BearingPoint-Up*11.5;
+                auto* BearingBody=Add(LowerDeck);
+                SlabRig->Parts.Add(BearingBody,Parts.FindChecked(BearingBody));
+                DeckBody->SetWorldLocation(BearingPoint+Up*11.5,false,nullptr,ETeleportType::TeleportPhysics);
+                SlabRig->Parts.FindChecked(DeckBody).Center=DeckBody->GetComponentLocation();
+                for(int PulseIndex=0;PulseIndex<6;++PulseIndex)
+                    AllPaid&=BearDeck(BearingBody,BearingBody->BodyInstance,BearingPoint,Settle,Settle);
+                const double ConcreteRest=SlabRig->Parts.FindChecked(DeckBody).Wear;
+                const bool PaidStop=BearDeck(BearingBody,BearingBody->BodyInstance,BearingPoint,200.,20.);
+                const double AfterStop=SlabRig->Parts.FindChecked(DeckBody).Wear;
+                UE_LOG(LogTemp,Display,TEXT("Deck support %.4f paid %d wear %.6f road %.6f concrete %.6f impact %.6f"),
+                    Settle,int(AllPaid),DeckWear,RoadRest,ConcreteRest,AfterStop);
+                Require(AllPaid&&Settle>6.&&RoadRest==DeckWear&&ConcreteRest==DeckWear,
+                    TEXT("Repeated support on asphalt and concrete returns the full weight without accumulating fracture"));
+                Require(PaidStop&&FMath::Abs(AfterStop-ConcreteRest-TargetWear)<.00001,
+                    TEXT("A fast floor impact still charges the measured arrest once on a concrete bearing"));
+                Remove(BearingBody);
                 Remove(DeckBody);
             }
         }

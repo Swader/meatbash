@@ -1,4 +1,5 @@
 #include "Simulation.h"
+#include "SupportPolygon.h"
 #include "Components/PointLightComponent.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Physics/GenericPhysicsInterface.h"
@@ -238,13 +239,7 @@ bool BearsRoof(const FStreet& Street,UPrimitiveComponent* Hull,const FCoachwork&
         const auto Tyre=WheelPatch(Street,Hull,Car,Wheel,Lift,Dt);
         if(Tyre&&Tyre->Backing) Seats[Count++]=Tyre->At-Point;
     }
-    // Gravity projects the vertical load onto the wheel contacts.
-    // Outside their support polygon the chassis can pitch or roll.
-    for(int a=0;a<Count-2;++a) for(int b=a+1;b<Count-1;++b) for(int c=b+1;c<Count;++c) {
-        const double A=(Seats[a]^Seats[b]).Z,B=(Seats[b]^Seats[c]).Z,C=(Seats[c]^Seats[a]).Z;
-        if(FMath::Abs(A+B+C)>1.&&(FMath::Min3(A,B,C)>=0.||FMath::Max3(A,B,C)<=0.)) return true;
-    }
-    return false;
+    return SupportsGravity(MakeArrayView(Seats,Count));
 }
 }
 

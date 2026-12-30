@@ -1113,9 +1113,11 @@ Skin* FStreet::WallMesh(const FPart& Body,Skin* Existing,TArray<UBodySetup*>* Pe
     // all lower slots in that call. Their triangles never own collision,
     // so updating them need not recook the same body for each material.
     FSlabSteel Grid;
-    const bool SteelFirst=!Existing&&!SteelRim.IsEmpty();
-    if(SteelFirst) ReinforcingSteel(M,Body,SteelRim,SteelNoise,Layers.Num(),Grid,Layers);
-    const bool FreshLayers=!Existing&&(Layers.Num()>1||Grid.Section!=INDEX_NONE);
+    // A recut keeps its component. Reuse the slot after the current
+    // wall layers so clearing old sections cannot erase a live hook.
+    if(!SteelRim.IsEmpty()) ReinforcingSteel(M,Body,SteelRim,SteelNoise,Layers.Num(),Grid,Layers);
+    const bool HasSteel=Grid.Section!=INDEX_NONE;
+    const bool FreshLayers=!Existing&&(Layers.Num()>1||HasSteel);
     // Cap and exposed split share the fracture coordinates. A new component
     // publishes the split first, so take both from the cap source vertices.
     const int FrostCount=Body.Outline.Num();
@@ -1273,19 +1275,16 @@ Skin* FStreet::WallMesh(const FPart& Body,Skin* Existing,TArray<UBodySetup*>* Pe
         if(!FreshLayers) M->SetMaterial(Section,Layer.Finish);
     }
     if(FreshLayers) for(int i=0;i<Layers.Num();++i) M->SetMaterial(i,Layers[i].Finish);
-    if(SteelRim.Num()) {
-        if(!SteelFirst) ReinforcingSteel(M,Body,SteelRim,SteelNoise,M->GetNumSections(),Grid,Layers);
-        if(Grid.Bars.Num()) {
-            M->SetMaterial(Grid.Section,Surface(TEXT("oxidized")));
-            Reinforcement.Add(M,MoveTemp(Grid));
-        }
-    }
+    if(HasSteel) {
+        M->SetMaterial(Grid.Section,Surface(TEXT("oxidized")));
+        Reinforcement.Add(M,MoveTemp(Grid));
+    } else if(Existing) Reinforcement.Remove(M);
     if(Stress) {
         Cost.WallPoints+=DrawStart-Start;
         Cost.WallSections+=FPlatformTime::Seconds()-DrawStart;
     }
     if(Existing) {
-        for(int i=Layers.Num();i<M->GetNumSections();i++) M->ClearMeshSection(i);
+        for(int i=Layers.Num()+int(HasSteel);i<M->GetNumSections();i++) M->ClearMeshSection(i);
     } else if(!Convex.IsEmpty()) {
         const double CookStart=Stress?FPlatformTime::Seconds():0.;
         if(PendingBays) {
@@ -1554,14 +1553,18 @@ void FStreet::SetDebrisDrag(UPrimitiveComponent* Body,const FPart& Piece)
     if(Meat) Body->SetLinearDamping(1.18f);
 }
 
-void FStreet::ReleasePost(UPrimitiveComponent* Member,FPart& Beam)
+void FStreet::ReleaseMember(UPrimitiveComponent* Member,FPart& Piece)
 {
-    // A post starts as a fixed body. Match the loose body created on
-    // reload without giving the frame any initial linear or angular kick.
-    Beam.Kind=FPart::Loose;
-    SetDebrisDrag(Member,Beam);
-    Solid(Member,true,Beam.Kilograms());
-    Beam.ContactMass=Member->GetMass();
+    // Keep the registered body and any attached tissue. The same
+    // material, fracture threshold and drag apply on checkpoint load.
+    Piece.Kind=FPart::Loose;
+    if(Piece.Masonry()) {
+        Member->SetPhysMaterialOverride(RubbleContact);
+        Piece.BendLimit=Tune.BreakingSpeed(Piece);
+    }
+    SetDebrisDrag(Member,Piece);
+    Solid(Member,true,Piece.Kilograms(),MovingCameraResponse(Piece));
+    Piece.ContactMass=Member->GetMass();
 }
 
 UPrimitiveComponent* FStreet::Add(FPart Part,V Velocity,V Spin,const FDisplay* SavedDisplay,FStockForm* Form,Skin* PreparedWall)
@@ -3794,6 +3797,7 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
                         Chunk.Kilograms(),!Chunk.Facing.IsEmpty(),Chunk.Size.X,Releases[i].Velocity|P.Angle.Vector());
                 }
             }
+            if(Infill&&P.Masonry()) CheckWallSupport(P);
             PlateBond.Transfer(*this,P);
             if(!StandingDeck.IsEmpty()) FormerPlate.RetainDeckTreads(*this,StandingDeck);
             if(Infill&&P.Finish.StartsWith(TEXT("repair"))) DropDoorFittings(*this,P.Site,P.Angle.Vector());
@@ -3926,7 +3930,7 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
         return;
     }
     if(P.Kind==FPart::Post) {
-        ReleasePost(Object,*Found);
+        ReleaseMember(Object,*Found);
         Object->AddImpulseAtLocation(Velocity*47,At);
         Redistribute(P.Site);
         Sound(TEXT("buckle1"),At);
@@ -5412,12 +5416,16 @@ void FStreet::ProcessContacts(float Dt)
             // Account for their combined effect, including leverage at the ends.
             const double DV=J.Size()/Kg;
             const double Lever=(H.ImpactPoint-M->GetComponentLocation()).Size()/Part->Size.GetMax();
-            // A full floor transmits its local approach to the road.
-            // That contact speed is not extra bending work in the floor.
-            const double RimApproach=H.GetComponent()==Asphalt&&Part->Deck()?0.:Approach;
+            // Slow load transfers at several bearings are supporting
+            // reactions. The incoming speed qualifies an impact. Only
+            // the change in bulk speed bends the whole floor. Charging
+            // the local approach too would spend the road's share twice.
+            const bool FloorImpact=Part->Deck();
+            const double RimApproach=FloorImpact?0.:Approach;
             const double Shock=FPart::ImpactWorkSpeed(DV,RimApproach);
             const int PriorBeds=CrumbledBeds(*Part,Tune);
-            Part->Wear+=FMath::Max(0.,Shock-6.)*(1+Lever)/(112.*Tune.BendScale(*Part));
+            if(!FloorImpact||FMath::Max(DV,Approach)>=Part->Endurance())
+                Part->Wear+=FMath::Max(0.,Shock-6.)*(1+Lever)/(112.*Tune.BendScale(*Part));
             ShedCourses(M,*Part,H,Shock,PriorBeds);
             if(Part->Wear>=1.f) {
                 Used.Add(M);

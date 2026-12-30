@@ -1,4 +1,5 @@
 #include "Simulation.h"
+#include "SupportPolygon.h"
 #include "FractureBond.h"
 #include "Components/PointLightComponent.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -65,7 +66,7 @@ void FStreet::Redistribute(int Index)
         // Removing a bearing supplies no angular impulse. The upper
         // deck can still be in place, only 1.5 cm from this girder.
         // Let gravity, the surviving seat and actual impacts turn it.
-        ReleasePost(M,Beam);
+        ReleaseMember(M,Beam);
     }
     for(auto& [M,P]:Parts) if(P.Site==Index&&P.Kind==FPart::Retained) {
         bool Supported=false;
@@ -255,6 +256,7 @@ void FStreet::LoseBearing(UPrimitiveComponent* M,TConstArrayView<V> Seats)
     auto& Part=Parts[M];
     Part.Kind=FPart::FallingSpan;
     Part.Wear=0;
+    Part.BendLimit=Tune.BreakingSpeed(Part);
     if(Part.Masonry()) M->SetPhysMaterialOverride(RubbleContact);
     Solid(M,true,Part.Kilograms());
     Part.ContactMass=M->GetMass();
@@ -297,6 +299,148 @@ void FStreet::LoseBearing(UPrimitiveComponent* M,TConstArrayView<V> Seats)
     if(Sites[Part.Site].IsRoof(Part)) UnseatRoof(Part.Site,Velocity,Spin);
 }
 
+namespace {
+using FWallMembers=TArray<UPrimitiveComponent*,TInlineAllocator<16>>;
+
+// SharedCut works in the YZ plane. Separate planes, returns and panes
+// cannot transmit a reaction through coincident projected edges.
+bool SameCourse(const FPart& A,const FPart& B)
+{
+    return A.Angle.Equals(B.Angle,.0001)&&
+        FMath::Abs((B.Center-A.Center)|A.Angle.Vector())<.5*(A.Size.X+B.Size.X);
+}
+
+void FollowCuts(const FStreet& Street,FWallMembers& Reached,FWallMembers& Remaining)
+{
+    for(int i=0;i<Reached.Num()&&!Remaining.IsEmpty();++i) {
+        const FPart& At=Street.Parts.FindChecked(Reached[i]);
+        for(int j=Remaining.Num()-1;j>=0;--j) {
+            const FPart& Next=Street.Parts.FindChecked(Remaining[j]);
+            V Joint=Next.Center;
+            if(At.Outline.IsEmpty()||Next.Outline.IsEmpty()||
+               !SameCourse(At,Next)||FPart::SharedCut(At,Next,0.,Joint)<=0.) continue;
+            Reached.Add(Remaining[j]);
+            Remaining.RemoveAtSwap(j);
+        }
+    }
+}
+
+// Test a floor remnant against the actual lengths of the surviving
+// perimeter seats. The authored slab stops 2 cm inside the masonry.
+// Only a matching outer edge can bear there, never the rim of a hole.
+using FReactions=TArray<V,TInlineAllocator<24>>;
+void FloorSeats(const FPart& Plate,const FPart& Wall,FReactions& Seats)
+{
+    const V Across=Up^Wall.Angle.Vector();
+    const V Offset=Plate.Center-Wall.Center;
+    auto ToWall=[&](FVector2D P) {
+        return Wall.Angle.UnrotateVector(Offset+
+            Plate.Angle.RotateVector(V(0.,P.X-.5,P.Y-.5)*Plate.Size));
+    };
+    V A=ToWall(Plate.Outline.Last());
+    for(auto Corner:Plate.Outline) {
+        const V B=ToWall(Corner);
+        if(FMath::Max(FMath::Abs(A.X),FMath::Abs(B.X))<=.5*Wall.Size.X+2.01) {
+            const double Low=FMath::Max(-.5*Wall.Size.Y,FMath::Min(A.Y,B.Y));
+            const double High=FMath::Min(.5*Wall.Size.Y,FMath::Max(A.Y,B.Y));
+            if(High-Low>.001) {
+                Seats.Add(Wall.Center+Across*Low);
+                Seats.Add(Wall.Center+Across*High);
+            }
+        }
+        A=B;
+    }
+}
+}
+
+// Resolve the connected wall before releasing any of it. Only a
+// finite bed counts. A corner resting on a point is not a bond.
+void FStreet::CheckWallSupport(const FPart& Cut)
+{
+    if(!Sites.IsValidIndex(Cut.Site)||Cut.Outline.IsEmpty()||!Cut.Facing.IsEmpty()||
+       FMath::Abs(Cut.Angle.Quaternion().GetAxisZ().Z-1.)>.0001) return;
+    const auto& Site=Sites[Cut.Site];
+    FWallMembers Candidates,Footings;
+    for(const auto& [Body,Piece]:Parts) {
+        if(Piece.Site!=Cut.Site) continue;
+        if(Piece.Kind==FPart::Floor&&Piece.Outline.IsEmpty()&&Piece.Finish==TEXT("cement"))
+            Footings.Add(Body);
+        if(Piece.Kind==FPart::Wall&&Piece.Finish==Cut.Finish&&Piece.Facing.IsEmpty()&&
+           Piece.Masonry()&&!Piece.Outline.IsEmpty()&&SameCourse(Cut,Piece)) Candidates.Add(Body);
+    }
+    if(Candidates.IsEmpty()) return;
+    auto Grounded=[&](const FPart& Piece) {
+        auto Bed=[&](FVector2D Corner) {
+            return Piece.Center+Piece.Angle.RotateVector(V(0.,Corner.X-.5,Corner.Y-.5)*Piece.Size);
+        };
+        V A=Bed(Piece.Outline.Last());
+        for(auto Corner:Piece.Outline) {
+            const V B=Bed(Corner);
+            if(FMath::Abs(A.Z-B.Z)<.001&&((B-A)|(Up^Piece.Angle.Vector()))>.001) {
+                if(Site.Open&&FMath::Abs(A.Z-Site.Center.Z)<.01) return true;
+                for(auto* Member:Footings) {
+                    const auto& Base=Parts[Member];
+                    if(FMath::Abs(A.Z-Base.Center.Z-.5*Base.Size.Z)>.01) continue;
+                    const V Mid=Base.Angle.UnrotateVector(.5*(A+B)-Base.Center);
+                    if(FMath::Abs(Mid.X)<.5*Base.Size.X&&FMath::Abs(Mid.Y)<.5*Base.Size.Y) return true;
+                }
+            }
+            A=B;
+        }
+        return false;
+    };
+    // Trace only the course that just lost material. A separate sill
+    // mounted to a jamb has its own bearing into the wall behind it.
+    FWallMembers Affected;
+    for(int j=Candidates.Num()-1;j>=0;--j) {
+        const FPart& Piece=Parts[Candidates[j]];
+        V Point=Cut.Center;
+        if(FPart::SharedCut(Cut,Piece,0.,Point)<=0.&&FPart::MortarContact(Cut,Piece,Point)<=0.) continue;
+        Affected.Add(Candidates[j]);
+        Candidates.RemoveAtSwap(j);
+    }
+    FollowCuts(*this,Affected,Candidates);
+    FWallMembers Seated,Free;
+    for(auto* Member:Affected) (Grounded(Parts[Member])?Seated:Free).Add(Member);
+    if(Seated.IsEmpty()&&!Grounded(Cut)) return;
+    FollowCuts(*this,Seated,Free);
+    for(auto* Member:Free) ReleaseMember(Member,Parts[Member]);
+}
+
+// Project only the head and sill edges of the cut polygons. Their
+// bounding boxes can overlap even when the masonry at the joint does not.
+static bool BedsOverlap(const FPart& Upper,const FPart& Lower)
+{
+    const V Offset=Upper.Angle.UnrotateVector(Lower.Center-Upper.Center);
+    if(FMath::Abs(Offset.Y)>=.5*(Upper.Size.Y+Lower.Size.Y)) return false;
+    auto Edge=[](const FPart& Panel,FVector2D A) {
+        return FVector2D((A.X-.5)*Panel.Size.Y,(A.Y-.5)*Panel.Size.Z);
+    };
+    auto A=Edge(Upper,Upper.Outline.Last());
+    for(auto Corner:Upper.Outline) {
+        auto B=Edge(Upper,Corner);
+        // Wall outlines are counterclockwise. The sill runs to the
+        // right and the head to the left. Skip the steep cut sides.
+        if(B.X-A.X>FMath::Abs(B.Y-A.Y)) {
+            const FVector2D Shift(Offset.Y,Offset.Z);
+            auto C=Shift+Edge(Lower,Lower.Outline.Last());
+            for(auto Point:Lower.Outline) {
+                const auto D=Shift+Edge(Lower,Point);
+                const double Start=FMath::Max(A.X,D.X),End=FMath::Min(B.X,C.X);
+                if(C.X-D.X>FMath::Abs(C.Y-D.Y)&&End-Start>.001) {
+                    const double At=.5*(Start+End);
+                    const double Sill=FMath::Lerp(A.Y,B.Y,(At-A.X)/(B.X-A.X));
+                    const double Head=FMath::Lerp(D.Y,C.Y,(At-D.X)/(C.X-D.X));
+                    if(FMath::Abs(Sill-Head)<42.) return true;
+                }
+                C=D;
+            }
+        }
+        A=B;
+    }
+    return false;
+}
+
 void FStreet::FailureFront()
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_Street_FailureFront);
@@ -335,20 +479,63 @@ void FStreet::FailureFront()
         Tip=Tip.IsNearlyZero()?Dir(Player.Pos()-Base):Dir(Tip);
         // Fractured pieces no longer carry load. Unbroken pieces must slip
         // or rotate before the next level can follow them down.
-        int BearingCount=0;
+        TArray<const FPart*,TInlineAllocator<24>> Bearings;
         for(auto* M:Transferring) {
             const FPart& Piece=Parts[M];
             if(!Piece.BearingKnown||Storey(Piece)!=Lowest-1||Piece.Size.Z<80||Piece.Deck()) continue;
             const V Gap=Piece.Center-M->GetComponentLocation();
             if(Gap.Z<42&&Gap.Size2D()<55&&M->GetPhysicsLinearVelocity().Z>-190&&Piece.Wear<.24) {
                 BearingBounds+=M->Bounds.GetBox();
-                BearingCount++;
+                Bearings.Add(&Piece);
             }
         }
         // As at the foundation, a full slab needs a reaction on
         // both sides of its centre. Even the combined outer bounds
         // of the surviving seats cannot bear a load beyond them.
-        if(BearingCount>=3&&(LowestDeck!=Lowest||BearingBounds.IsInsideOrOnXY(Base))) continue;
+        FWallMembers HeldRow;
+        if(Bearings.Num()>=3) {
+            if(LowestDeck==Lowest) {
+                if(BearingBounds.IsInsideOrOnXY(Base)) continue;
+            } else {
+                // With no continuous slab a reaction must reach this
+                // particular wall. Start at its original bearing strips,
+                // using the same allowed slip and wear as above.
+                FWallMembers Free,Plates;
+                for(auto* M:Hanging) {
+                    const auto& Upper=Parts[M];
+                    if(Storey(Upper)!=Lowest) continue;
+                    if(Upper.Deck()) {Plates.Add(M);continue;}
+                    const bool Seated=Upper.HasWindows()&&Bearings.ContainsByPredicate([&](const FPart* Lower) {
+                        return Lower->HasWindows()&&SameCourse(Upper,*Lower)&&BedsOverlap(Upper,*Lower);
+                    });
+                    if(Seated) HeldRow.Add(M);
+                    else Free.Add(M);
+                }
+                FollowCuts(*this,HeldRow,Free);
+                // Punching a floor removes the plug, not the load path
+                // around it. Each disconnected island needs reactions on
+                // both sides of its own centre of mass.
+                while(!Plates.IsEmpty()) {
+                    FWallMembers Ring;
+                    Ring.Add(Plates.Pop(EAllowShrinking::No));
+                    FollowCuts(*this,Ring,Plates);
+                    FReactions Reaction;
+                    double Kg=0.;
+                    V Moment=V::ZeroVector;
+                    for(auto* Body:Ring) {
+                        const FPart& Piece=Parts[Body];
+                        const double Mass=Piece.Kilograms();
+                        Moment+=Mass*Piece.MassCenter();
+                        Kg+=Mass;
+                        for(auto* Lower:Bearings) if(Lower->HasWindows()) FloorSeats(Piece,*Lower,Reaction);
+                    }
+                    if(Kg>0.) for(auto& Point:Reaction) Point-=Moment/Kg;
+                    if(Kg<=0.||!SupportsGravity(Reaction)) Free.Append(Ring);
+                }
+                Hanging.Reset();
+                Hanging.Append(Free);
+            }
+        }
         // Only the storey losing its support needs individual hulls.
         // A skew load opens the slimmest sections above and below a
         // window. Its glass cannot hold the separating head and sill.
@@ -382,8 +569,16 @@ void FStreet::FailureFront()
         for(auto& [M,Fixture]:Parts) {
             if(Fixture.Site!=SiteId||Fixture.Kind!=FPart::Prop||!Fixture.FireEscape()) continue;
             const int Level=FMath::FloorToInt((Fixture.Center.Z-Base.Z-410.)/(940./3.));
-            if(Level==Lowest) Unbolt(M,Fixture);
+            if(Level!=Lowest) continue;
+            const bool Supported=HeldRow.ContainsByPredicate([&](UPrimitiveComponent* Bay) {
+                const auto& Panel=Parts[Bay];
+                if(!Panel.Angle.Vector().Equals(Fixture.Angle.Vector(),.0001)) return false;
+                const double Along=Panel.Angle.UnrotateVector(Fixture.Center-Panel.Center).Y;
+                return FMath::Abs(Along)<.5*(Fixture.Size.Y+Panel.Size.Y);
+            });
+            if(!Supported) Unbolt(M,Fixture);
         }
+        if(Hanging.IsEmpty()) continue;
         int Released=0;
         for(auto* M:Hanging) {
             auto& Piece=Parts[M];

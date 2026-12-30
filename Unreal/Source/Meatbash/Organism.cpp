@@ -11306,8 +11306,24 @@ V FStreet::WindupDirection(const FCreature& G,float Effort,UPrimitiveComponent**
             auto* Surface=SightHit.GetComponent();
             const V Speed=Surface&&Surface->IsSimulatingPhysics()?
                 Surface->GetPhysicsLinearVelocityAtPoint(SightHit.ImpactPoint):V::ZeroVector;
-            const double Closing=((G.Body->GetPhysicsLinearVelocity()-Speed)|Sight)+G.LungeSpeed(1.f);
-            if(Range>Span+FMath::Max(0.,Closing)*(.16/G.StrokeRate(1.))) Aim=View.Vector();
+            const V Travel=G.Body->GetPhysicsLinearVelocity();
+            const double Closing=((Travel-Speed)|Sight)+G.LungeSpeed(1.f);
+            const double Peak=.5*G.SwingDuration/G.StrokeRate(1.);
+            const double Limit=Span+FMath::Max(0.,Closing)*Peak;
+            if(Range>Limit) {
+                Aim=View.Vector();
+                // A tray can meet the closing palm while the back behind it
+                // is just out of reach. Keep the sight line only when this
+                // same fixed fixture stops the pad beside the selected point.
+                const double Width=G.Radius()*G.PadScale(1.);
+                if(Sight.Z<0.&&View.Pitch>=-29.&&View.Pitch<=21.&&Range-Limit<=Width&&
+                   Surface&&Parts.Contains(Surface)&&!Surface->IsSimulatingPhysics()) {
+                    const V Tip=G.StrokePoint(1.,1.,Sight)+(Travel+Sight*G.LungeSpeed(1.f))*Peak;
+                    const auto Lip=Trace(G.StrokePoint(1.,0.,Sight),Tip,Width,G.Body);
+                    if(Lip.IsValidBlockingHit()&&Lip.GetComponent()==Surface&&
+                       V::DistSquared(Lip.ImpactPoint,SightHit.ImpactPoint)<=Width*Width) Aim=Sight;
+                }
+            }
         }
     }
     if(View.Pitch<-29||View.Pitch>21) return Orbit()?Aim:View.Vector();
