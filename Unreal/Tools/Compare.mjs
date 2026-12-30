@@ -4,6 +4,18 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2337 • Breaking crest","Windows2327/Surge",2.14,"Windows2337/Surge",2.14,1.56,"Follow the right lip as it folds into the lower sheet. The new crest breaks sooner but still turns quickly into a pale patch."],
+["Windows 2337 • Second crest","Windows2327/Surge",4.18,"Windows2337/Surge",4.18,2.88,"Watch the two sheets meet at 4.63 s. The moving timber still stands out against repeating arches of foam."],
+["Windows 2337 • Jacket and hip","Windows2327/Arrival",4.81,"Windows2337/Arrival",4.81,3.83,"The trailing shoulder looks less pointed at 5.38 and 5.75 seconds. Watch the hips as the runner steps off the kerb."],
+["Windows 2337 • Losing a foreleg","Windows2327/Cover",8.49,"Windows2337/Cover",8.49,1.51,"Track the pole between the fist and the wound. In the new view the second blow is easier to see."],
+["Windows 2337 • Steep recovery","Windows2327/Cover",10.18,"Windows2337/Cover",10.18,1.77,"The high eye clears the canopy. Both fighters still reach the edges of the picture."],
+["Windows 2337 • Entering the market","Windows2327/Breach",3.42,"Windows2337/Breach",3.42,2.02,"Watch the trailing heel as the hip crosses the sill. The camera gets through the awning. Glass still crosses the skin."],
+["Windows 2337 • Taking the shelf","Windows2327/Breach",5.09,"Windows2337/Breach",5.09,2.26,"Follow the stock as the display comes apart. The counter still hides the grip. The two throws take different paths."],
+["Windows 2337 • Rain landing","Windows2327/Controls",10.57,"Windows2337/Controls",10.57,1.4,"Follow the tips into the shoulders. The turn passes the clearance check but the last fold still looks abrupt."],
+["Windows 2337 • Two shoulder hits","Windows2327/MissedShoulder",4.61,"Windows2337/Titan",4.61,4.35,"In the second recording, the shoulder hits the structure at 5.58 and 8.46 s. The corner hides much of the first impact."],
+["Windows 2337 • Wrist catch","Windows2327/Counter",0.28,"Windows2337/Counter",0.28,1.87,"The dodge starts at 0.58 s. Follow the caught wrist through the turn and the release into the road."],
+["Windows 2337 • Under the slab","Windows2327/FailedEscape",9.67,"Windows2337/FailedEscape",9.67,2.38,"The way out depends on where the supports come to rest. Look for the trapped foreleg by the iron and the loose stock."],
+["Windows 2337 • Finding daylight","Windows2327/FailedEscape",28.33,"Windows2337/FailedEscape",28.33,3.54,"The new run reaches daylight and breaks a hydrant. Loose stock pulls the skin out of shape. The player stays compressed in both runs."],
 ["Windows 2327 • Feeding","Windows2314/Opening/Controls",2.81,"Windows2327/Opening/Controls",2.81,2.77,"The last blue feathers survive one frame longer. Watch the folded core rise onto its four feet."],
 ["Windows 2327 • Running off the kerb","Windows2310/Arrival",7.01,"Windows2327/Arrival",7.01,2.65,"Follow the green jacket as the forward boot lands. The knee gives under load. The change to the back of the jacket is hard to see here."],
 ["Windows 2327 • From spray to standing water","Windows2314/Surge",1.14,"Windows2327/Surge",1.14,3.54,"Compare the reflection at the foot of the jet, then the right crest. The new ridge still vanishes into the trough."],

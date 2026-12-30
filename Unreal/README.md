@@ -10,9 +10,11 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2327](Builds/Continuity2327/Windows/Meatbash.exe) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+[Play Windows 2337](Builds/Continuity2337/Windows/Meatbash.exe) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
+
+In [Windows 2337](Evidence/Windows2337), two [breaking waves](Evidence/Windows2337/Surge.mp4) transfer momentum where they meet. Watch the [second blow](Evidence/Windows2337/Cover.mp4) beside the lamp at 9 s. The camera still crops both bodies as they recover. The [giant](Evidence/Windows2337/Titan.mp4) hit the building twice. The masonry is hard to see. [Loose glass](Evidence/Windows2337/Breach.mp4) crossed the skin by up to 4.5 mm. The [collapse](Evidence/Windows2337/FailedEscape.mp4) reached the street but the body stayed compressed. The [playtest notes](Evidence/Fieldwork.md) include all eight reviews and the frame times.
 
 In [Windows 2327](Evidence/Windows2327), falling window frames now catch a shin on the sill and let it pass through the opening. The [cover camera](Evidence/Windows2327/Cover.mp4) pulls back under the awning. The lamp still crosses the second blow. [Compare the shop collapses](Evidence/Continuity.html) to see how the fallen slabs change the escape. The latest run stayed trapped. The [shop throw](Evidence/Windows2327/Breach.mp4) failed three arm clearance checks and the [giant](Evidence/Windows2327/MissedShoulder.mp4) missed the structural hit. [Playtest notes](Evidence/Fieldwork.md) include frame times and the other results.
 
