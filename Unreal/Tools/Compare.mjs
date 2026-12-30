@@ -4,6 +4,16 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2314 • Crossing the sill","Windows2310/Breach",3.21,"Windows2314/Breach",3.21,1.35,"At 3.75 seconds the right ankle stays attached in the new take. The glass still cuts the front leg earlier in the step."],
+["Windows 2314 • Shelf and cabinet","Windows2310/Breach",5.5,"Windows2314/Breach",5.5,1.84,"Compare the throwing hand, the shelf and the cabinet. The foreground blocks the handoff in the second take."],
+["Windows 2314 • Folding wing","Windows2310/Controls",10.68,"Windows2314/Controls",10.68,1.27,"Watch the curb-side sole as the wings fold. The foot lands more squarely in the later turn."],
+["Windows 2314 • Close counter","Windows2310/Counter",0.28,"Windows2314/Counter",0.28,1.6,"Check the wrist catch and the response of the taxi. Its panels still barely react."],
+["Windows 2314 • Bus approach","Windows2310/Counter",7.31,"Windows2314/Counter",7.31,4.59,"The second approach closes sooner. Saffron stays visible alongside the bus while eating."],
+["Windows 2314 • Two bays","Windows2310/Cover",9.6,"Windows2314/Cover",9.6,2.38,"The camera closes too soon. The rival begins leaving the frame earlier in the later take."],
+["Windows 2314 • Giant shoulder","Windows2310/MissedShoulder",5.55,"Windows2314/Titan",5.55,3.37,"The later hit carries 42.2 kJ, but the body blocks the contact on the wall. Watch the far foot at the green shop."],
+["Windows 2314 • Breaking crest","Windows2310/Surge",2.5,"Windows2314/Surge",2.5,2.6,"Compare the curved spray and the thin leading edge as the water hits the street."],
+["Windows 2314 • Caught limb","Windows2310/FailedEscape",23.72,"Windows2314/FailedEscape",23.72,1.45,"Look at the foreleg beside the column. A fold splits into long strips at 24.25 s. This failed the contact check."],
+["Windows 2314 • Return to the road","Windows2310/FailedEscape",25.51,"Windows2314/FailedEscape",25.51,6.42,"Watch the crawl cue, the return to full size, and the first stride outside. The later take reaches the street despite the failed skin check."],
 ["Windows 2310 • Bus fight","Windows2300/Counter",6.91,"Windows2310/Counter",6.91,4.91,"The eye shifts left of the bus. Watch Saffron raise the meal and move toward Boulder."],
 ["Windows 2310 • Wrist catch","Windows2300/Counter",0.44,"Windows2310/Counter",0.44,1.51,"Track the arm through the catch, the pivot and the taxi impact. The bodywork still holds its shape."],
 ["Windows 2310 • Shop entrance","Windows2300/Breach",3.42,"Windows2310/Breach",3.42,1.22,"Follow the right hind ankle at the threshold. In the later recording it jumps from loose glass to the floor and stretches the skin."],

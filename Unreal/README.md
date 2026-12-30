@@ -10,9 +10,19 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2310](Builds/Continuity2310/Windows/Meatbash.exe) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+[Play Windows 2314](Builds/Continuity2314/Windows/Meatbash.exe) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
+
+In [Windows 2314](Evidence/Windows2314), a trailing foot now returns at the leg’s working speed. Lock-on turns depend on the weight and grip under the feet. A new rival can reuse the same skin without inheriting the last rival’s footing. [Start small](Evidence/Windows2314/Opening/Controls.mp4) or [watch a running jump](Evidence/Windows2314/Controls.mp4).
+
+[The new collapse recording](Evidence/Windows2314/FailedEscape.mp4) shows a successful escape at 28 seconds. It failed the skin check because a foreleg stretched against the column at 24.25 s. [The shop](Evidence/Windows2314/Breach.mp4) still has contact errors around loose glass, and [the awning](Evidence/Windows2314/Cover.mp4) hides the rival late in the fight.
+
+All seven core checks and five earlier saves passed. The street averaged 36.53 FPS at 1440 × 810. Floodwater averaged 28.68 FPS and the active collapse averaged 18.76 FPS. See the [test notes](Evidence/Fieldwork.md) for timings and the remaining failures.
+
+### Windows 2310
+
+[Play Windows 2310](Builds/Continuity2310/Windows/Meatbash.exe)
 
 In the [bus fight](Evidence/Windows2310/Counter.mp4), the camera now moves around the bus so you can see Saffron after the throw. The [shop cabinet](Evidence/Windows2310/Breach.mp4) is easier to follow through the rebound. The right hind ankle still jumps across the threshold. In [cover](Evidence/Windows2310/Cover.mp4), the awning forces the camera too close. The [giant](Evidence/Windows2310/MissedShoulder.mp4) missed the shoulder strike and the [escape attempt](Evidence/Windows2310/FailedEscape.mp4) ended under the rubble.
 
