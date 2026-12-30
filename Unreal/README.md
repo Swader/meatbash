@@ -10,11 +10,19 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2280](Builds/Continuity2280/Windows/Meatbash.exe) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+[Play Windows 2300](Builds/Continuity2300/Windows/Meatbash.exe) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
 
-The arm carries small objects farther from the chest. A foot can now slide along two moving panes, and a passing shin can knock loose flesh away. The trapped camera looks for a clear shoulder past a detached leg. Spray follows the breaking wave as its mesh changes detail. The [playtest notes](Evidence/Fieldwork.md) include the contact tests and footage.
+A gliding creature’s wing tips keep falling when the forefeet stop the chest. While crawling, the ankle reacts to chipped columns, loose steel and folded canvas. A pane that crosses a planted shin can now take a hit without dragging the foot. The giant camera looks past fire escapes for the lower edge of a collision. [The test notes](Evidence/Fieldwork.md) cover the remaining clipping and camera problems.
+
+All seven [packaged checks](Evidence/Windows2300) and five older saves passed. The first 1440 × 810 runs averaged [36.09 FPS on the street](Evidence/Windows2300/PackageProfile.log), [30.59 FPS in floodwater](Evidence/Windows2300/PackageSurgeProfile.log) and [18.26 FPS during collapse](Evidence/Windows2300/PackageStress.log). Collapse remains slow, with the worst frame taking 80.67 ms.
+
+The [shop recording](Evidence/Windows2300/Breach.mp4) failed skin clearance on seven loose panes. In the [collapse recording](Evidence/Windows2300/FailedEscape.mp4) the player was still trapped at 32 seconds. [Compare the two escape attempts](Evidence/Continuity.html) to see how the debris settled.
+
+### Windows 2280
+
+[Play Windows 2280](Builds/Continuity2280/Windows/Meatbash.exe). The arm carries small objects farther from the chest. A foot can now slide along two moving panes, and a passing shin can knock loose flesh away. The trapped camera looks for a clear shoulder past a detached leg. Spray follows the breaking wave as its mesh changes detail. The [playtest notes](Evidence/Fieldwork.md) include the contact tests and footage.
 
 All seven packaged checks and five earlier save formats passed. The first 1440 × 810 runs averaged [36.70 FPS on the street](Evidence/Windows2280/PackageProfile.log), [30.84 FPS in floodwater](Evidence/Windows2280/PackageSurgeProfile.log) and [17.47 FPS during collapse](Evidence/Windows2280/PackageStress.log). Across four [collapse repeats](Evidence/Windows2280/StressPairs.json) per build, median run speed was 19.09 FPS for 2280 and 18.68 FPS for 2250. The slowest 2280 repeat averaged 17.20 FPS. The [shop](Evidence/Windows2280/Breach.mp4) still has glass crossings and the [shield replay](Evidence/Windows2280/FailedPaw.mp4#t=10.28) still loses the player behind the awning.
 

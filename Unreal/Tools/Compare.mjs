@@ -4,6 +4,19 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2300 • Taxi counter","Windows2280/Counter",0.44,"Windows2300/Counter",0.44,1.51,"Track the dodge at 0.58 s and wrist catch at 0.71 s. The rival hits the taxi at 1.20 s."],
+["Windows 2300 • Bus screen","Windows2280/Counter",7.23,"Windows2300/Counter",7.23,4.58,"Follow the change in visibility as the bus crosses the line to the rival."],
+["Windows 2300 • Failed escape","Windows2280/FailedEscape",25.85,"Windows2300/FailedEscape",25.85,5.98,"The earlier run gets outside. The later one reaches a narrow gap in the brickwork and remains compressed."],
+["Windows 2300 • Compressed under the slab","Windows2280/FailedEscape",17.1,"Windows2300/FailedEscape",17.1,3.8,"The debris lands differently in each run. Compare the clearances over the back and around the feet."],
+["Windows 2300 • Shelves and falling slabs","Windows2280/FailedEscape",4.35,"Windows2300/FailedEscape",4.35,3.73,"Follow the dust, the falling deck and the groceries as the camera moves into the rubble."],
+["Windows 2300 • Shoulder and sill","Windows2291/Titan",5.75,"Windows2300/Titan",6.04,2.77,"The parapet clears the strike in the newer run. The shoulder itself still hides the break."],
+["Windows 2300 • Wing recovery","Windows2280/Controls",10.29,"Windows2300/Controls",10.29,1.68,"Watch the outer tips over the wet curb as the chest comes to a stop. The last part of the fold is still abrupt."],
+["Windows 2300 • Through the glass","Windows2280/Breach",1.14,"Windows2300/Breach",1.14,2.77,"Compare the reflection across the left and right edges of the break. Several thin pieces still cross the skin."],
+["Windows 2300 • The cabinet","Windows2280/Breach",5.26,"Windows2300/Breach",5.26,1.8,"Follow the grip past the window post through release. The carrier obscures the first impact."],
+["Windows 2300 • Shield and lamp","Windows2280/FailedPaw",7.36,"Windows2300/Cover",7.36,2.17,"Watch the shield give way. A lamp passes in front of the follow-up."],
+["Windows 2300 • Losing the target","Windows2280/FailedPaw",9.72,"Windows2300/Cover",9.72,2.23,"The street is visible, but watch the other fighter leave the top of the frame."],
+["Windows 2300 • Crest detail","Windows2280/Surge",2.4,"Windows2300/Surge",2.4,2.52,"Follow the rolling water between the floating beams as the first lip breaks and another rises."],
+["Windows 2300 • Turning on the run","Windows2280/Arrival",7.94,"Windows2300/Arrival",7.94,3.33,"Watch the runner step off the curb, then turn his head as the second pedestrian enters."],
 ["Windows 2280 • Outside the shop","Windows2250/Breach",4.98,"Windows2280/Breach",4.98,2.77,"Track the shelf as it sheds stock. The small item picked up next is dropped as cover."],
 ["Windows 2280 • Awning obstruction","Windows2250/FailedPaw",8.9,"Windows2280/FailedPaw",8.9,3.04,"Follow the camera after the shield breaks. It still loses the fight under the awning."],
 ["Windows 2280 • Dust and falling glass","Windows2250/FailedEscape",4.95,"Windows2280/FailedEscape",4.95,3.28,"Watch the storefront and the leading edge of the dust. Debris takes a different path in each run."],
