@@ -4,6 +4,23 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2362 • A shorter shoulder turn","Windows2358/Controls",10.79,"Windows2362/Controls",10.79,1.18,"Follow the curb at the bottom of the frame. The camera returns in six steps. Both tips still fold away in a few frames."],
+["Windows 2362 • The fractured pane","Windows2358/Breach",1.14,"Windows2362/UnverifiedThrow",1.14,1.26,"Follow the reflections as the pane separates. The pieces retain the fine surface detail, but a bright outline still marks each edge."],
+["Windows 2362 • An interrupted punch","Windows2358/Breach",3.1,"Windows2362/UnverifiedThrow",3.1,1.75,"On the right the second punch hits an offcut before it reaches the cabinet. The cabinet stays bolted. The hand raises a piece of glass."],
+["Windows 2362 • What is in the hand","Windows2358/Breach",5.45,"Windows2362/UnverifiedThrow",5.45,2.77,"The rack tilts and spills stock on the left. The hand holds a second shard on the right. Watch the pickup prompt as the camera backs out."],
+["Windows 2362 • Foam at the trough","Windows2358/Surge",2.32,"Windows2362/Surge",2.32,1.42,"Follow the right lip as the wave breaks. It fades at the same time in both runs despite the new check for exposed water."],
+["Windows 2362 • Floating beams","Windows2358/Surge",5.1,"Windows2362/Surge",5.1,1.98,"The beams separate and turn with the current. Their exposed ends appear dry almost immediately."],
+["Windows 2362 • On the way down","Windows2358/FailedEscape",2.32,"Windows2362/FailedEscape",2.32,1.75,"The failing support is difficult to see. Watch how the dust and camera movement obscure the contact."],
+["Windows 2362 • Inside the aisle","Windows2358/FailedEscape",5.36,"Windows2362/FailedEscape",5.36,2.71,"The slab hits the shelving. Loose groceries fly past the camera and land around the player."],
+["Windows 2362 • Under the wall","Windows2358/FailedEscape",18.29,"Windows2362/FailedEscape",18.29,1.93,"The two falls leave different injuries. The skin stretches less along individual edges on the right, but the torso spreads into a sheet."],
+["Windows 2362 • Searching for an exit","Windows2358/FailedEscape",25,"Windows2362/FailedEscape",25,6.91,"The prompts change as the rubble shifts. The player remains trapped in both attempts."],
+["Windows 2362 • Turning the wrist","Windows2358/FailedPan",0.46,"Windows2362/Counter",0.46,1.69,"The wrist releases at the same angle and speed. Follow the spray as the opponent slides into the taxi."],
+["Windows 2362 • Foot on debris","Windows2358/FailedPan",5.92,"Windows2362/Counter",5.92,1.03,"The flap seen on the left flank at 6.4 seconds is absent in the new view. The debris and feet land differently."],
+["Windows 2362 • Defending under canvas","Windows2358/Cover",7.36,"Windows2362/Cover",7.36,2.07,"The first blow breaks the shield. The second catches a foreleg. The lamp passes close to the hand."],
+["Windows 2362 • Framing the recovery","Windows2358/Cover",9.75,"Windows2362/Cover",9.75,2.18,"Both fighters reach opposite edges of the screen and stay there through the end of the fight."],
+["Windows 2362 • Street corner at giant scale","Windows2358/MissedShoulder",2.32,"Windows2362/Titan",3.56,1.52,"The shoulder hits the structure on the right. From behind the body the point of contact is difficult to see."],
+["Windows 2362 • Across the lane","Windows2358/MissedShoulder",5.15,"Windows2362/Titan",5.15,3.54,"The outside foot appears to hang beside the shop as the giant crosses the street."],
+["Windows 2362 • Leaving the curb","Windows2358/Arrival",7.55,"Windows2362/Arrival",7.55,1.42,"Watch the shoe clear the curb and the knee absorb the step. The hips rise quickly on landing."],
 ["Windows 2358 • Second strike","Windows2352/Cover",8.44,"Windows2358/Cover",8.44,1.3,"Both bodies clear the lamp during the second blow in the new run. Watch the narrow strip between the wrist and the shoulder."],
 ["Windows 2358 • Recovering under canvas","Windows2352/Cover",9.75,"Windows2358/Cover",9.75,2.18,"The view stays wider for longer, then the rival reaches the top and the striped edge masks the player’s feet."],
 ["Windows 2358 • The broken pane","Windows2352/Breach",1.17,"Windows2358/Breach",1.17,1.03,"The crack starts behind the pedestrian. Try to follow one bright piece as it turns against the shelves."],

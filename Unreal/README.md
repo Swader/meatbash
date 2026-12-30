@@ -10,19 +10,19 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2358](Builds/Continuity2358/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+[Play Windows 2362](Builds/Continuity2362/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
-Open the newest complete `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2358 writes save format 037. Keep a separate copy of older saves.
+Open the newest complete `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2362 writes save format 037. Keep a separate copy of older saves.
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
 
-### Windows 2358 results
+### Windows 2362 results
 
-[Play Windows 2352](Builds/Continuity2352/Windows/Meatbash.exe) for the previous comparison. The new [shop entry](Evidence/Windows2358/Breach.mp4) failed clearance with 43 crossings against loose glass, up to 4.5 mm deep. The earlier capture had none. The [collapse](Evidence/Windows2358/FailedEscape.mp4) ended pinned. A skin edge stretched by an extra 66.76 cm at 18.67 s. [The giant](Evidence/Windows2358/MissedShoulder.mp4) missed the structural break.
+[Play Windows 2358](Builds/Continuity2358/Windows/Meatbash.exe) for the previous comparison. In [the landing](Evidence/Windows2362/Controls.mp4) the camera now moves 10.3 cm across the shoulder at frame 275, down from 39.8 cm. The wing tips still fold away too quickly. [The counter](Evidence/Windows2362/Counter.mp4) passed the skin check this time. The [shield fight](Evidence/Windows2362/Cover.mp4) still crops both fighters on recovery.
 
-In the [shield fight](Evidence/Windows2358/Cover.mp4), the lamp stays clear of the second blow. The rival still reaches the top of the frame on recovery. [The glide](Evidence/Windows2358/Controls.mp4) cleared the moving surfaces across 288 poses. The tips still fold away in four frames. Watch the [runner](Evidence/Windows2358/Arrival.mp4) plant on the kerb, the [crest](Evidence/Windows2358/Surge.mp4) meet the trough and the [wrist catch](Evidence/Windows2358/FailedPan.mp4) beside the taxi. That counter failed the skin check in frame 154.
+In [the shop](Evidence/Windows2362/UnverifiedThrow.mp4) an offcut intercepted the second punch. The hand lifted glass instead of a cabinet. The [collapse](Evidence/Windows2362/FailedEscape.mp4) left the player trapped. At 18.5 seconds the torso spreads into a sheet. The [giant](Evidence/Windows2362/Titan.mp4) hit the building at 3.89 seconds, but the contact is hard to see. Watch [the runner](Evidence/Windows2362/Arrival.mp4) step off the curb and [the flood](Evidence/Windows2362/Surge.mp4) carry the beams.
 
-All seven packaged checks and five earlier save tests passed. At 1440 × 810 the street averaged **36.93 FPS**, the flood **31.07 FPS** and the collapse **17.74 FPS**. The previous collapse averaged 20.70 FPS. The runs broke 99 spans each but left the player with different injuries and mass. Recordings use a fixed 24 Hz step. See [Fieldwork](Evidence/Fieldwork.md) for timings, failed checks and reviews by build.
+All seven packaged checks and five earlier saves passed. At 1440 × 810 the street averaged **36.37 FPS**, the flood **29.07 FPS** and the collapse **19.29 FPS**. The collapse broke 94 spans versus 99 in the earlier run. Recordings use a fixed 24 Hz step. See [Fieldwork](Evidence/Fieldwork.md) for timings, failed checks and reviews by build.
 
 ### Movement and combat
 
