@@ -4563,7 +4563,13 @@ void FFlood::PrintCrests(bool Breached)
                 const double Along=FMath::Min(1.,Gap/FMath::Min(Pitch,Reach));
                 return Wing*FMath::Max(0.,1.-Gap*Along*(2.-Along)/Reach);
             };
-            const double Want=FMath::FloorToDouble(Peak*Profile(Length));
+            // Centre the entrained air on the moving strip. A parabola of
+            // half-width 3L/4 integrates to L and has one distinct peak.
+            // Match the flank of the falling film before balancing air.
+            const double Wet=FMath::Max(0.,1.-FMath::Square(Gap/(.75*Length)));
+            const double Head=FMath::Lerp(1.,double(Lip.Inlet[Across>0.?1:0].Head),
+                FMath::SmoothStep(0.,1.,FMath::Abs(Across)/Lip.HalfWidth));
+            const double Want=FMath::FloorToDouble(Peak*Head*Wet);
             // The incident front sets the extent of the rise. The
             // remaining dose has already set its height.
             if(Height>0.&&Gap<Span) {

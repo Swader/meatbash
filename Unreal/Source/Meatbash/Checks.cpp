@@ -15867,6 +15867,10 @@ void FStreet::Verify(bool Write)
                         Lens.Equals(Rot(WalkView.Pitch+3.,5.,0.),.0001)&&DeckAim.GetComponent()==BearingDeck&&
                         SightAim(WalkRoot).Equals((DeckAim.ImpactPoint-WalkRoot).GetSafeNormal(),.001),
                         TEXT("The Colossus sees across the far shoulder and the mouse still aims at the deck under the lens centre"));
+                    extern bool CheckTitanLanding(FStreet&,UPrimitiveComponent*);
+                    if(StandingKg==32000.f)
+                        Require(CheckTitanLanding(*this,BearingDeck),
+                            TEXT("A giant can see the loaded sill past the end of the fire escape at unchanged aim"));
                     // The last planted forepaw lies just inside the projected
                     // shoulder. A narrow roof can block the lower sightline
                     // without touching the camera boom itself.
@@ -32368,6 +32372,85 @@ void FStreet::Verify(bool Write)
             RigidReceivers.Remove(Player.Body);
             Player.Body->DestroyComponent();
         }
+        // A forefoot arrests a falling core before the next wing step.
+        // Compare the same free edge with and without a loaded tread.
+        for(int WingHz:{24,120}) {
+            TGuardValue<FCreature> SaveGlider(Player,FCreature{});
+            auto PriorWeb=MakeUnique<FWeb>(Web);
+            Web=FWeb{};
+            const float WingDt=1.f/WingHz;
+            const V WingTop=Up*18000.;
+            auto* WingDeck=PrepareShape(TEXT("Cube"),TEXT("cement"),WingTop-Up*10.,
+                V(960.,960.,20.),Rot::ZeroRotator);
+            Solid(WingDeck,false);
+            Player.Mass=100.f;
+            Player.Energy=2.f;
+            Player.Facing=V::ForwardVector;
+            Spawn(Player,WingTop+Up*(1.074*Player.FreeRadius()),0);
+            Animate(Player,WingDt);
+            auto WingTreads=Player.Plants;
+            int WingSupports=0;
+            for(auto& Leg:WingTreads) if(Leg.Index>=6&&Leg.Index<=7&&Leg.Floor.Get()==WingDeck) {
+                Leg.NormalForce=118960.;
+                ++WingSupports;
+            }
+            for(int j=0;j<WingHz/3;++j) Membrane(OpenWings,WingDt,false);
+            Player.LandingLoad=.3f;
+            Player.Plants=WingTreads;
+            for(int j=0;j<WingHz/12;++j) Membrane(FInputFrame{},WingDt,true);
+            auto LagWeb=MakeUnique<FWeb>(Web);
+            Player.Body->SetPhysicsLinearVelocity(Up*30.1);
+            const double PaidFall=FMath::Min(211.9,WingSupports*118960.*WingDt/Player.Body->GetMass());
+            double WingError=0.,TipDebt=DBL_MAX;
+            for(int WingCase:{0,1,2}) {
+                Web=*LagWeb;
+                Player.Plants=WingTreads;
+                Player.LandingLoad=.3f;
+                Player.LastSpeed=Up*(WingCase==1?10.:-211.9);
+                if(!WingCase) for(auto& Leg:Player.Plants) Leg.NormalForce=0.;
+                Animate(Player,WingDt);
+                for(int k=0;k<FWeb::Total;++k) {
+                    const V LagChange=LagWeb->Speed[k]-Web.Speed[k];
+                    const int Spoke=k%FWeb::Steps;
+                    if(WingCase<2||!Spoke) WingError=FMath::Max(WingError,LagChange.Size());
+                    else {
+                        WingError=FMath::Max3(WingError,LagChange.Size2D(),LagChange.Z-PaidFall);
+                        if(Spoke==FWeb::Steps-1) TipDebt=FMath::Min(TipDebt,LagChange.Z);
+                    }
+                }
+            }
+            // Run an identical 1/24 s return from each velocity field.
+            // Compare the actual skin after the rib spring and sweeps.
+            auto BrakedWeb=MakeUnique<FWeb>(Web);
+            const auto& WingScan=LoadScan(Player.Anatomy)[0];
+            TArray<V> ColdPose;
+            double FallCm[2]{},DrawMatch=0.;
+            for(int Pass=0;Pass<2;++Pass) {
+                Web=Pass?*BrakedWeb:*LagWeb;
+                for(int j=0;j<WingHz/24;++j) Membrane(FInputFrame{},WingDt,true);
+                Player.Pose=WingScan.P;
+                Web.Spread(Player,WingScan);
+                if(!Pass) {ColdPose=Player.Pose;DrawMatch=Web.Opening;continue;}
+                DrawMatch-=Web.Opening;
+                for(int i=0;i<WingScan.P.Num();++i) {
+                    const V Site=WingScan.P[i];
+                    if(Site.Z<1.17||FMath::Abs(Site.Y)<.45||Site.X>.52) continue;
+                    double& WingFall=FallCm[Site.Y>0.];
+                    WingFall=FMath::Max(WingFall,Player.Hide->GetComponentTransform().TransformVector(ColdPose[i]-Player.Pose[i]).Z);
+                }
+            }
+            UE_LOG(LogTemp,Display,TEXT("Sail arrest %d Hz supports %d draw %.4f paid %.3f carried %.3f error %.5f sleeve %.3f %.3f cm"),
+                WingHz,WingSupports,LagWeb->Opening,PaidFall,TipDebt,WingError,FallCm[0],FallCm[1]);
+            Require(WingSupports==2&&LagWeb->Opening>.7f&&LagWeb->Opening<1.f&&TipDebt>.5*PaidFall&&
+                WingError<.001&&DrawMatch==0.&&FMath::Min(FallCm[0],FallCm[1])>.1,
+                TEXT("A stopped descent carries the exposed tips and skin down without moving the sewn roots or changing the draw"));
+            Web=*PriorWeb;
+            for(auto* Member:{Player.Hide,Player.Legs,Player.Ribbons,Player.Tendon,Player.Fibres}) Member->DestroyComponent();
+            RigidReceivers.Remove(Player.Body);
+            Player.Body->DestroyComponent();
+            RigidReceivers.Remove(WingDeck);
+            WingDeck->DestroyComponent();
+        }
         // Bank a fully opened Strider into opposite crosswinds. The
         // sternum stays under the common first fold as the body rolls.
         // Measure the rendered membrane and mantle, not the goal poses.
@@ -46354,6 +46437,48 @@ void FStreet::Verify(bool Write)
                 Require(AwnCut&&AwnLane&&AwnClear&&AwnPeak<=AwnStep+.01,
                     TEXT("A braked lock keeps its swept step beside the canvas when both fighters fit along the street"));
             }
+            // Later in the same crossing the real eye is beside the horizontal
+            // arm. Carrying it with the player puts the probe inside the iron.
+            AwnBay.Center.X+=249.;
+            AwnBay.UV.B=2.f;
+            auto* AwnNeighbour=AwningMesh(AwnBay);
+            AwnRig->Solid(AwnNeighbour,false);
+            const V AwnBarRoot=AwnBase+V(1389.59,726.84,95.10),AwnBarFoe=AwnBase+V(1420.12,296.76,99.74);
+            const V AwnBarEye=AwnBase+V(1204.03,614.40,556.88),AwnBarMove(2.,.5,-.07);
+            const V AwnCarried=AwnBarEye+AwnBarMove;
+            AwnRig->Player.Body->SetWorldLocation(AwnBarRoot,false,nullptr,ETeleportType::TeleportPhysics);
+            AwnRig->Rival.Body->SetWorldLocation(AwnBarFoe,false,nullptr,ETeleportType::TeleportPhysics);
+            AwnRig->Camera=AwnBarEye;
+            AwnRig->Lens=Rot(-76.,274.413,0.);
+            AwnRig->OrbitTrim=64.;
+            AwnRig->ArmFraction=1.;
+            const Rot AwnRequest(-12.,274.22,0.);
+            AwnRig->View=AwnRequest;
+            AwnRig->LockBearing=AwnRequest.Yaw;
+            FHitResult AwnCross;
+            const bool AwnBarHit=World->SweepSingleByChannel(AwnCross,AwnBarEye,AwnCarried,FQuat::Identity,ECC_Camera,AwnBall,AwnRay)&&
+                !AwnCross.bStartPenetrating&&AwnCross.GetComponent()==AwnArm&&
+                World->OverlapBlockingTestByChannel(AwnCarried,FQuat::Identity,ECC_Camera,AwnBall,AwnRay);
+            auto AwnVisible=[&](V AwnTestAt,Rot AwnTestAim) {
+                const double AwnTestWidth=FMath::Tan(FMath::DegreesToRadians(.5*StreetLens::OrbitFOV(AwnTestAim.UnrotateVector(AwnBarRoot-AwnTestAt),AwnR)));
+                for(V AwnTestCentre:{AwnBarRoot,AwnBarFoe}) {
+                    const V AwnTestLocal=AwnTestAim.UnrotateVector(AwnTestCentre-AwnTestAt);
+                    if(FMath::Max(FMath::Abs(AwnTestLocal.Y),FMath::Abs(AwnTestLocal.Z)*16./9.)>=AwnTestWidth*AwnTestLocal.X||
+                       World->LineTraceTestByChannel(AwnTestAt,AwnTestCentre,ECC_Visibility,AwnRay)) return false;
+                }
+                return !World->SweepTestByChannel(AwnBarEye,AwnTestAt,FQuat::Identity,ECC_Camera,AwnBall,AwnRay);
+            };
+            const V AwnEscape=AwnCarried+V(-1.,-1.,0.).GetSafeNormal()*AwnStep;
+            const bool AwnRoute=AwnVisible(AwnEscape,Rot(-76.,AwnRequest.Yaw,0.))&&
+                !World->SweepTestByChannel(AwnBarRoot-Up*(.49*AwnR),AwnEscape,FQuat::Identity,ECC_Camera,AwnSight,AwnRay);
+            AwnRig->OrbitCamera(AwnDt,536.,AwnBarMove);
+            const double AwnTravel=V::Distance(AwnCarried,AwnRig->Camera);
+            const bool AwnKept=AwnVisible(AwnRig->Camera,AwnRig->Lens);
+            UE_LOG(LogTemp,Display,TEXT("Canopy bar hit %d lane %d kept %d step %.2f limit %.2f eye %s"),
+                int(AwnBarHit),int(AwnRoute),int(AwnKept),AwnTravel,AwnStep,*(AwnRig->Camera-AwnBase).ToCompactString());
+            Require(AwnBarHit&&AwnRoute&&AwnKept&&AwnTravel<=AwnStep+.01&&AwnRig->Targeting()&&AwnRig->View.Equals(AwnRequest,.001),
+                TEXT("A clear eye beside the lamp keeps both fighters in view when body motion alone overlaps the crossbar"));
+            AwnNeighbour->DestroyComponent();
             AwnArm->DestroyComponent();
             AwnRig->LampMasts->DestroyComponent();
             AwnShade->DestroyComponent();
@@ -55866,6 +55991,87 @@ void FStreet::Verify(bool Write)
                     TestArm.Hide->SetProcMeshSection(0,LastToe);
                     FanRig->Remove(TornRail);
                 }
+                // A fallen fork can already cross the centre of a giant
+                // heel face while every corner is clear. Slide a real
+                // tapered stem along its length, then test release and cap.
+                {
+                    ++FanRig->Frame;
+                    FPart BoughPart;
+                    BoughPart.Kind=FPart::Loose;BoughPart.Finish=TEXT("bough");
+                    BoughPart.Site=-5;BoughPart.TreeForks=128;
+                    BoughPart.Size=V(16.,28.,14.);BoughPart.BulkDensity=FPart::GreenWoodDensity;
+                    BoughPart.Center=MastSeat;
+                    auto* BoughBody=FanRig->Add(BoughPart);
+                    const auto* BoughSection=CastChecked<Skin>(BoughBody)->GetProcMeshSection(0);
+                    if(!BoughSection||BoughSection->ProcVertexBuffer.Num()<22)
+                        Require(false,TEXT("The fallen fork retains both eleven-sided cut rings"));
+                    else {
+                        V BoughBase=V::ZeroVector,BoughElbow=V::ZeroVector;
+                        for(int k=0;k<11;++k) {
+                            BoughBase+=BoughSection->ProcVertexBuffer[k*2].Position/11.;
+                            BoughElbow+=BoughSection->ProcVertexBuffer[k*2+1].Position/11.;
+                        }
+                        const V BoughAxis=MastTilt.RotateVector(Up);
+                        const FQuat BoughTurn=FQuat::FindBetweenNormals((BoughElbow-BoughBase).GetSafeNormal(),BoughAxis);
+                        const V BoughSeat=MastSeat-BoughTurn.RotateVector(FMath::Lerp(BoughBase,BoughElbow,.35));
+                        BoughBody->SetWorldLocationAndRotation(BoughSeat-BoughAxis*5.,BoughTurn,false,nullptr,ETeleportType::TeleportPhysics);
+                        FanRig->CaptureRelease(MakeArrayView(&BoughBody,1));
+                        BoughBody->SetWorldLocation(BoughSeat,false,nullptr,ETeleportType::TeleportPhysics);
+                        FanRig->ReadReceivers();
+                        const auto& BoughTrack=FanRig->RigidReceivers.FindChecked(BoughBody);
+                        const auto BoughPaid=BoughTrack.ShaftPaid;
+                        const FTransform BoughAnkle=TestArm.Pads[3].Joint,BoughFrame=TestArm.Hide->GetComponentTransform();
+                        const V BoughFace[]={V(-20.,-14.,0.),V(20.,-14.,0.),V(0.,23.,0.)};
+                        FScan BoughPatch;
+                        BoughPatch.Index={0,1,2};
+                        BoughPatch.Bones.Init(FColor(12,0,0,0),3);
+                        BoughPatch.Weights.Init(FColor(255,0,0,0),3);
+                        for(V BoughPointCm:BoughFace) BoughPatch.P.Add(BoughPointCm/600.);
+                        BoughPatch.BindFans({0,1,2});
+                        BoughPatch.BindSweeps();
+                        for(int BoughCase=0;BoughCase<3;++BoughCase) {
+                            const V BoughHeight=BoughCase==2?-Up*(.35*V::Dist(BoughBase,BoughElbow)+18.):V::ZeroVector;
+                            const V BoughFree=BoughCase==1?V(0.,40.,0.):V::ZeroVector;
+                            FProcMeshSection BoughSkin=LastToe;
+                            BoughSkin.SectionLocalBox=FBox(ForceInit);
+                            for(int k=0;k<3;++k) {
+                                BoughSkin.ProcVertexBuffer[k].Position=(BoughFace[k]+BoughHeight)/600.;
+                                BoughSkin.SectionLocalBox+=BoughSkin.ProcVertexBuffer[k].Position;
+                                TestArm.Pose[k]=(BoughFace[k]+BoughHeight+BoughFree)/600.;
+                            }
+                            TestArm.Hide->SetProcMeshSection(0,BoughSkin);
+                            TestArm.SlideHide(*FanRig,BoughPatch,BoughFrame);
+                            double BoughOld=0.,BoughRaw=0.,BoughFinal=0.,BoughDrift=0.,BoughGap=DBL_MAX;
+                            int BoughHulls=0;
+                            VisitContactHulls(BoughBody->BodyInstance,[&](const auto& Hull,const FTransform& BoughCutFrame,const FBox&) {
+                                ++BoughHulls;
+                                V BoughInitial[3],BoughAim[3],BoughSeated[3],BoughCutWitness;
+                                Chaos::FVec3 BoughCutAxis;
+                                for(int k=0;k<3;++k) {
+                                    const V BoughCutStart=BoughFrame.TransformPosition(BoughSkin.ProcVertexBuffer[k].Position);
+                                    BoughInitial[k]=BoughCutFrame.InverseTransformPosition(BoughCutStart+BoughAxis*5.);
+                                    BoughAim[k]=BoughCutFrame.InverseTransformPosition(BoughCutStart+MastTilt.RotateVector(BoughFree));
+                                    BoughSeated[k]=BoughCutFrame.InverseTransformPosition(BoughFrame.TransformPosition(TestArm.Pose[k]));
+                                    BoughGap=FMath::Min(BoughGap,Hull.PhiWithNormal(BoughInitial[k],BoughCutAxis));
+                                    BoughGap=FMath::Min(BoughGap,Hull.PhiWithNormal(BoughAim[k],BoughCutAxis));
+                                    BoughDrift=FMath::Max(BoughDrift,V::Dist(BoughAim[k],BoughSeated[k]));
+                                }
+                                BoughOld=ProbeTriangle(Hull,BoughInitial[0],BoughInitial[1],BoughInitial[2],BoughCutWitness,BoughOld);
+                                BoughRaw=ProbeTriangle(Hull,BoughAim[0],BoughAim[1],BoughAim[2],BoughCutWitness,BoughRaw);
+                                BoughFinal=ProbeTriangle(Hull,BoughSeated[0],BoughSeated[1],BoughSeated[2],BoughCutWitness,BoughFinal);
+                            });
+                            UE_LOG(LogTemp,Display,TEXT("Bough heel %d hulls %d corner %.4f prior %.5f free %.5f held %.5f shift %.4f cm"),
+                                BoughCase,BoughHulls,BoughGap,BoughOld,BoughRaw,BoughFinal,BoughDrift);
+                            Require(BoughTrack.Continuous&&BoughHulls==4&&BoughGap>.25&&
+                                (BoughCase==2?BoughOld<.01:BoughOld>6.)&&(BoughCase?BoughRaw<.01:BoughRaw>6.)&&
+                                BoughFinal<.01&&BoughDrift<(BoughCase?.001:40.)&&BoughTrack.ShaftPaid==BoughPaid&&
+                                TestArm.Pads[3].Joint.Equals(BoughAnkle),
+                                TEXT("A tapered fork releases a pierced heel locally without dragging a clear face, carrying the ankle or paying twice"));
+                        }
+                        TestArm.Hide->SetProcMeshSection(0,LastToe);
+                    }
+                    FanRig->Remove(BoughBody);
+                }
                 // The rail can sweep a patch between the sampled shin points.
                 // All three vertices miss. Only the finite body can take load.
                 for(int RailCaseNo=0;RailCaseNo<5;++RailCaseNo) {
@@ -56779,10 +56985,13 @@ void FStreet::Verify(bool Write)
                     TEXT("The printed foot stops at a cabinet tray and passes through open lanes while crawling or standing"));
                 extern bool CheckCrawlShoe(FStreet&,V);
                 Require(CheckCrawlShoe(*FanRig,TestBase+Up*2300.),
-                    TEXT("A crawling paw clears a loose concrete shoe in either box basis and leaves a missed or withdrawing block alone"));
-                extern bool CheckCrawlShin(FStreet&,V);
-                Require(CheckCrawlShin(*FanRig,TestBase+Up*2300.),
-                    TEXT("A crawling shin yields to a falling beam above the free sole and clears its finite end"));
+                    TEXT("The crawling paw clears either shoe orientation and both sections of a chipped column, leaving gaps and withdrawing blocks free"));
+                bool HindCuff=false;
+                extern bool CheckCrawlShin(FStreet&,V,bool&);
+                Require(CheckCrawlShin(*FanRig,TestBase+Up*2300.,HindCuff),
+                    TEXT("A beam catches the folded cuff and a loose pane hits either shin without dragging a planted foot"));
+                Require(HindCuff,
+                    TEXT("A supported crawling ankle clears an advancing cement edge above the sole and stays put beyond its rim"));
                 extern bool CheckRailSweep(FStreet&,V);
                 Require(CheckRailSweep(*FanRig,TestBase+Up*2300.),
                     TEXT("The outer toe and shin steer together around a loose upright and release above its end"));

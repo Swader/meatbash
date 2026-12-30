@@ -410,11 +410,13 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
         const V Front=Bound.GetForwardVector();
         const V Seam=FQuat::FindBetweenNormals(SleeveAxis[Link],Ray).GetForwardVector();
         Unroll[Link]=FMath::Atan2((Front^Seam)|Ray,Front|Seam);
-        // Untwisting the elbow also cancels the shared turn of the ribs.
-        // Leave that component in the cap sewn to the chest.
+        // The sewn end swings from the leaning chest. Turning about the
+        // rest axis alone loses that frame when the elbow swings back.
         if(Detailed&&(Link==3||Link==7)&&(!H.Down||H.AtImpact.IsValidIndex(0))) {
             const FQuat Chest=(H.Down?H.AtImpact[0]:Pose[0]).GetRotation();
-            CapTwist[Link]=Chest.GetTwistAngle(SleeveAxis[Link]);
+            const FQuat Swing=FQuat::FindBetweenNormals(Chest.RotateVector(SleeveAxis[Link]),Ray);
+            const V SewnFront=Swing.RotateVector(Chest.GetForwardVector());
+            CapTwist[Link]=FMath::Atan2((Seam^SewnFront)|Ray,Seam|SewnFront);
         }
     }
     for(int b=0;b<2;++b) {
@@ -3457,6 +3459,28 @@ bool FStreet::CheckSprint()
                     const double DrivenTurn=PanelYaw(1,1)-PanelYaw(1,0);
                     CoatWring=FMath::Max(CoatWring,FMath::Abs(DrivenTurn-SewnTurn));
                     for(int SideId:{0,1}) CuffDrive=FMath::Min(CuffDrive,Arc[SideId]/FMath::Max(Cuffs[SideId],1));
+                    // Express this stride in the chest frame. Past the
+                    // cap blend the same material must follow the ribs
+                    // even with a leaning chest and a swinging elbow.
+                    const auto InLane=MoveTemp(Dressed.Deformed);
+                    auto InChest=Pose;
+                    const FTransform Level=Pose[0].Inverse();
+                    for(auto& Link:InChest) Link=Link*Level;
+                    Deform(Dressed,SleeveScan,InChest.GetData(),Lane->Time,Lane->Tune.Gravity);
+                    double FrameSlip=0.;
+                    int SewnCount[2]{};
+                    for(int i=0;i<InLane.Num();++i) {
+                        const V X=SleeveScan.P[i];
+                        if(X.Z<Joints[3].Z||X.Z>=.84||FMath::Abs(X.Y)<=Joints[7].Y) continue;
+                        const int SideId=X.Y>0.,Link=3+4*SideId;
+                        const V Down=(Joints[Link+1]-Joints[Link]).GetSafeNormal();
+                        if(((Joints[Link]-X)|Down)<.5*SleeveRadius) continue;
+                        ++SewnCount[SideId];
+                        FrameSlip=FMath::Max(FrameSlip,V::Dist(Level.TransformPosition(InLane[i]),Dressed.Deformed[i])*PedestrianHeight);
+                    }
+                    UE_LOG(LogTemp,Display,TEXT("Street cap frame foot %d samples %d %d slip %.5f cm"),
+                        BootId,SewnCount[0],SewnCount[1],FrameSlip);
+                    OK&=SewnCount[0]>0&&SewnCount[1]>0&&FrameSlip<.001;
                 }
             }
         }

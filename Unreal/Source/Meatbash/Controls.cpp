@@ -15,6 +15,85 @@ void StreetLens::IgnoreHeld(const FStreet& Street,FCollisionQueryParams& Query)
         if(Stock->MeshBody) Query.AddIgnoredComponent(Stock->MeshBody);
 }
 
+// Keep the solved giant and its published skin. Translate the diner's
+// third landing and two courses to the measured station of the shoulder.
+bool CheckTitanLanding(FStreet& Rig,UPrimitiveComponent* Deck)
+{
+    const auto& G=Rig.Player;
+    const double R=G.Radius(),Back=2813.;
+    const V Root=G.Pos(),Origin=Root-V(2069.88,-223.5,924.);
+    auto* Wall=Rig.PrepareShape(TEXT("Cube"),TEXT("cement"),Origin+V(1710,-850,892),V(1760,40,940),Rot::ZeroRotator);
+    auto Course=[&](int Floor) {
+        return Rig.PrepareShape(TEXT("Cube"),TEXT("cement"),
+            Origin+V(2150,-825,460.+Floor*940./3.),V(187,33,13),Rot::ZeroRotator);
+    };
+    auto* Sill=Course(1);
+    auto* Upper=Course(2);
+    auto* Landing=NewObject<Mesh>(Rig.Pawn);
+    Landing->SetMobility(EComponentMobility::Movable);
+    Landing->SetStaticMesh(Rig.Asset<UStaticMesh>(TEXT("/Game/Street/EscapeLanding")));
+    Landing->SetWorldLocationAndRotation(Origin+V(1161,-764,471.+2.*940./3.),Rot(0.,90.,0.));
+    for(auto* Member:{Wall,Sill,Upper,Landing}) Rig.Solid(Member,false);
+    const auto Hit=Rig.Trace(Root+V(0.,6.,0.),Root-V(0.,12.,0.),R,G.Body,Deck);
+    const V At=Hit.ImpactPoint,Axis=(Hit.Location-At).GetSafeNormal(),Mark=At+Axis*2.;
+    const Rot Aim(-28.,16.,0.);
+    const V Start=Origin+V(-736.93,-420.49,2269.55);
+    TGuardValue<Rot> Input(Rig.View,Aim),Sight(Rig.Lens,Aim);
+    TGuardValue<V> Place(Rig.Camera,Start);
+    TGuardValue<double> Full(Rig.ArmFraction,1.),Trim(Rig.OrbitTrim,0.);
+    FCollisionQueryParams Query;
+    Query.AddIgnoredComponent(G.Body);
+    const auto Gauge=FCollisionShape::MakeSphere(StreetLens::ProbeRadius(R));
+    auto Clear=[&](V A,V B) {
+        return !Rig.World->SweepTestByChannel(A,B,FQuat::Identity,ECC_Camera,Gauge,Query);
+    };
+    const V Pivot=StreetLens::Shoulder(Root,R);
+    auto Visible=[&](V Eye) {
+        const V Ray=Aim.UnrotateVector(Mark-Eye);
+        if(Ray.X<=0.||FMath::Abs(Ray.Y)>.70*Ray.X||FMath::Abs(Ray.Z)>.39*Ray.X||
+           ((Eye-At).GetSafeNormal()|Axis)<.10) return 0;
+        int Count=0;
+        for(double Span:{-1.,0.,1.}) {
+            const V Sample=Mark+V::ForwardVector*(Span*.02*R);
+            if(!Rig.Trace(Eye,Sample,0.,G.Body).bBlockingHit&&!SkinBlocker(G,Eye,Sample,nullptr)) ++Count;
+        }
+        return Count;
+    };
+    // The full flank takes two ordinary lateral steps. Check both booms
+    // and both eye paths independently of the camera's choice.
+    const V Vertical=Aim.RotateVector(Up);
+    const V Wide=StreetLens::Eye(Root,R,Aim,Back,1.32)+Vertical*(R*(-.17-.88*Vertical.Z));
+    const V Mid=(Start+Wide)*.5;
+    const bool Path=V::Distance(Mid,Start)<=4.8*R/24.&&Clear(Pivot,Start)&&Clear(Pivot,Mid)&&
+        Clear(Pivot,Wide)&&Clear(Start,Mid)&&Clear(Mid,Wide);
+    const auto Cover=Rig.Trace(Start,Mark,0.,G.Body);
+    const auto* Published=G.Hide->GetProcMeshSection(0);
+    const bool Screened=Published&&G.Hide->IsVisible()&&Published->bSectionVisible&&!Published->ProcIndexBuffer.IsEmpty()&&
+        Hit.IsValidBlockingHit()&&Hit.GetComponent()==Sill&&Axis.Z>.20&&
+        Cover.GetComponent()==Landing&&Rig.Trace(Start,At,0.,G.Body).GetComponent()==Landing;
+    const int Witness=Visible(Wide);
+    int FirstClear=INDEX_NONE;
+    bool Kept=true;
+    double Peak=0.;
+    for(int Step=0;Step<24;++Step) {
+        const V Before=Rig.Camera;
+        Rig.OrbitCamera(1.f/24,Back,V::ZeroVector);
+        Peak=FMath::Max(Peak,V::Distance(Before,Rig.Camera)/R);
+        Kept&=Clear(Before,Rig.Camera)&&Clear(Pivot,Rig.Camera)&&Rig.View.Equals(Aim,.0001)&&Rig.Lens.Equals(Aim,.0001);
+        if(FirstClear==INDEX_NONE&&Visible(Rig.Camera)==3) FirstClear=Step+1;
+    }
+    const auto Focus=Rig.Trace(Rig.Camera,Rig.Camera+Rig.Lens.Vector()*12000.,0.,G.Body);
+    Kept&=Focus.bBlockingHit&&Rig.SightAim(Root).Equals((Focus.ImpactPoint-Root).GetSafeNormal(),.001);
+    const int Seen=Visible(Rig.Camera);
+    UE_LOG(LogTemp,Display,TEXT("Landing sight hit %d path %d wide %d shown %d pan %.4f kept %d gap %.2f normal %s"),
+        int(Screened),int(Path),Witness,Seen,Peak,int(Kept),V::Dist(Cover.ImpactPoint,Mark),*Axis.ToCompactString());
+    for(auto* Member:{Wall,Sill,Upper,Landing}) Member->DestroyComponent();
+    UE_LOG(LogTemp,Display,TEXT("Landing time first %d offset %.4f -> %.4f full %.4f"),
+        FirstClear,Aim.UnrotateVector(Start-Root).Y/R,Aim.UnrotateVector(Rig.Camera-Root).Y/R,
+        Aim.UnrotateVector(Wide-Root).Y/R);
+    return Screened&&Path&&Witness==3&&Seen==3&&Peak<.23&&Kept&&FirstClear>0&&FirstClear<=2;
+}
+
 // A small load can be clear of the shoulder but hidden by the wrist.
 // Slice the posed sleeve through the eye and the load once per step.
 // Project its edges onto a lateral line at the eye. A few cm at the
@@ -238,8 +317,9 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 // shoulder first. Sweep in the direction of pressure,
                 // so the closest edge need not be on the upper piece.
                 FHitResult LipProbe;
-                if(Favoured&&(Player.Facing|Facade.ImpactNormal)<0.&&
-                   (Facade.ImpactNormal|Dir(View.Vector()))>0.) {
+                TOptional<V> LowerBearing;
+                const bool Closing=(Player.Facing|Facade.ImpactNormal)<0.;
+                if(Favoured&&(Closing||Oblique)&&(Facade.ImpactNormal|Dir(View.Vector()))>0.) {
                     // A lower ledge can reach the sweep first, while
                     // the upper rim is taking the shoulder. Visit the
                     // camera blockers in order without stopping below it.
@@ -248,8 +328,20 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                         FQuat::Identity,ECC_Camera,FCollisionShape::MakeSphere(FlankLimit*R),Query,
                         FCollisionResponseParams(ECR_Overlap));
                     for(const auto& Hit:FlankHits) {
-                        if(Hit.bStartPenetrating||Hit.ImpactPoint.Z<=Root.Z||!Hit.GetComponent()||
+                        if(Hit.bStartPenetrating||!Hit.GetComponent()||
                            Hit.GetComponent()->GetCollisionResponseToChannel(ECC_Camera)!=ECR_Block) continue;
+                        if(Hit.ImpactPoint.Z<=Root.Z) {
+                            // A projecting sill can take the side load below
+                            // the centre while the shoulder clears the wall.
+                            // Keep the first rim in the contact band and
+                            // continue looking for the upper bearing.
+                            if(Oblique&&!LowerBearing.IsSet()&&Hit.ImpactPoint.Z<Root.Z-2.&&
+                               Root.Z-Hit.ImpactPoint.Z<.46*R&&
+                               ((Hit.ImpactPoint-Facade.ImpactPoint)|Facade.ImpactNormal)>-.08*R)
+                                LowerBearing=Hit.ImpactPoint+(Root-Hit.ImpactPoint).GetSafeNormal()*2.;
+                            continue;
+                        }
+                        if(!Closing) continue;
                         LipProbe=Hit;
                         break;
                     }
@@ -414,6 +506,29 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                            ClearLip(StreetLens::Eye(Root,R,View,Back,SideGoal)+Pedestal)) {
                             const double Open=OpenBearing(Lip,Axis,Pedestal);
                             PanFollow=FMath::Clamp((Open-Previous)/Span,Follow,1.);
+                            EdgeView=true;
+                        }
+                    }
+                }
+                if(LowerBearing.IsSet()) {
+                    // A fire escape can screen the blow during the ease
+                    // into an otherwise clear orbit. Check the width of
+                    // the break at the arriving eye. Spend only the same
+                    // lateral travel as an upper bearing would allow.
+                    const V Mark=LowerBearing.GetValue();
+                    const V Along=(Up^Facade.ImpactNormal).GetSafeNormal()*(.02*R);
+                    auto OpenRim=[&](V At) {
+                        for(V Point:{Mark,Mark+Along,Mark-Along})
+                            if(World->LineTraceTestByChannel(At,Point,ECC_Visibility,Query)) return false;
+                        return true;
+                    };
+                    const double Span=SideGoal-Previous;
+                    const V Next=StreetLens::Eye(Root,R,View,Back,Previous+Span*PanFollow)+Pedestal;
+                    if(!OpenRim(Next)) {
+                        const V EdgeEye=StreetLens::Eye(Root,R,View,Back,SideGoal)+Pedestal;
+                        if(OpenRim(EdgeEye)&&!World->SweepTestByChannel(Pivot,EdgeEye,FQuat::Identity,ECC_Camera,
+                            FCollisionShape::MakeSphere(StreetLens::ProbeRadius(R)),Query)) {
+                            PanFollow=1.;
                             EdgeView=true;
                         }
                     }
@@ -3103,9 +3218,13 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             else if(Error==DBL_MAX||!InsideGate(FitLens(Goal).UnrotateVector(Root-Goal))) {
                 // An open local step can still miss the centre guide.
                 // Keep its travel budget when approaching either flank.
-                // Only an overtaken eye has to leave the local orbit.
+                // Carrying the orbit with the body can put its origin in a
+                // rail while the actual eye still has a clear bounded step.
+                // Recheck the winning chord from the last published eye.
                 LostEye=Error==DBL_MAX||
-                    World->OverlapBlockingTestByChannel(PriorEye,FQuat::Identity,ECC_Camera,Probe,Query);
+                    (World->OverlapBlockingTestByChannel(PriorEye,FQuat::Identity,ECC_Camera,Probe,Query)&&
+                     (World->OverlapBlockingTestByChannel(Camera,FQuat::Identity,ECC_Camera,Probe,Query)||
+                      World->SweepTestByChannel(Camera,Goal,FQuat::Identity,ECC_Camera,Probe,Query)));
                 RecoverCore=true;
                 Error=DBL_MAX;
                 for(double Side:{.58,-.58}) {

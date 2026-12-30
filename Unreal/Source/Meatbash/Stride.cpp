@@ -1773,6 +1773,8 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                 (Signal&&Street.Crossings[*Signal].Carries(Hit.Surface,Hit.Slot));
             const bool Wire=Cable||(Piece&&Piece->RoundShaft())||(Signal&&Hit.Motion&&RoundPost(Hit.Surface));
             const bool RollEdge=Piece&&Piece->Soffit();
+            const bool Bough=Piece&&Piece->Kind==FPart::Loose&&Piece->Finish==TEXT("bough")&&
+                UsesPads()&&!Curl&&!D.Bones.IsEmpty();
             FSkinBlow SkinBlow;
             const bool Unpaid=Pass==0&&MovingPart&&!Cable&&Piece&&
                 !(MovingPart->ShaftPaid&Street.ShaftShare(*this))&&Hit.Surface!=Street.Held&&Hit.Surface!=Grip.Get();
@@ -2006,8 +2008,31 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                     HoldSkinPatch(Receiver,Box,A,B,Wall);
                             };
                             if(!(Jacket.Faces.IsEmpty()?SweepPatch(Hull):SweepPatch(Jacket))) {
-                                if(!Wire||Cable||!Shaft||!Piece||Piece->Kind!=FPart::Loose||
-                                   !Shaft->SeatPierced(A,B,ToeSide,Wall)) continue;
+                                if(Bough) {
+                                    // A tapered fork can already pass between all three
+                                    // corners. Without an entry plane, recover only a
+                                    // continued crossing of this same finite member.
+                                    const int PadBone=D.Bones[Faces[t]].R;
+                                    const int LegId=PadBone/3-1;
+                                    if(PadBone<3||PadBone>12||PadBone%3||(Severed&(1<<LegId))||
+                                       D.Bones[Faces[t+1]].R!=PadBone||D.Bones[Faces[t+2]].R!=PadBone||
+                                       !D.PadFace(t)||!Box.Intersect(FBox(B,3))||!Box.Intersect(FBox(A,3))) continue;
+                                    V Mark;
+                                    if(ProbeTriangle(Hull,B[0],B[1],B[2],Mark,.001)<=.001||
+                                       ProbeTriangle(Hull,A[0],A[1],A[2],Mark,.001)<=.001) continue;
+                                    // Keep the ankle where the tread solved it. Seat
+                                    // the fold on its side within the available draw.
+                                    const V Pad=Frame.InverseTransformPosition(Now.TransformPosition(
+                                        Pads[LegId].Joint.TransformPositionNoScale(D.Pads[LegId]+Up*(.115-D.Pads[LegId].Z))));
+                                    Chaos::FVec3 Axis;
+                                    const double Gap=Hull.PhiWithNormal(Pad,Axis);
+                                    if(Gap<=0.) continue;
+                                    Wall={Axis,(Pad|Axis)-Gap};
+                                    const double Seat=FMath::Min3(B[0]|Axis,B[1]|Axis,B[2]|Axis)-Wall.Height;
+                                    if(Wall.SeatFold(Hull,Box,B,Pad,nullptr,Seat)<FSkinPlane::Clearance-Draw) continue;
+                                    Wall.Height+=FSkinPlane::Clearance;
+                                } else if(!Wire||Cable||!Shaft||!Piece||Piece->Kind!=FPart::Loose||
+                                          !Shaft->SeatPierced(A,B,ToeSide,Wall)) continue;
                                 Pierced=true; // existing overlap cannot earn a fresh impact
                             }
                         }
@@ -2077,7 +2102,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                 }
                             }
                         }
-                        if(TravelPose&&!Wire&&!(Flags&64)&&Box.GetSize().GetMin()<=Draw) {
+                        if(TravelPose&&!Wire&&!Pierced&&!(Flags&64)&&Box.GetSize().GetMin()<=Draw) {
                             V Used[3];
                             for(int j=0;j<3;++j) {
                                 const int Id=Faces[t+j];
@@ -2100,7 +2125,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                             };
                             Rounding=TravelPose->SweepRim(Box,A,B,Draw,Wall.Normal,CornerPush,Used,Slack);
                         }
-                        if(TravelPose&&!Wire&&!Post&&!Rounding&&Box.GetSize().GetMin()<=Draw&&
+                        if(TravelPose&&!Wire&&!Pierced&&!Post&&!Rounding&&Box.GetSize().GetMin()<=Draw&&
                            End[Faces[t]]==Unloaded[Faces[t]]&&End[Faces[t+1]]==Unloaded[Faces[t+1]]&&
                            End[Faces[t+2]]==Unloaded[Faces[t+2]])
                             Rounding=TravelPose->LiftedLip(Box,A,B,Draw,Wall,CornerPush,Knots);
