@@ -4733,8 +4733,9 @@ void AStreetHUD::DrawHUD()
     const FString Action=UnderCharge?StreetLens::CrawlWindup(S,Stop,Loaded):FString();
     const bool StrikeSight=OrbitSight||(Loaded&&S.BurialClip>0.&&Stop.bBlockingHit);
     bool TrafficShown=false;
+    bool ShowBearing=false;
+    const float Unit=FMath::Max(.85f,Scale);
     if(LockSight||StrikeSight) {
-        const float Unit=FMath::Max(.85f,Scale);
         auto Sight=[&](float X,float Y,float Radius,FLinearColor Hue) {
             for(int j:{-1,1}) for(int k:{-1,1}) {
                 const float A=X+j*Radius*Unit,B=Y+k*Radius*Unit;
@@ -4767,24 +4768,7 @@ void AStreetHUD::DrawHUD()
             if(Target.Z>0.&&Target.X>=18*Unit&&Target.X<W-18*Unit&&Target.Y>=18*Unit&&Target.Y<H-18*Unit) {
                 VisibleLock=true;
                 Sight(Target.X,Target.Y,11,Paper);
-            } else if(!TrafficShown&&!S.WatchingScout()) {
-                // The arrow sits on the bearing of the unseen rival.
-                // Keep the brackets for an actual clear sight line.
-                const FVector2D DirOnDial=StreetLens::ThreatDirection(S.Lens.Yaw,S.TrackedPosition()-S.Player.Pos());
-                const FVector2D Hub=StreetLens::ThreatHub(DirOnDial,W,H);
-                const FVector2D Wing(-DirOnDial.Y,DirOnDial.X);
-                const FVector2D Tip=Hub+DirOnDial*(16.*Unit);
-                if(!DirOnDial.IsNearlyZero()) for(int Edge:{0,1}) {
-                    const FLinearColor Hue=Edge?FLinearColor(1.f,.63f,.17f):Ink;
-                    const float Width=(Edge?3.f:6.f)*Unit;
-                    for(double Side:{-1.,1.}) {
-                        const FVector2D End=Hub+Wing*(Side*11.*Unit);
-                        DrawLine(Tip.X,Tip.Y,End.X,End.Y,Hue,Width);
-                    }
-                    const FVector2D Tail=Hub-DirOnDial*(15.*Unit);
-                    DrawLine(Tip.X,Tip.Y,Tail.X,Tail.Y,Hue,Width);
-                }
-            }
+            } else ShowBearing=!TrafficShown&&!S.WatchingScout();
         } else if(OrbitSight&&S.Held) {
             AimSight(S.View.Vector(),9,Paper);
         }
@@ -4825,6 +4809,9 @@ void AStreetHUD::DrawHUD()
                 const TCHAR* Tag=Alert?Alert:TrailScout?TEXT("SCOUT"):*S.Opponent;
                 const FString Trail=Lost?FString(Lost):FString::Printf(TEXT("%s   %.0f m"),Tag,Gap*.01);
                 MarkFighter(Projection,Trail,Hue);
+                // The shoulder can remain visible over cover when the
+                // centre is hidden. Keep the name and leave aim blocked.
+                if(!TrailScout) ShowBearing=false;
                 const int Turn=TrailScout?S.ScoutTurn(S.Camera):0;
                 if(Turn) {
                     const float X=Projection.X+Turn*20*Scale,Y=Projection.Y-7*Scale;
@@ -4834,6 +4821,24 @@ void AStreetHUD::DrawHUD()
                     }
                 }
             }
+        }
+    }
+    if(ShowBearing) {
+        // The arrow sits on the bearing of the unseen rival.
+        // Keep the brackets for an actual clear sight line.
+        const FVector2D DirOnDial=StreetLens::ThreatDirection(S.Lens.Yaw,S.TrackedPosition()-S.Player.Pos());
+        const FVector2D Hub=StreetLens::ThreatHub(DirOnDial,W,H);
+        const FVector2D Wing(-DirOnDial.Y,DirOnDial.X);
+        const FVector2D Tip=Hub+DirOnDial*(16.*Unit);
+        if(!DirOnDial.IsNearlyZero()) for(int Edge:{0,1}) {
+            const FLinearColor Hue=Edge?FLinearColor(1.f,.63f,.17f):Ink;
+            const float Width=(Edge?3.f:6.f)*Unit;
+            for(double Side:{-1.,1.}) {
+                const FVector2D End=Hub+Wing*(Side*11.*Unit);
+                DrawLine(Tip.X,Tip.Y,End.X,End.Y,Hue,Width);
+            }
+            const FVector2D Tail=Hub-DirOnDial*(15.*Unit);
+            DrawLine(Tip.X,Tip.Y,Tail.X,Tail.Y,Hue,Width);
         }
     }
     if(S.WatchingScout()) Meter(W*.79,TEXT("WITNESS SCOUT"),S.Scout,FLinearColor(.024f,.68f,1.f));

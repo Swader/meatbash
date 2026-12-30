@@ -1,5 +1,6 @@
 #include "Simulation.h"
 #include "ContactHull.h"
+#include "Chaos/Box.h"
 #include "LimbMotion.h"
 #include "BearingPatch.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -791,6 +792,82 @@ struct FMantleWire : FShaftSweep {
             Report,*Touch.ToCompactString(),Closing,Impulse.Size()*.01);
     }
 };
+}
+
+// Only a live pad can guide a fold. The same bearing controls the
+// local contact and the later search for a shared supporting tangent.
+static const V* FoldBearing(const FScan& D,int Face,bool Embedded,const V& Heel)
+{
+    return !Embedded&&D.PadFace(Face)?&Heel:nullptr;
+}
+
+template<class Shape>
+static void GuideCalf(const Shape& Hull,V ChestPoint,V ChestNormal,double Chest,V Heel,V& SideAxis,double& SidePlane)
+{
+    SideAxis=ChestNormal;
+    SidePlane=(ChestPoint|ChestNormal)-Chest;
+    double BestGap=FMath::Min(Chest,(Heel|ChestNormal)-SidePlane);
+    double Lo=0.,Hi=1.;
+    for(int j=0;j<10;++j) {
+        const double U=(Lo+Hi)*.5;
+        const V Probe=FMath::Lerp(ChestPoint,Heel,U);
+        Chaos::FVec3 Axis;
+        const double Gap=Hull.PhiWithNormal(Probe,Axis);
+        const double Plane=(Probe|Axis)-Gap;
+        const double Near=FMath::Min(Heel|Axis,ChestPoint|Axis)-Plane;
+        if((ChestPoint|Axis)>Plane&&Near>BestGap) {
+            SideAxis=Axis;SidePlane=Plane;BestGap=Near;
+        }
+        if(((Heel-ChestPoint)|Axis)<0.) Lo=U;
+        else Hi=U;
+    }
+}
+
+// Collapse f534. The two inner corners cross the face by 1 cm. The
+// previous heel path still clears the far corner of the same block.
+bool CheckBuriedHeel()
+{
+    const V Extent(28.,8.29,28.17);
+    const FBox Bounds(-Extent,Extent);
+    const Chaos::TBox<Chaos::FReal,3> Hull(Bounds.Min,Bounds.Max);
+    FScan Patch;
+    Patch.Index={0,1,2};
+    Patch.Bones.Init(FColor(6,0,0,0),3);
+    Patch.Weights.Init(FColor(255,0,0,0),3);
+    bool Valid=true;
+    for(double Side:{-1.,1.}) {
+        const V ChestPoint(-5.97,-50.97*Side,-82.81),Heel(9.03,96.76*Side,43.59);
+        const V Points[3]{{-12.81,-33.80*Side,21.92},{-12.81,-7.29*Side,21.92},{-11.81,-7.29*Side,20.92}};
+        Patch.P.Reset();
+        for(V P:Points) Patch.P.Add(P/88.);
+        Chaos::FVec3 ChestNormal,PadNormal;
+        const double Chest=Hull.PhiWithNormal(ChestPoint,ChestNormal),Pad=Hull.PhiWithNormal(Heel,PadNormal);
+        for(bool Buried:{false,true}) {
+            const V* Bearing=FoldBearing(Patch,0,Buried,Heel);
+            FSkinPlane Seat{ChestNormal,(ChestPoint|ChestNormal)-Chest};
+            auto Slack=[&](FSkinPlane S) {
+                return FMath::Min3(Points[0]|S.Normal,Points[1]|S.Normal,Points[2]|S.Normal)-S.Height;
+            };
+            const FSkinPlane Toe{PadNormal,(Heel|PadNormal)-Pad};
+            if(Bearing&&Slack(Toe)>Slack(Seat)) Seat=Toe;
+            const double Gap=Seat.SeatFold(Hull,Bounds,Points,ChestPoint,Bearing,Slack(Seat));
+            if(Gap<-.04&&Bearing) GuideCalf(Hull,ChestPoint,ChestNormal,Chest,*Bearing,Seat.Normal,Seat.Height);
+            V End[3],Witness;
+            double Peak=0.;
+            for(int n=0;n<3;++n) {
+                const double Push=Seat.Height-(Points[n]|Seat.Normal);
+                End[n]=Points[n]+Seat.Normal*(Push>0.?Push+.08:0.);
+                Peak=FMath::Max(Peak,V::Dist(Points[n],End[n]));
+            }
+            const double Cut=ProbeTriangle(Hull,End[0],End[1],End[2],Witness,0.);
+            const double Room=(Heel|Seat.Normal)-Seat.Height;
+            UE_LOG(LogTemp,Display,TEXT("Fold heel %.0f buried %d travel %.3f cut %.3f heel %.3f"),
+                Side,int(Buried),Peak,Cut,Room);
+            Valid&=Gap<-.04&&Cut<.001&&(ChestPoint|Seat.Normal)>=Seat.Height-1.e-6&&
+                (Buried?Peak>=1.&&Peak<=1.1&&End[0].Equals(Points[0],.001):Bearing&&Room>=0.);
+        }
+    }
+    return Valid;
 }
 
 void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform* PriorFrame,
@@ -2794,23 +2871,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                             return;
                                         }
                                     }
-                                SideAxis=ChestNormal;
-                                SidePlane=(ChestPoint|ChestNormal)-Chest;
-                                double BestGap=FMath::Min(Chest,(Heel|ChestNormal)-SidePlane);
-                                double Lo=0.,Hi=1.;
-                                for(int j=0;j<10;++j) {
-                                    const double U=(Lo+Hi)*.5;
-                                    const V Probe=FMath::Lerp(ChestPoint,Heel,U);
-                                    Chaos::FVec3 Axis;
-                                    const double Gap=Hull.PhiWithNormal(Probe,Axis);
-                                    const double Plane=(Probe|Axis)-Gap;
-                                    const double Near=FMath::Min(Heel|Axis,ChestPoint|Axis)-Plane;
-                                    if((ChestPoint|Axis)>Plane&&Near>BestGap) {
-                                        SideAxis=Axis;SidePlane=Plane;BestGap=Near;
-                                    }
-                                    if(((Heel-ChestPoint)|Axis)<0.) Lo=U;
-                                    else Hi=U;
-                                }
+                                GuideCalf(Hull,ChestPoint,ChestNormal,Chest,Heel,SideAxis,SidePlane);
                             };
                             const auto& Limb=D.LimbFaces[k];
                             // Carry the pressure across the fold in one
@@ -2921,15 +2982,18 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                     // the thigh. Keep testing that triangle, but
                                     // let the chest seat it on the near face
                                     // instead of dragging it round a distant heel.
-                                    const bool AnkleFold=D.PadFace(Face);
+                                    // Once contact has displaced the ankle, the heel
+                                    // cannot guide a later pass around the far rim.
+                                    // Keep the entire fold on its chest support.
+                                    const V* AnkleFold=FoldBearing(D,Face,Toes[k].Embedded,Heel);
                                     const double PadHeight=(Heel|PadNormal)-Pad;
                                     const double HeelSlack=Test(PadNormal,PadHeight);
-                                    if(AnkleFold&&HeelSlack>Best&&!Toes[k].Embedded) {
+                                    if(AnkleFold&&HeelSlack>Best) {
                                         Best=HeelSlack;Out=PadNormal;PlaneHeight=PadHeight;
                                     }
                                     FSkinPlane FoldSeat{Out,PlaneHeight};
                                     Best=FoldSeat.SeatFold(Hull,Box,Points,ChestPoint,
-                                        AnkleFold&&!Toes[k].Embedded?&Heel:nullptr,Best);
+                                        AnkleFold,Best);
                                     Out=FoldSeat.Normal;
                                     PlaneHeight=FoldSeat.Height;
                                     if(Best>=-.04) continue;

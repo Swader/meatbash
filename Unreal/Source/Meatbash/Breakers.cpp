@@ -39,6 +39,18 @@ bool ClearCrestRun(const FFlood& Pool,V From,V Run,double Duration,V Edge)
     return true;
 }
 
+// A stopped tip can land while newly released water is still aloft.
+// Keep the original entry plane as a lower limit on the live pool.
+// Only younger water issued before impact can use its own remaining
+// fall. It never outlives the free flight checked at launch.
+bool ParcelReturned(const FFlood::FBreaker& A,double G,double Time,double Rise)
+{
+    if(A.ReturnedAt<=0.f||Time<A.ReturnedAt) return false;
+    if(A.KickZ>=0.||A.FirstWet<=0.f||Time>=A.Age||Time>=A.Life) return true;
+    const double Hit=double(A.ReturnedAt)-A.FirstWet;
+    return A.Age-Time>=Hit||Rise<=Hit*(A.Throw.Z-.5*G*Hit)+A.MeetRise(Hit);
+}
+
 // Follow the centre knots used by DrawBreakers. The first two rows
 // trail the free film (progress <= .14). The leading row has landed.
 bool AirborneTail(const FFlood& Pool,const FFlood::FBreaker& A)
@@ -48,8 +60,8 @@ bool AirborneTail(const FFlood& Pool,const FFlood::FBreaker& A)
     for(int y=2;y<FilmRows-1;++y) {
         const double Shed=Feed*(1.-double(y)/(FilmRows-1));
         const double Time=A.Age-Shed;
-        if(Time>=A.ReturnedAt) break;
         const V Parcel=Base+(A.Throw-Up*(.5*Pool.Gravity*Time))*Time+Up*(A.SourceLift(Shed,Speed)+A.MeetRise(A.Age,Shed));
+        if(ParcelReturned(A,Pool.Gravity,Time,Parcel.Z-Base.Z)) continue;
         const int Cell=Pool.CellAt(Parcel);
         if(Pool.RunoutFraction(Cell)>0.f&&Parcel.Z>Pool.SurfaceZ(Parcel-Pool.Origin,Cell)) return true;
     }
@@ -476,6 +488,99 @@ bool CheckMovingFeed(UProceduralMeshComponent* Sheet)
         Good&=Most<.01&&TipError<.001&&FMath::Abs(Feed-.287)<.003&&Hit==FMath::CeilToInt(Rate*Landing)&&
             Tail==Raised&&(Visible>0)==Raised&&Pool.Bows.Num()==2&&FMath::Abs(Air-.87)<.0001&&
             Pool.Froth==HeldAir&&Pool.FallingFilm.IsEmpty();
+    }
+    // The 776 cm/s launch met falling water 125 ms after release.
+    // Stop only the emitted part. A later parcel still follows its
+    // own full arc, even after the leading tip's shorter fall.
+    for(int Rate:{24,60,120}) for(int Sign:{1,-1}) {
+        FFlood Pool;
+        Pool.Sheet=Sheet;
+        constexpr float Level=110.f;
+        Pool.H.Init(Level,FFlood::Cells);
+        Pool.Bed.Init(0.f,FFlood::Cells);
+        Pool.Froth=Pool.Qx=Pool.Qy=Pool.Bed;
+        const double Volume=Pool.Volume();
+        FFlood::FBreaker Lip{};
+        Lip.Foot=Up*106.84;
+        Lip.Flow=V(Sign*776.2*.42,0.,0.);
+        Lip.MetFeed=Lip.MetAt=.1251;
+        Lip.Throw=V(Sign*776.2*.58,0.,Pool.Gravity*Lip.MetAt+109.65);
+        constexpr int Bands=FFlood::FBreaker::Bands;
+        Lip.KickZ=-109.65;
+        // A single centre lane has one panel of the flat column.
+        Lip.MeanKickZ=Lip.KickZ/(Bands-1);
+        Lip.HalfWidth=72.7f; Lip.FeedDepth=27.53f;
+        Lip.Age=.25f; Lip.Life=float(2.*Lip.Throw.Z/Pool.Gravity);
+        Lip.SupplyLine.Emplace();
+        Lip.SupplyLine->Braking[Bands/2]=float(Lip.KickZ);
+        Pool.Breakers.Add(Lip);
+        const double Top=Lip.Foot.Z+Lip.MetAt*(Lip.Throw.Z-.5*Pool.Gravity*Lip.MetAt);
+        const double Hit=Lip.MetAt+FMath::Sqrt(2.*(Top-Level)/Pool.Gravity);
+        const double Returned=FMath::CeilToInt(Hit*Rate)/double(Rate);
+        FFlood::FReturnAir Credits;
+        for(int n=Rate/4+1;n<=Rate*7/12;++n) {
+            Pool.Curl(1.f/Rate,&Credits);
+            if(n!=Rate/2&&n!=Rate*7/12) continue;
+            Pool.DrawBreakers();
+            const auto* Mesh=Sheet->GetProcMeshSection(2);
+            const int Row=n==Rate/2?4:3;
+            const double Shed=(1.-Row/8.)*2.*Lip.HalfWidth/Lip.Throw.Size();
+            const double Time=double(n)/Rate-Shed;
+            const double Z=Lip.Foot.Z+Time*(Lip.Throw.Z-.5*Pool.Gravity*Time);
+            const bool Present=Pool.FallingFilm.Num()==1&&Mesh&&Mesh->bSectionVisible&&
+                Mesh->ProcVertexBuffer.IsValidIndex(FilmRows*Bands-1);
+            const int Mid=Row*Bands+Bands/2;
+            const int Cover=Present?Mesh->ProcVertexBuffer[Mid].Color.A:0;
+            const int Tip=Present?Mesh->ProcVertexBuffer[(FilmRows-1)*Bands+Bands/2].Color.A:0;
+            UE_LOG(LogTemp,Display,TEXT("Late parcel %d Hz sign %d row %d gap %.3f present %d cover %d tip %d credits %d"),
+                Rate,Sign,Row,Z-Level,int(Present),Cover,Tip,Credits.Num());
+            Good&=Shed>Lip.MetAt&&Time>Returned&&Z>Level+8.&&Present&&Cover>0&&Tip==0&&
+                FMath::Abs(Mesh->ProcVertexBuffer[Mid].Position.Z-Z)<.01&&
+                FMath::Abs(Pool.FallingFilm[0].ReturnedAt-Returned)<.001;
+        }
+        Pool.Curl(.5f,&Credits);
+        Good&=Credits.Num()==1&&Pool.Bows.Num()==2&&Pool.Volume()==Volume&&
+            Pool.Breakers.IsEmpty()&&Pool.FallingFilm.IsEmpty();
+        // The carried fourth row crosses the last bank surveyed at
+        // launch. Follow it through an open lane, a higher receiving
+        // cell and a closed next cell. Row two still holds the strip.
+        for(int Bank:{0,1,2}) {
+            FFlood Lane;
+            Lane.Sheet=Sheet;
+            Lane.Bed.Init(0.f,FFlood::Cells);
+            Lane.Froth=Lane.Qx=Lane.Qy=Lane.Bed;
+            Lane.H.Init(Level,FFlood::Cells);
+            Lane.Aperture.Init(1.f,FFlood::Cells);
+            const int Shelf=FFlood::Source+3*Sign,Next=Shelf+Sign;
+            if(Bank==1) Lane.H[Shelf]=124.f;
+            if(Bank==2) Lane.Aperture[Next]=0.f;
+            auto Arc=Lip;
+            Arc.Foot.X=-55.*Sign;
+            Lane.Breakers.Add(Arc);
+            const double Before=Lane.Volume();
+            FFlood::FReturnAir Paid;
+            const int End=Rate*7/12,FirstLook=Rate*13/24;
+            Good&=Lane.CellAt(Arc.Foot+(Arc.Flow+Arc.Throw)*Arc.Life)==Shelf;
+            for(int n=Rate/4+1;n<=End;++n) {
+                Lane.Curl(1.f/Rate,&Paid);
+                if(n!=FirstLook&&n!=End) continue;
+                Lane.DrawBreakers();
+                const auto* Mesh=Sheet->GetProcMeshSection(2);
+                constexpr int Mid=4*Bands+Bands/2;
+                if(Lane.FallingFilm.Num()!=1||!Mesh||!Mesh->bSectionVisible||
+                   !Mesh->ProcVertexBuffer.IsValidIndex(Mid)) return false;
+                const auto& Knot=Mesh->ProcVertexBuffer[Mid];
+                const int Cell=Lane.CellAt(Knot.Position+Lane.Origin);
+                if(Cell!=(n==End?Next:Shelf)) return false;
+                const double Gap=Knot.Position.Z-Lane.H[Cell];
+                const bool Clear=n==End||Bank!=1;
+                const bool Wet=Clear&&(n!=End||Bank==0);
+                UE_LOG(LogTemp,Display,TEXT("Parcel corner %d Hz sign %d bank %d end %d x %.3f gap %.3f cover %d film %.4f"),
+                    Rate,Sign,Bank,int(n==End),Knot.Position.X,Gap,int(Knot.Color.A),Knot.UV2.Y);
+                Good&=(Clear?Gap>1.:Gap<-.5)&&(Knot.Color.A>0)==Wet&&(Knot.UV2.Y>0.)==Wet;
+            }
+            Good&=Paid.Num()==1&&Lane.Bows.Num()==2&&Lane.Volume()==Before;
+        }
     }
     return Good;
 }
@@ -1323,7 +1428,7 @@ void FFlood::DrawBreakers()
     }
     // Each lip owns a disjoint span of the mesh. Read the completed
     // water field and join all workers before uploading the section.
-    auto BuildStrip=[this,&MeshPoints,&WriteFrame,&ST,&Tint](int k,const FBreaker& A) {
+    auto BuildStrip=[this,&MeshPoints,&WriteFrame,&ST,&Tint](int k,FBreaker& A) {
         int Id=k*Across*Along;
         const V SprayAxis=Flat(A.Throw).GetSafeNormal(1.e-6,V::ForwardVector);
         const V Side=Up^SprayAxis;
@@ -1504,7 +1609,14 @@ void FFlood::DrawBreakers()
                     if(A.FeedDepth>0.f) Connected=FMath::Lerp(Released,1.,Hold)*Above;
                 }
                 // A receding pool cannot expose water already returned to it.
-                if(SourceExpired||(A.ReturnedAt>0.f&&Time>=A.ReturnedAt)) Cohesion=Connected=0.;
+                bool Spent=SourceExpired||ParcelReturned(A,Gravity,Time,D.Z);
+                if(!Spent&&A.ReturnedAt>0.f&&Time>=A.ReturnedAt&&A.SupplyLine) {
+                    auto& Entered=A.SupplyLine->Entered[y];
+                    const uint16 Strand=uint16(1u<<x);
+                    if(Clearance<=0.||RunoutFraction(Cell)<=0.f) Entered|=Strand;
+                    Spent=(Entered&Strand)!=0;
+                }
+                if(Spent) Cohesion=Connected=0.;
                 MeshPoints[Id]=Pt;
                 // Label spray by its point of release. The crest can
                 // turn under itself without dragging texture backwards.

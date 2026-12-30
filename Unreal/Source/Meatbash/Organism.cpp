@@ -2474,8 +2474,9 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
     // At a glancing stop the free diagonal still has momentum. Keep
     // its track and lift on the same velocity between the measured
     // approach and exit. The stance and step clock use actual travel.
-    const bool InStride=G.UsesPads()&&!G.Severed&&!G.Squeeze&&!G.Preload&&!Clinging&&
+    const bool GroundStride=G.UsesPads()&&!G.Squeeze&&!G.Preload&&!Clinging&&
         !G.WadeCourse.IsSet()&&!LastPlants.IsEmpty();
+    const bool InStride=GroundStride&&!G.Severed;
     const V CarriedCourse=InStride?FMath::ClosestPointOnSegment(Flat(MantleVelocity(G,Velocity)),
         Velocity,Flat(Incoming)):FreeCourse;
     const double CarriedRate=CarriedCourse.Size();
@@ -3069,7 +3070,9 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
         // On toe-off the heel still has its receiver's motion. Adding
         // the pelvis travel to the first free stroke lets the ankle
         // cover that extra distance in a single tick on the street.
-        const bool LeavingTread=BracedLift||(EarlierTread&&(Crawl||(InStride&&SwingPhase&&!Plant&&!Brace&&!Catch)));
+        // A surviving leg still leaves its own print, even when the
+        // missing leg has changed the order of the return strokes.
+        const bool LeavingTread=BracedLift||(EarlierTread&&(Crawl||(GroundStride&&SwingPhase&&!Plant&&!Brace&&!Catch)));
         V CarriedPad=LeavingTread?TreadFrame.TransformPosition(Hold.Local):LastAnkle+CoreTravel;
         if(Airborne&&!ArrestedFall&&FreeHeel>0.&&LineLoad<1.) {
             CarriedPad+=AnkleDrift-PreviousDrift;

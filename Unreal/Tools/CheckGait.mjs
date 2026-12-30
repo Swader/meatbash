@@ -25,6 +25,26 @@ for(const line of log.split(/\r?\n/)) {
     ankles:[leftZ,rightZ],reach:[Number(left),Number(right)],roll:[Number(pitchL),Number(pitchR)]})
 }
 assert.equal(poses.length,288,'Missing pedestrian frames in the 12 second route')
+// A running turn used to spend its last loaded frame sinking, then
+// accelerate upwards after both boots left the pavement. Compare the
+// last supported interval with the first free one. Hip samples round
+// to 0.1 cm, so their second difference has up to 0.2 cm of error.
+const takeoffs=[0,0]
+let mostGain=-Infinity
+const lateLift=[]
+for(let i=2;i<poses.length;++i) {
+  const prior=poses[i-2],toe=poses[i-1],air=poses[i]
+  if(air.contact!=='00'||toe.contact!==prior.contact||
+     !['10','01'].includes(toe.contact)||Math.min(prior.speed,toe.speed,air.speed)<=390)continue
+  const side=toe.contact.indexOf('1')
+  const rise=toe.z-prior.z,freeRise=air.z-toe.z
+  ++takeoffs[side]
+  mostGain=Math.max(mostGain,freeRise-rise)
+  if(rise<=0||freeRise-rise>.2+1e-6)lateLift.push(air.time)
+}
+assert(takeoffs.every(n=>n>0),'Missing a running toe-off on either side')
+console.log(JSON.stringify({takeoffs,mostGain:+mostGain.toFixed(2)}))
+assert(!lateLift.length,'Hips must rise on the loaded boot before takeoff at '+lateLift.join(', '))
 // The first look back should turn the upper body without a separate
 // head or a crouch wide enough to strand the feet on either side.
 const neck = Array.from(log.matchAll(/Posture (\S+) id 0 collar (\S+) twist (\S+) pitch (\S+) shield (\S+)/g),

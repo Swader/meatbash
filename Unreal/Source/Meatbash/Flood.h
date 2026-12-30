@@ -265,6 +265,9 @@ struct FFlood
         struct FSupplyLine {
             float Height[Rows]{},Sampled=0.f;
             float Braking[Bands]{}; // signed velocity change at each flank, cm/s
+            // Only the published tail uses these bits. No second
+            // exposure of a strand that entered a higher cell.
+            uint16 Entered[Rows]{};
         };
         TOptional<FSupplyLine> SupplyLine{};
         // One inelastic encounter of airborne liquid. Taper along

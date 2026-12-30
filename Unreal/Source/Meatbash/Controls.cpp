@@ -257,6 +257,11 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
     // around a corner while keeping the core in the central half.
     constexpr double FlankLimit=.89;
     const double OpenLimit=FMath::Clamp(.5*Back/R-1.,FlankLimit,1.32);
+    // Looking down from the raised eye adds depth to the core. For a
+    // loaded lip only, use that room out to the sphere's tangent in
+    // the same half-width gate. A longer zoom adds no extra allowance.
+    const double HalfDepth=FMath::Min(.5*Back/R,1.+OpenLimit)-.5*.88*Framing.Vector().Z;
+    const double BearingLimit=FMath::Max(OpenLimit,HalfDepth-FMath::Sqrt(1.+.5*.5));
     V Pedestal=V::ZeroVector;
     if(City>0.&&Targeting()&&ShoulderMix<1.) {
         // The tall orbit can start over the spine or on either flank.
@@ -264,7 +269,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         // published shoulder, including any previous obstruction.
         const double PriorMix=FMath::SmoothStep(0.,1.,PreviousLock);
         const double Offset=Lens.UnrotateVector(Camera+Motion-Root).Y/R;
-        Across=FMath::Lerp(FMath::Clamp(Offset,-OpenLimit,OpenLimit),StreetLens::LockOffset,
+        Across=FMath::Lerp(FMath::Clamp(Offset,-BearingLimit,BearingLimit),StreetLens::LockOffset,
             (ShoulderMix-PriorMix)/(1.-PriorMix));
     } else if(City>0.&&!Targeting()) {
         // A broad back hides the low edge of a glancing blow. Look
@@ -282,7 +287,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         // Ease the lateral offset in lens space. The previous mouse
         // rotation must not introduce a sideways kick on a fast turn.
         const V Last=Lens.UnrotateVector(Camera+Motion-Root)/R;
-        const double Previous=FMath::Clamp(Last.Y,-OpenLimit,OpenLimit);
+        const double Previous=FMath::Clamp(Last.Y,-BearingLimit,BearingLimit);
         const double Follow=1.-FMath::Exp(-6.*Dt);
         double SideGoal=Bias,PanFollow=Follow;
         if(Player.UsesPads()&&!Strand.Stuck&&Strand.Grip<=0.&&View.Pitch<0.) {
@@ -459,8 +464,8 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 }
                 // Find the narrowest view of this bearing with enough
                 // angular room for the lateral follow lag.
-                auto OpenBearing=[&](V At,V Normal,V Shift) {
-                    double Good=-OpenLimit*FMath::Sign(Bias),Bad=-Good;
+                auto OpenBearing=[&](V At,V Normal,V Shift,double Bound) {
+                    double Good=-Bound*FMath::Sign(Bias),Bad=-Good;
                     for(int Cut=0;Cut<10;++Cut) {
                         const double Mid=.5*(Good+Bad);
                         const V Eye=StreetLens::Eye(Root,R,View,Back,Mid)+Shift;
@@ -482,7 +487,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                         // core, the visible feet and full boom clearance.
                         for(double Lift:{0.,-.5}) {
                             const V Shift=LowShift*(1.-Lift);
-                            for(double Side:{OpenBearing(Lip,Axis,Shift),First*OpenLimit}) {
+                            for(double Side:{OpenBearing(Lip,Axis,Shift,BearingLimit),First*OpenLimit}) {
                                 const V Eye=StreetLens::Eye(Root,R,View,Back,Side)+Shift;
                                 if(!ClearLip(Eye)||HiddenPoints(Side,Lift)>Best||
                                    World->SweepTestByChannel(Pivot,Eye,FQuat::Identity,ECC_Camera,
@@ -504,7 +509,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                         const V Next=StreetLens::Eye(Root,R,View,Back,Previous+Span*Follow)+Pedestal;
                         if(((Next-Lip).GetSafeNormal()|Axis)<.11&&
                            ClearLip(StreetLens::Eye(Root,R,View,Back,SideGoal)+Pedestal)) {
-                            const double Open=OpenBearing(Lip,Axis,Pedestal);
+                            const double Open=OpenBearing(Lip,Axis,Pedestal,BearingLimit);
                             PanFollow=FMath::Clamp((Open-Previous)/Span,Follow,1.);
                             EdgeView=true;
                         }
@@ -545,7 +550,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                     const V Base=Foot+R*(Along*.10-Up*.28);
                     const V LowEye=StreetLens::Eye(Root,R,View,Back,SideGoal)+LowShift;
                     if(FMath::PointDistToSegment(Root,LowEye,Course)<R) {
-                        const double Good=OpenBearing(Facade.ImpactPoint,Normal,.5*LowShift);
+                        const double Good=OpenBearing(Facade.ImpactPoint,Normal,.5*LowShift,OpenLimit);
                         const V HighEye=StreetLens::Eye(Root,R,View,Back,Good)+.5*LowShift;
                         if(FMath::PointDistToSegment(Root,HighEye,Course)>R&&
                            FMath::PointDistToSegment(Root,HighEye,Base)>R&&

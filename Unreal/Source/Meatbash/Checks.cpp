@@ -16264,6 +16264,53 @@ void FStreet::Verify(bool Write)
                                 !Trace(Camera,RimSample,0.,Player.Body).bBlockingHit&&Lens.Equals(View,.0001)&&
                                 EdgeAim.bBlockingHit&&SightAim(WalkRoot).Equals((EdgeAim.ImpactPoint-WalkRoot).GetSafeNormal(),.001),
                                 TEXT("The turning shoulder exposes the loaded underside of a projecting course without losing aim"));
+                            // The same loaded underside at a shallower approach.
+                            // A clear strip still exists just past the flat orbit.
+                            for(int RimHz:{24,60}) {
+                                const Rot RimAim(-28.,-16.*Side,0.);
+                                TGuardValue<Rot> ObliqueView(View,RimAim),ObliqueLens(Lens,RimAim);
+                                const V RimUp=View.RotateVector(Up);
+                                const V RimLow=RimUp*((-.17-.88*RimUp.Z)*WalkSize);
+                                auto RimAtSide=[&](double OffsetRim,double RimLevel) {
+                                    return StreetLens::Eye(WalkRoot,WalkSize,View,4.65*WalkSize,-OffsetRim*Side)+RimLevel*RimLow;
+                                };
+                                TGuardValue<V> ObliqueEye(Camera,RimAtSide(1.32,1.));
+                                const V WitnessEye=RimAtSide(1.40,1.5);
+                                const V RimPivot=StreetLens::Shoulder(WalkRoot,WalkSize);
+                                FCollisionQueryParams RimQuery;
+                                RimQuery.AddIgnoredComponent(Player.Body);
+                                auto RimLane=[&](V A,V B) {
+                                    return !World->SweepTestByChannel(A,B,FQuat::Identity,ECC_Camera,
+                                        FCollisionShape::MakeSphere(StreetLens::ProbeRadius(WalkSize)),RimQuery);
+                                };
+                                auto RimClear=[&](V RimPoint) {
+                                    const V LocalRim=RimAim.UnrotateVector(RimSample-RimPoint);
+                                    return FMath::Abs(LocalRim.Y)<.70*LocalRim.X&&FMath::Abs(LocalRim.Z)<.39*LocalRim.X&&
+                                        FMath::PointDistToSegment(WalkRoot,RimPoint,LoadedEdge.ImpactPoint)>WalkSize&&
+                                        !Trace(RimPoint,RimSample,0.,Player.Body).bBlockingHit;
+                                };
+                                const double WitnessAngle=(WitnessEye-LoadedEdge.ImpactPoint).GetSafeNormal()|EdgeAxis;
+                                const bool LaneProved=CaughtEdge&&WitnessAngle>.11&&RimClear(WitnessEye)&&
+                                    RimLane(RimPivot,WitnessEye)&&RimLane(Camera,WitnessEye);
+                                bool Preserved=true;
+                                double PanSpeed=0.;
+                                for(int Step=0;Step<RimHz;++Step) {
+                                    const V From=Camera;
+                                    OrbitCamera(1.f/RimHz,4.65*WalkSize,V::ZeroVector);
+                                    const V CoreView=Lens.UnrotateVector(WalkRoot-Camera);
+                                    Preserved&=RimLane(From,Camera)&&RimLane(RimPivot,Camera)&&
+                                        StreetLens::CoreFits(CoreView,WalkSize,StreetLens::OrbitFOV(CoreView,WalkSize))&&
+                                        View.Equals(RimAim,.0001)&&Lens.Equals(RimAim,.0001);
+                                    PanSpeed=FMath::Max(PanSpeed,V::Dist(From,Camera)*RimHz/WalkSize);
+                                }
+                                const double SettledAngle=(Camera-LoadedEdge.ImpactPoint).GetSafeNormal()|EdgeAxis;
+                                const auto RimFocus=Trace(Camera,Camera+Lens.Vector()*12000.,0.,Player.Body);
+                                UE_LOG(LogTemp,Display,TEXT("Oblique rim %.0f side %.0f hz %d lane %d available %.4f face %.4f slew %.4f kept %d"),
+                                    StandingKg,Side,RimHz,int(LaneProved),WitnessAngle,SettledAngle,PanSpeed,int(Preserved));
+                                Require(LaneProved&&SettledAngle>=.10&&Preserved&&RimClear(Camera)&&PanSpeed<.23*24.&&
+                                    RimFocus.bBlockingHit&&SightAim(WalkRoot).Equals((RimFocus.ImpactPoint-WalkRoot).GetSafeNormal(),.001),
+                                    TEXT("A pitched chase view exposes the underside on a shallow approach without losing the shoulder or aim"));
+                            }
                             Spandrel->DestroyComponent();
                             // The bearing can be a separate course, below
                             // the flank ray. The return hides that course
@@ -17385,6 +17432,45 @@ void FStreet::Verify(bool Write)
                     if(Member) Member->DestroyComponent();
                 SheetWalker.Body->DestroyComponent();
                 SlidingBed->DestroyComponent();
+            }
+            // After losing the left wrist, the rear heel in Counter
+            // departed a paid print by 44.36 cm on a 37.24 cm stroke.
+            // Start the three-leg gait from rest. The loaded print,
+            // not the advancing pelvis, supplies the first origin.
+            for(int LimpHz:{24,60,120}) {
+                constexpr double LimpSpeed=188.7;
+                const float LimpDt=1.f/LimpHz;
+                FCreature LimpRig;
+                LimpRig.Mass=86.02f;
+                LimpRig.Severed=1;
+                LimpRig.Facing=V::ForwardVector;
+                const double LimpRadius=LimpRig.FreeRadius();
+                Spawn(LimpRig,DeckTop+Up*(1.074*LimpRadius),3);
+                // In the surviving order 1,2,3 the second leg rises
+                // while the third is in stance. Include Animate's step.
+                LimpRig.Phase=float((4.*UE_DOUBLE_PI/3.+.98)/2.83-LimpSpeed*LimpDt/LimpRadius);
+                Animate(LimpRig,LimpDt);
+                Move(LimpRig,{},LimpDt);
+                const V LimpToe=LimpRig.Feet[8],LimpPartner=LimpRig.Feet[9];
+                double LimpForce=0.;
+                for(const auto& Leg:LimpRig.Plants)
+                    if(Leg.Index==8&&Leg.Floor.Get()==BearingDeck) LimpForce+=Leg.NormalForce*.01;
+                const bool LimpPair=LimpRig.Pads[2].Support.Get()==BearingDeck&&LimpRig.Pads[3].Support.Get()==BearingDeck;
+                LimpRig.LastSpeed=LimpRig.Facing*LimpSpeed;
+                LimpRig.Body->SetWorldLocation(LimpRig.Pos()+LimpRig.LastSpeed*LimpDt,false,nullptr,ETeleportType::TeleportPhysics);
+                LimpRig.Body->SetPhysicsLinearVelocity(LimpRig.LastSpeed);
+                Animate(LimpRig,LimpDt);
+                const V LimpLift=LimpRig.Feet[8]-LimpToe;
+                const double LimpLimit=2.*5.34*LimpRadius*LimpDt;
+                const double LimpSlip=V::Distance(LimpRig.Feet[9],LimpPartner);
+                UE_LOG(LogTemp,Display,TEXT("Limp departure %d Hz pair %d paid %.2f N travel %.4f limit %.4f rise %.4f partner %.4f"),
+                    LimpHz,int(LimpPair),LimpForce,LimpLift.Size(),LimpLimit,LimpLift.Z,LimpSlip);
+                Require(LimpPair&&LimpForce>0.&&LimpRig.Pads[3].Support.Get()==BearingDeck&&LimpSlip<.1&&
+                    !LimpRig.Pads[2].Support.IsValid()&&LimpLift.X>0.&&LimpLift.Z>0.&&LimpLift.Size()<=LimpLimit+.1,
+                    TEXT("A surviving heel leaves its paid print within one stroke while the opposite heel stays on the deck"));
+                for(auto* Member:{LimpRig.Hide,LimpRig.Legs,LimpRig.Ribbons,LimpRig.Tendon,LimpRig.Fibres})
+                    if(Member) Member->DestroyComponent();
+                LimpRig.Body->DestroyComponent();
             }
             // A heel unloading into the stride starts on the slab.
             // Carry it with that same slab during the first swing tick,
@@ -54731,6 +54817,8 @@ void FStreet::Verify(bool Write)
                 UE_LOG(LogTemp,Display,TEXT("Upper fold %d/4 chest-side stroke %.4f cm"),BackedFolds,LongestFold);
                 Require(BackedFolds==4,TEXT("The upper leg rounds a finite plate when the chest has room and holds a flush underside"));
             }
+            extern bool CheckBuriedHeel();
+            Require(CheckBuriedHeel(),TEXT("A buried heel cannot pull the clear calf around a block while a free leg keeps its common support"));
             // A buried ankle and chest clear the underside of an
             // iron member. The bent shin reaches up around its end.
             {

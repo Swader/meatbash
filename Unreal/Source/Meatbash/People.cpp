@@ -2222,6 +2222,7 @@ void FStreet::People(float Dt)
         const double PriorHip=H.HasPose?Before[0].TransformPosition(Joints[0]).Z:PelvisBase.Z;
         const double Descent=(PriorHip-VerticalSpeed*Dt-PelvisBase.Z)/PedestrianHeight-Joints[0].Z;
         V Targets[2],Guide[2];
+        double ToeLimit[2]{};
         double StepUp=0.,AheadGrade=-DBL_MAX;
         V TreadPlane[2]={Up,Up};
         for(int b=0;b<2;b++) {
@@ -2520,10 +2521,16 @@ void FStreet::People(float Dt)
                 if(!OnTread(Rear)&&OnTread(BodyScan.Outsole[b].Max.X*.5))
                     NextPitch=FMath::FInterpConstantTo(H.FootPitch[b],0.,Dt,RollSpeed);
             }
+            const double HeldYaw=H.FootYaw[b],HeldPitch=H.FootPitch[b];
             H.FootPitch[b]=NextPitch;
             if(!H.HasPose) H.FootYaw[b]=Facing.Yaw;
             const double FaceShoe=Facing.Yaw+(Lock.Support.IsValid()?0.:FootLead);
             const FVector2D Lift=H.TurnShoe(BodyScan,b,FaceShoe,Dt,H.HasPose&&WasLocked);
+            // The stance may spend only the roll left under the same
+            // angular speed limit. Keep the existing pivot on a yawing sole.
+            if(H.HasPose&&WasLocked&&Lock.Support.IsValid()&&NextPitch>0.&&Dash>0.&&
+               StartDrive<=0.&&H.Stumble<=0.&&!H.Falling&&H.FootYaw[b]==HeldYaw)
+                ToeLimit[b]=FMath::Min(ToeSteps*ShoeIncrement,HeldPitch+RollSpeed*Dt);
             double RecoveryLift=Heel*(1.-.69*Drag)+PivotLift;
             if(H.HasPose&&!Plant&&FMath::Abs(TreadRise)<23.) {
                 // The free heel travels with the hips until the toe climbs
@@ -2676,7 +2683,37 @@ void FStreet::People(float Dt)
             }
         }
         for(int b=0;b<2;b++) {
-            if(H.Soles[b].Support.IsValid()) Shift.Z=FMath::Min(Shift.Z,H.HipLimit(b,Targets[b],Shift+HipShift[b])-HipShift[b].Z);
+            if(!H.Soles[b].Support.IsValid()) continue;
+            auto Ceiling=[&](V At){return H.HipLimit(b,At,Shift+HipShift[b])-HipShift[b].Z;};
+            double Cap=Ceiling(Targets[b]);
+            // Extend over the loaded toe before lowering the whole pelvis.
+            // Use the scanned rolling arc, then recheck the actual reach.
+            const double Roll=H.FootPitch[b];
+            if(Cap<Shift.Z&&ToeLimit[b]>Roll&&!H.Soles[1-b].Support.IsValid()) {
+                const V Axis=Rot(0.,H.FootYaw[b],0.).Vector();
+                const V Along=FrameOf.InverseTransformVectorNoScale(Axis);
+                const auto Rock=BodyScan.AnkleLift(b,Roll);
+                auto Rolling=[&](double Angle) {
+                    const auto Delta=BodyScan.AnkleLift(b,Angle)-Rock;
+                    return Targets[b]+Along*Delta.X+Up*Delta.Y;
+                };
+                const double Gain=Ceiling(Rolling(ToeLimit[b]))-Cap;
+                if(Gain>0.&&((Joints[1+4*b]+Shift+HipShift[b]-Targets[b])|Along)>0.) {
+                    const double Angle=FMath::Lerp(Roll,ToeLimit[b],FMath::Min(1.,(Shift.Z-Cap)/Gain));
+                    const V Rolled=Rolling(Angle);
+                    const double NewCap=Ceiling(Rolled);
+                    const double Station=BodyScan.AnkleLift(b,Angle).X+SoleStation(BodyScan,b,Angle);
+                    const V At=H.Plants[b]+(Axis*Station-Up*BootPivot)*PedestrianHeight;
+                    const auto Hit=Trace(At+Up*2.,At-Up*2.,0,H.Body);
+                    if(Hit.IsValidBlockingHit()&&Hit.GetComponent()==H.Soles[b].Support.Get()&&
+                       Hit.ImpactNormal.Z>.51&&FMath::Abs(Hit.ImpactPoint.Z-At.Z)<1.&&NewCap>Cap) {
+                        H.FootPitch[b]=Angle;
+                        Targets[b]=Rolled;
+                        Cap=NewCap;
+                    }
+                }
+            }
+            Shift.Z=FMath::Min(Shift.Z,Cap);
         }
         const double RequestedHip=Shift.Z;
         // Toe-off removes the height constraint from the planted leg.
@@ -5053,6 +5090,69 @@ bool FStreet::CheckSprint()
                 (ArcHz==24||FMath::Abs(Carry-PriorCarry[int(Sign>0)])<.2);
             PriorCarry[int(Sign>0)]=Carry;
         }
+    }
+    // Enter the cut in flight. Compare the last loaded hip and first
+    // free rise with the same step taken straight across this deck.
+    for(int LeadSole:{0,1}) for(int RollHz:{24,60,120}) {
+        const float RollDt=1.f/RollHz;
+        const auto& OutsoleScan=LoadScan(Runner.Id)[0];
+        static const FGait StepClock;
+        const double StepPeriod=FMath::Lerp(StepClock.At(FGait::Run,0.,10).Y,StepClock.At(FGait::Dash,0.,10).Y,
+            FMath::SmoothStep(381.,608.,421.));
+        auto DepartDeck=[&](double Bearing) {
+            FPedestrian Cutter;
+            Cutter.Id=Runner.Id;
+            Cutter.Body=Runner.Body;
+            Cutter.Model=Runner.Model;
+            Cutter.Last=LaneStart;
+            Cutter.Body->SetWorldLocation(LaneStart);
+            Cutter.Plants[0]=Cutter.Plants[1]=LaneStart-Up*88.;
+            Cutter.Model->SetWorldLocationAndRotation(Cutter.Plants[0],Rot::ZeroRotator);
+            Cutter.Bind.Init(FTransform::Identity,10);
+            Cutter.Speed=421.f;
+            Cutter.Cycle=float((1.006+.5*LeadSole-2.*RollDt/StepPeriod)*2.*PI);
+            Cutter.Heading=Cutter.Route=V::ForwardVector;
+            Cutter.Alarm=Cutter.Decision=1.f;
+            Cutter.Danger=LaneStart-V::ForwardVector*600.;
+            Runner=MoveTemp(Cutter);
+            Lane->People(RollDt);
+            OK&=!Runner.Soles[0].Support.IsValid()&&!Runner.Soles[1].Support.IsValid();
+            Runner.Route=Rot(0.,Bearing,0.).Vector();
+            V InitialPrint=V::ZeroVector;
+            double HeldZ=0.,ToeAngle=0.;
+            for(int TickOnDeck=0;TickOnDeck<RollHz/3;++TickOnDeck) {
+                const double OldPitch=Runner.FootPitch[LeadSole];
+                Lane->People(RollDt);
+                const auto& RootFrame=Runner.Model->GetComponentTransform();
+                const double Pelvis=RootFrame.TransformPosition(Runner.Bind[0].TransformPosition(Joints[0])).Z;
+                OK&=!Runner.Soles[1-LeadSole].Support.IsValid();
+                if(!Runner.Soles[LeadSole].Support.IsValid()) {
+                    OK&=TickOnDeck>=3&&ToeAngle>0.&&(Bearing==0.?FMath::Abs(Runner.Heading.Y)<.001:
+                        FMath::Sign(Bearing)*Runner.Heading.Y>.2);
+                    return V(HeldZ-LaneStart.Z+88.,Pelvis-HeldZ,ToeAngle);
+                }
+                if(!TickOnDeck) InitialPrint=Runner.Plants[LeadSole];
+                ToeAngle=Runner.FootPitch[LeadSole];
+                const auto Rock=OutsoleScan.AnkleLift(LeadSole,ToeAngle);
+                const V BootAxis=Rot(0.,Runner.FootYaw[LeadSole],0.).Vector();
+                const V Grounded=InitialPrint+PedestrianHeight*(BootAxis*Rock.X+Up*Rock.Y);
+                const int Shin=2+LeadSole*4;
+                const V JointPoint=RootFrame.TransformPosition(Runner.Bind[Shin].TransformPosition(TipOf(Shin)));
+                OK&=Runner.Soles[LeadSole].Support.Get()==Deck&&Grounded.Equals(JointPoint,.01)&&
+                    FMath::Abs(ToeAngle-OldPitch)<=16.*RollDt+1.e-6;
+                HeldZ=Pelvis;
+            }
+            OK=false;
+            return V::ZeroVector;
+        };
+        const V LevelStep=DepartDeck(0.);
+        const V BankStep=DepartDeck(LeadSole?-24.:24.);
+        UE_LOG(LogTemp,Display,TEXT("Street toe drive %d Hz side %d hip %.3f %.3f rise %.3f %.3f roll %.4f %.4f"),
+            RollHz,LeadSole,LevelStep.X,BankStep.X,LevelStep.Y,BankStep.Y,LevelStep.Z,BankStep.Z);
+        // Allow the straight knee's own fitting margin. A level turn
+        // should not spend a new extension when neither toe can push.
+        OK&=LevelStep.Y>0.&&BankStep.Y>0.&&BankStep.Y<=LevelStep.Y+.002*PedestrianHeight&&
+            BankStep.X>=LevelStep.X-.002*PedestrianHeight;
     }
     // Change course at the same instant in flight. Compare the free
     // ankle against the straight take before the next shoe can steer
