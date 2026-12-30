@@ -12,17 +12,17 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 [Play Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) · [Compare Windows 2396](Builds/Continuity2396/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
-Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396 and 2430 write save format 037. Keep a separate copy of older saves.
+Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396, 2430 and 2447 write save format 037. Keep a separate copy of older saves.
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
 
-### Windows 2430 results
+### Windows 2447 results
 
-[Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) checks the camera against the deformed body in a tight turn, keeps the final short escape route while there is room to stand, carries the free rear hip through the counter and keeps splashes connected over steep water. [Compare twelve excerpts](Evidence/Continuity.html) or [read the test results](Evidence/Fieldwork.md).
+Keep [Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) for play. [Windows 2447](Builds/Continuity2447/Windows/Meatbash.exe) is the comparison build for the moving camera, steel contacts, folding membrane and breaking water. [Compare twelve excerpts](Evidence/Continuity.html), [read the test results](Evidence/Fieldwork.md) or [see the destruction trials](DESTRUCTION.md).
 
-In [the collapse](Evidence/Windows2430/FailedEscape.mp4) the creature clears the shop and reaches the street. The camera still passes underneath it. A foreleg thins against iron at 11.38 seconds and the recording failed the skin check. [The awning fight](Evidence/Windows2430/FailedPaw.mp4) failed the camera and paw checks. The moving lock flips between the doorway and a clear view. The camera in Windows 2396 is steadier in this fight.
+In [the shop](Evidence/Windows2447/UnverifiedThrow.mp4) the player picked up glass twice while targeting a stocked display. The [giant](Evidence/Windows2447/MissedShoulder.mp4) missed the strike and [the lock](Evidence/Windows2447/FailedPaw.mp4) still shook at the door. In [the collapse](Evidence/Windows2447/FailedEscape.mp4) the player escaped, but one patch of flesh stretched 171 cm against the display. The [2396 fight camera](Builds/Continuity2396/Windows/Meatbash.exe) is steadier in the awning test.
 
-Seven package checks, five previous saves and 88 tool tests passed before recording. At 1440 × 810 the street averaged **36.95 FPS**, the flood **29.01 FPS** and the collapse **18.81 FPS**. The slowest collapse frame took 117.93 ms. The heaviest cost was sliding the skin against debris. Astra 6.3 accepted the escape, flood and counter gameplay and rejected cinematic realism in all seven recordings.
+Seven package checks, five previous saves and 88 tool tests passed before filming. At 1440 × 810 a single street run averaged **35.42 FPS**, the flood **28.69 FPS** and the collapse **18.03 FPS**. The slowest collapse frame took 74.81 ms. Astra 6.3 accepted the flood and counter gameplay and rejected cinematic realism in all seven recordings.
 
 ### Movement and combat
 

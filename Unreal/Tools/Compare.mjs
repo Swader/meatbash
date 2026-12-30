@@ -4,6 +4,18 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2447 • The first slab","Windows2430/FailedEscape",3.9,"Windows2447/FailedEscape",3.9,3.8,"Watch the ceiling, the piece falling against the shelves and the stock behind it. The two falls have different contact paths."],
+["Windows 2447 • Contact under cover","Windows2430/FailedEscape",10.88,"Windows2447/FailedEscape",10.88,1.98,"The arm meets iron on the left. On the right a leg stretches past the display at 11.79 s. Both runs failed the skin check."],
+["Windows 2447 • Back on the street","Windows2430/FailedEscape",17.1,"Windows2447/FailedEscape",17.1,5.9,"Follow the low route and the return to standing. A second obstruction crosses the camera after the newer escape."],
+["Windows 2447 • Awning strike","Windows2430/FailedPaw",7.31,"Windows2447/FailedPaw",7.31,2.4,"Watch under the front paw as the shop breaks up. Both runs measured a large change of paw volume during the pressure fit."],
+["Windows 2447 • View past the lamp","Windows2430/FailedPaw",10.21,"Windows2447/FailedPaw",10.21,1.75,"Both cameras reverse direction beside the doorway. The jamb hides more of the player in the closer view."],
+["Windows 2447 • A missed shoulder","Windows2430/Titan",5.49,"Windows2447/MissedShoulder",5.49,3.36,"The giant hit the sill on the left. The different approach on the right missed it and missed the rolling taxi. The footage cannot prove a better landing."],
+["Windows 2447 • Pickup under the awning","Windows2430/Breach",3.9,"Windows2447/UnverifiedThrow",3.9,3.54,"The first player lifts the display. The second picks up glass, drops it, then loses the next grip. The display stays upright."],
+["Windows 2447 • Closing stroke","Windows2430/Controls",10.64,"Windows2447/Controls",10.64,1.3,"Watch the two tips fold against the shoulders as the feet touch. The change to the fingers is subtle. Both outlines still contract quickly."],
+["Windows 2447 • Breaking crest","Windows2430/Surge",2.32,"Windows2447/Surge",2.32,1.63,"Track the lip below the timber. Its edges fade into foam before a distinct mass of water turns down."],
+["Windows 2447 • Timber and wake","Windows2430/Surge",5.34,"Windows2447/Surge",5.34,3.37,"Follow the wet wood beside the creature and the wake behind each step."],
+["Windows 2447 • Catch","Windows2430/Counter",0.44,"Windows2447/Counter",0.44,1.39,"The hand is partly concealed. Watch the rival pivot into the taxi."],
+["Windows 2447 • Rear support","Windows2430/Counter",5.23,"Windows2447/Counter",5.23,1.56,"The rear legs exchange support quickly. The hips still lag the returning leg."],
 ["Windows 2430 • The shelf turn","Windows2422/FailedEscape",1.56,"Windows2430/FailedEscape",1.56,1.81,"Watch the shelf uprights and the feet. The new path skirts a planted leg, but the lens still passes under the body."],
 ["Windows 2430 • Concrete and stock","Windows2422/FailedEscape",4.35,"Windows2430/FailedEscape",4.35,3.54,"Follow the falling shelf and the loose stock through the dust. These are separate physics runs."],
 ["Windows 2430 • Foreleg under steel","Windows2422/FailedEscape",10.88,"Windows2430/FailedEscape",10.88,1.63,"On the right the foreleg narrows into a strip along the black beam. The contact test failed."],
