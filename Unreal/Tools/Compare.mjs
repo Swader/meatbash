@@ -4,6 +4,18 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2430 • The shelf turn","Windows2422/FailedEscape",1.56,"Windows2430/FailedEscape",1.56,1.81,"Watch the shelf uprights and the feet. The new path skirts a planted leg, but the lens still passes under the body."],
+["Windows 2430 • Concrete and stock","Windows2422/FailedEscape",4.35,"Windows2430/FailedEscape",4.35,3.54,"Follow the falling shelf and the loose stock through the dust. These are separate physics runs."],
+["Windows 2430 • Foreleg under steel","Windows2422/FailedEscape",10.88,"Windows2430/FailedEscape",10.88,1.63,"On the right the foreleg narrows into a strip along the black beam. The contact test failed."],
+["Windows 2430 • From the shop to the street","Windows2422/FailedEscape",16.83,"Windows2430/FailedEscape",16.83,4.55,"Follow the route cue through the gap. The newer player emerges beside the shop and can fight again."],
+["Windows 2430 • Lock by the lamp","Windows2422/FailedPaw",10.07,"Windows2430/FailedPaw",10.07,1.89,"The lamp masks the rival. The right view repeatedly catches the edge of the doorway during recovery."],
+["Windows 2430 • The rear foot","Windows2422/Counter",5.21,"Windows2430/Counter",5.21,1.53,"The left hip drops less on the right. The other rear paw still changes support abruptly."],
+["Windows 2430 • The crest","Windows2405/Surge",2.35,"Windows2430/Surge",2.35,1.28,"Watch the lip beside the timber at the top of the trough. Foam separates from the crest as it turns."],
+["Windows 2430 • The second release","Windows2405/Surge",3.9,"Windows2430/Surge",3.9,2.44,"Watch the timber roll beside the player and compare the wake."],
+["Windows 2430 • The loaded display","Windows2422/Breach",4.37,"Windows2430/Breach",4.37,2.83,"Watch the grip, the passage through the doorway and the loose stock as the display hits the ceiling."],
+["Windows 2430 • The wing fold","Windows2422/Controls",10.62,"Windows2430/Controls",10.62,1.34,"The street-side wing opens clearly. The wing tips still disappear quickly as the creature turns."],
+["Windows 2430 • Shoulder and ledge","Windows2422/Titan",4.92,"Windows2430/Titan",4.92,2.95,"Look for the shoulder strike against the lower facade on the left. The roof and torso still hide much of the contact."],
+["Windows 2430 • Catch and release","Windows2422/Counter",0.44,"Windows2430/Counter",0.44,1.5,"Watch the rival swing around the gripped wrist and hit the taxi. The contact is brief and the bodies overlap."],
 ["Windows 2422 • First concrete post","Windows2415/FailedEscape",2.32,"Windows2422/FailedEscape",2.32,1.81,"The first post strikes on the right. Watch how much of the aisle and player remain visible while the dust crosses the shop."],
 ["Windows 2422 • The floor comes down","Windows2415/FailedEscape",4.22,"Windows2422/FailedEscape",4.22,2.77,"The large floor still drives a wave across the aisle. Follow the shelves and the light above them as the roof drops."],
 ["Windows 2422 • Behind the counter","Windows2415/FailedEscape",22.13,"Windows2422/FailedEscape",22.13,1.88,"The later fall leaves a black fixture between the player and the lens. The green direction marker is over the fixture at 22.8 seconds."],
