@@ -10,7 +10,21 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2187](Builds/Continuity2187/Windows/Meatbash.exe). Press **Escape → 1 · Invasion** to start small. Press **M** in the menu to tune physics. Tap **K** when the dog lunges, then hold and release **J**. Break a cabinet mount with **J**, hold **F** to lift the case, then release **F** to throw or press **K** to put it down. Check the weight beside the player meter. Throwing with an empty hand spends body mass.
+[Play Windows 2280](Builds/Continuity2280/Windows/Meatbash.exe) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+
+Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
+
+The arm carries small objects farther from the chest. A foot can now slide along two moving panes, and a passing shin can knock loose flesh away. The trapped camera looks for a clear shoulder past a detached leg. Spray follows the breaking wave as its mesh changes detail. The [playtest notes](Evidence/Fieldwork.md) include the contact tests and footage.
+
+All seven packaged checks and five earlier save formats passed. The first 1440 × 810 runs averaged [36.70 FPS on the street](Evidence/Windows2280/PackageProfile.log), [30.84 FPS in floodwater](Evidence/Windows2280/PackageSurgeProfile.log) and [17.47 FPS during collapse](Evidence/Windows2280/PackageStress.log). Across four [collapse repeats](Evidence/Windows2280/StressPairs.json) per build, median run speed was 19.09 FPS for 2280 and 18.68 FPS for 2250. The slowest 2280 repeat averaged 17.20 FPS. The [shop](Evidence/Windows2280/Breach.mp4) still has glass crossings and the [shield replay](Evidence/Windows2280/FailedPaw.mp4#t=10.28) still loses the player behind the awning.
+
+### Windows 2250
+
+[Play Windows 2250](Builds/Continuity2250/Windows/Meatbash.exe). The camera follows the striking wrist during a sidestep. Feet now track the edge of moving rubble, and a thrown rival loses speed on impact. The [playtest notes](Evidence/Fieldwork.md) include all seven packaged checks and the failed replays. The lens can still run into a canopy, a limb can stretch under a collapsed floor, and the escape can stall. At 1440 × 810 the street averaged 36.39 FPS, the flood 31.20 FPS and the collapse 20.25 FPS.
+
+### Windows 2187
+
+Press **Escape → 1 · Invasion** to start small. Press **M** in the menu to tune physics. Tap **K** when the dog lunges, then hold and release **J**. Break a cabinet mount with **J**, hold **F** to lift the case, then release **F** to throw or press **K** to put it down. Check the weight beside the player meter. Throwing with an empty hand spends body mass.
 
 The braced legs take the counter load. A running jump limits the heel stroke while the membrane opens. A falling strike accounts for the drop to a shop fixture. Loose goods can leave the open side of a shelf on launch. Broken bars bend from inside the poured concrete. A small prey animal needs space for its whole body before it can enter the street.
 
@@ -18,7 +32,7 @@ The braced legs take the counter load. A running jump limits the heel stroke whi
 
 ### Windows 2174
 
-[Play Windows 2174](Builds/Continuity2174/Windows/Meatbash.exe). Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Press **K** to parry the dog's lunge and **J** to strike when the cue appears. A late press still gets you bitten.
+Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Press **K** to parry the dog's lunge and **J** to strike when the cue appears. A late press still gets you bitten.
 
 The camera follows the edge of a stocked shelf through a tight turn. Intact roof edges remain climbable after another part of the roof breaks. Unsupported punches now dip at the elbow. Both sides of the elbow keep their own muscle shape. Streetlights follow the player across districts, and the flood shows a denser white edge on breaking water.
 
@@ -26,7 +40,7 @@ The camera follows the edge of a stocked shelf through a tight turn. Intact roof
 
 ### Windows 2163
 
-[Play Windows 2163](Builds/Continuity2163/Windows/Meatbash.exe). Press **Escape → 1 · Invasion** to start small. Use **M** from the menu to tune physics. Hold **F** to lift loose debris, release **F** to throw or press **K** to put it down.
+Press **Escape → 1 · Invasion** to start small. Use **M** from the menu to tune physics. Hold **F** to lift loose debris, release **F** to throw or press **K** to put it down.
 
 The camera checks products on the shelves and eases back after crawling out of rubble. The crawl prompt checks that the route is open. The guard hand now tests the edge of the display. Pinned creatures keep more of their volume during windup. Broken glass transmits more light through the face than the edges.
 
@@ -34,7 +48,7 @@ The camera checks products on the shelves and eases back after crawling out of r
 
 ### Windows 2147
 
-[Play Windows 2147](Builds/Continuity2147/Windows/Meatbash.exe). Press **Escape → 1 · Invasion** to start small. Use **M** from the menu for live tuning. Hold **F** to lift loose debris. Release **F** to throw or press **K** to put it down. The controls disappear once you commit to the throw.
+Press **Escape → 1 · Invasion** to start small. Use **M** from the menu for live tuning. Hold **F** to lift loose debris. Release **F** to throw or press **K** to put it down. The controls disappear once you commit to the throw.
 
 The camera slides around a shelf during a tight turn. The arm flexes along the elbow bend as it reaches. Glass edges now carry the fracture pattern from the face. The flood material preserves more of the foam when spray settles back on the water.
 
@@ -42,7 +56,7 @@ The camera slides around a shelf during a tight turn. The arm flexes along the e
 
 ### Windows 2139
 
-[Play Windows 2139](Builds/Continuity2139/Windows/Meatbash.exe). Press **Escape → 1 · Invasion** to start small. Use **M** from the menu for live tuning. On the corner route, the front paw stays clear of the rail. The shoulder holds the runner’s jacket during turns. Shop glass has a satin safety stripe. A braced foreleg carries more of the weight as a missed punch comes back.
+Press **Escape → 1 · Invasion** to start small. Use **M** from the menu for live tuning. On the corner route, the front paw stays clear of the rail. The shoulder holds the runner’s jacket during turns. Shop glass has a satin safety stripe. A braced foreleg carries more of the weight as a missed punch comes back.
 
 **Save format 037.** This package opened test saves from 031, 033, 034, 035 and 036. Keep each build in its own folder.
 
@@ -50,7 +64,7 @@ All seven packaged checks passed. The first run averaged 36.64 FPS on the street
 
 ### Windows 2129
 
-[Play Windows 2129](Builds/Continuity2129/Windows/Meatbash.exe). Press **Escape → 1 · Invasion** to start small. Use **M** from the menu to change live tuning. The lock camera has more room beside awnings. The parachute fold pulls less on the shoulder during landing. This build also changes missed punches, grip pressure, the runner’s jacket and foam on breaking water.
+Press **Escape → 1 · Invasion** to start small. Use **M** from the menu to change live tuning. The lock camera has more room beside awnings. The parachute fold pulls less on the shoulder during landing. This build also changes missed punches, grip pressure, the runner’s jacket and foam on breaking water.
 
 **Save format 037.** The package opened earlier 031, 033, 034, 035 and 036 test saves. Keep builds in separate folders.
 
@@ -58,7 +72,7 @@ All seven packaged checks passed. The first run averaged 37.20 FPS on the street
 
 ### Windows 2119
 
-[Play Windows 2119](Builds/Continuity2119/Windows/Meatbash.exe). Press **Escape → 1 · Invasion** to start small. Use **M** from the menu for live tuning. Target lock now shows when a bus hides the rival. The changes also affect quick parries, pushing off moving rubble, recoil, grip under pressure and the foam left behind a breaking wave.
+Press **Escape → 1 · Invasion** to start small. Use **M** from the menu for live tuning. Target lock now shows when a bus hides the rival. The changes also affect quick parries, pushing off moving rubble, recoil, grip under pressure and the foam left behind a breaking wave.
 
 **This build writes save format 037.** It restored 031, 033, 034, 035 and 036 test saves. A falling section now remembers where the building supported it. Keep the packages in separate folders.
 
@@ -68,7 +82,7 @@ All seven packaged checks passed. The first run averaged 37.60 FPS on the street
 
 ### Windows 2093
 
-[Play Windows 2093](Builds/Continuity2093/Windows/Meatbash.exe). Press **Escape → 1 · Invasion** to start small. Use **M** from the menu for live tuning. The new build changes shoulder loading on a landing, clearance around loose window posts, wing drag, turning on a planted paw, quick parry releases, recovery from a throw, pedestrian arm motion and foam drift.
+Press **Escape → 1 · Invasion** to start small. Use **M** from the menu for live tuning. The new build changes shoulder loading on a landing, clearance around loose window posts, wing drag, turning on a planted paw, quick parry releases, recovery from a throw, pedestrian arm motion and foam drift.
 
 **This build writes save format 036.** It restored 031, 033, 034 and 035 test saves. A checkpoint now remembers the time left before a rival loses interest. Keep the packages in separate folders.
 
@@ -78,39 +92,39 @@ All seven packaged checks passed. The first run averaged 37.49 FPS on the street
 
 ### Previous builds
 
-[Play Windows 2064](Builds/Continuity2064/Windows/Meatbash.exe). Press **Escape → 1 · Invasion** to start small. Use **M** from the menu to tune physics and material strengths. The new build changes the camera near overhead obstacles, the timing of knee parries, blood on broken surfaces, landing stance, folding wings and pedestrian steps at curbs. It writes save format 034 and loaded formats 031 and 033. Keep each build in its own folder.
+Press **Escape → 1 · Invasion** to start small. Use **M** from the menu to tune physics and material strengths. The new build changes the camera near overhead obstacles, the timing of knee parries, blood on broken surfaces, landing stance, folding wings and pedestrian steps at curbs. It writes save format 034 and loaded formats 031 and 033. Keep each build in its own folder.
 
 Watch the [corner jump](Evidence/Windows2064/Controls.mp4) and [shield encounter](Evidence/Windows2064/Cover.mp4). All seven packaged checks passed. The shield camera still hides the injury on the far side. Three collapse runs averaged 14.39–14.71 FPS. See the [run results](Evidence/Fieldwork.md).
 
-[Windows 2047 candidate](Builds/Continuity2047/Windows/Meatbash.exe) changes the roll after hatching, the jump beside a shop post, wing recoil, pedestrian collisions, awning lights and splash motion in flowing water. [Watch the corner jump](Evidence/Windows2047/Controls.mp4). All seven packaged checks passed. The separate [shield replay](Evidence/Windows2047/FailedPaw.mp4) failed the paw deformation check. Collapse performance ranged from 14.58 to 16.95 FPS. Save format remains 034. See the [run results](Evidence/Fieldwork.md) for limitations.
+Windows 2047 candidate changes the roll after hatching, the jump beside a shop post, wing recoil, pedestrian collisions, awning lights and splash motion in flowing water. [Watch the corner jump](Evidence/Windows2047/Controls.mp4). All seven packaged checks passed. The separate [shield replay](Evidence/Windows2047/FailedPaw.mp4) failed the paw deformation check. Collapse performance ranged from 14.58 to 16.95 FPS. Save format remains 034. See the [run results](Evidence/Fieldwork.md) for limitations.
 
-[Playtest build 2039](Builds/Continuity2039/Windows/Meatbash.exe) keeps the camera higher through an upward punch, carries the aim cue to contact and transfers the striking arm’s momentum into the window frame. It also changes the compression of the body under rubble, landing and braking, wing seams, the wet edge of floating timber and braking in floodwater. Press Escape and choose **1 · Invasion** to start small. Use **M** from the menu for live tuning.
+Playtest build 2039 keeps the camera higher through an upward punch, carries the aim cue to contact and transfers the striking arm’s momentum into the window frame. It also changes the compression of the body under rubble, landing and braking, wing seams, the wet edge of floating timber and braking in floodwater. Press Escape and choose **1 · Invasion** to start small. Use **M** from the menu for live tuning.
 
 **Build 2039 writes format 034.** It loaded the test saves from 1823 and 2000. Builds before 2026 cannot read these new saves. Each package saves in its own folder. Older checkpoints have no record of missed animals.
 
 The first packaged run averaged 37.93 FPS on the street and 29.28 in the flood. Collapses can still trap you and cause long frames. See [measurements and remaining defects](Evidence/Fieldwork.md) and [paired clips](Evidence/Continuity.html).
 
-Watch the [corner turn](Evidence/Windows2039/Controls.mp4) or the [previous opening chase](Evidence/Windows2026/Arrival.mp4). Build [2026](Builds/Continuity2026/Windows/Meatbash.exe) remains available.
+Watch the [corner turn](Evidence/Windows2039/Controls.mp4) or the [previous opening chase](Evidence/Windows2026/Arrival.mp4).
 
 ### Earlier playtests
 
-[Build 2000](Builds/Continuity2000/Windows/Meatbash.exe) writes format 033. Watch the [runner](Evidence/Windows2000/Arrival.mp4) and [guard](Evidence/Windows2000/Cover.mp4).
+Build 2000 writes format 033. Watch the [runner](Evidence/Windows2000/Arrival.mp4) and [guard](Evidence/Windows2000/Cover.mp4).
 
-[Build 1991](Builds/Continuity1991/Windows/Meatbash.exe) also writes format 033.
+Build 1991 also writes format 033.
 
-[Build 1964](Builds/Continuity1964/Windows/Meatbash.exe) also writes format 033.
+Build 1964 also writes format 033.
 
-[Build 1949](Builds/Continuity1949/Windows/Meatbash.exe) also writes format 033. It recorded 14.34 FPS on its first collapse.
+Build 1949 also writes format 033. It recorded 14.34 FPS on its first collapse.
 
-[Build 1945](Builds/Continuity1945/Windows/Meatbash.exe) also writes format 033. Its median collapse speed was 14.88 FPS over three runs.
+Build 1945 also writes format 033. Its median collapse speed was 14.88 FPS over three runs.
 
-[Build 1927](Builds/Continuity1927/Windows/Meatbash.exe) also writes format 033. Its recorded collapse ran at 16.14 FPS.
+Build 1927 also writes format 033. Its recorded collapse ran at 16.14 FPS.
 
-[Build 1915](Builds/Continuity1915/Windows/Meatbash.exe) also writes format 033. Its recorded collapse ran at 17.59 FPS with fewer broken spans.
+Build 1915 also writes format 033. Its recorded collapse ran at 17.59 FPS with fewer broken spans.
 
-[Build 1896](Builds/Continuity1896/Windows/Meatbash.exe) also writes format 033. It uses the previous contact and camera behaviour.
+Build 1896 also writes format 033. It uses the previous contact and camera behaviour.
 
-[Run build 1844](Builds/Continuity1844/Windows/Meatbash.exe) with its adjacent folders in place. Press Escape to select a street or M in that menu for tuning. In **Weather and light**, change **Street wind**, **Wind direction** and **Gust strength** to test a different wind. Set the speed to zero for still air. This package has its own save directory. Build 1844 reads earlier supported saves and writes format 032, which saves the travel of moving crests. For manual framing while feeding, set **Growth → Hunt camera** to zero. To adjust the lighting on shaded faces, open **Weather and light** and change **Daylight exposure blend**. [Build 1837](Builds/Continuity1837/Windows/Meatbash.exe) uses the same save format. [Build 1823](Builds/Continuity1823/Windows/Meatbash.exe) can read up to format 031. Keep a separate copy of your older saves. [Build 1608](Builds/Continuity1608/Windows/Meatbash.exe) can read up to 030. [Build 1255](Builds/Continuity1255/Windows/Meatbash.exe) remains available for earlier playthroughs. [Performance and test results](Evidence/Fieldwork.md) include frame times measured without recording.
+Build 1844 needed its adjacent folders. Press Escape to select a street or M in that menu for tuning. In **Weather and light**, change **Street wind**, **Wind direction** and **Gust strength** to test a different wind. Set the speed to zero for still air. This package has its own save directory. Build 1844 reads earlier supported saves and writes format 032, which saves the travel of moving crests. For manual framing while feeding, set **Growth → Hunt camera** to zero. To adjust the lighting on shaded faces, open **Weather and light** and change **Daylight exposure blend**. Build 1837 uses the same save format. Build 1823 can read up to format 031. Keep a separate copy of your older saves. Build 1608 can read up to 030. Build 1255 supported older playthroughs. [Performance and test results](Evidence/Fieldwork.md) include frame times measured without recording.
 
 While you charge a free strike, the cyan sight follows your aim. Orange brackets show the first surface the fist can reach. Under rubble, a charged strike only marks the wall where the camera can see a reachable patch. A slab or a raised arm can hide it. When you lock onto a rival outside the view, the amber arrow follows its direction around the edge.
 

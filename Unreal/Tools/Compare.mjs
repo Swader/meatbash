@@ -4,6 +4,17 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2280 • Outside the shop","Windows2250/Breach",4.98,"Windows2280/Breach",4.98,2.77,"Track the shelf as it sheds stock. The small item picked up next is dropped as cover."],
+["Windows 2280 • Awning obstruction","Windows2250/FailedPaw",8.9,"Windows2280/FailedPaw",8.9,3.04,"Follow the camera after the shield breaks. It still loses the fight under the awning."],
+["Windows 2280 • Dust and falling glass","Windows2250/FailedEscape",4.95,"Windows2280/FailedEscape",4.95,3.28,"Watch the storefront and the leading edge of the dust. Debris takes a different path in each run."],
+["Windows 2280 • Under the floor","Windows2250/FailedEscape",11.24,"Windows2280/FailedEscape",11.24,2.95,"Look for an open path as the camera tracks the shoulders through the debris."],
+["Windows 2280 • Caught calf","Windows2250/FailedEscape",17.2,"Windows2280/FailedEscape",17.2,1.52,"The right hind leg stretches at 17.83 s in the newer build. The red strip partly disappears behind the cabinet."],
+["Windows 2280 • Escape to the street","Windows2250/FailedEscape",24.96,"Windows2280/FailedEscape",24.96,5.6,"The newer run returns to full size, then loses a leg on the way out."],
+["Windows 2280 • Counter into a taxi","Windows2250/Counter",0.45,"Windows2280/Counter",0.45,1.3,"Follow the hand through the catch at 0.71 s and the wrist release at 0.95 s."],
+["Windows 2280 • Behind the bus","Windows2250/Counter",7.23,"Windows2280/Counter",7.23,4.58,"Watch the tracking marker and mass as the bus blocks the line of sight."],
+["Windows 2280 • Membrane recovery","Windows2250/Controls",10.47,"Windows2280/Controls",10.47,1.46,"Compare the shoulder and feet as the membrane folds."],
+["Windows 2280 • Breaking wave","Windows2250/Surge",2.45,"Windows2280/Surge",2.45,1.64,"Follow the bright rim and the spacing between crests after the first break."],
+["Windows 2280 • Running to the curb","Windows2250/Arrival",4.86,"Windows2280/Arrival",4.86,3.96,"Follow the planted shoe and the jacket at the shoulder through the step and turn."],
 ["Windows 2250 • taxi impact","Living2232/Counter/Counter",.36,"Windows2250/Counter",.36,1.35,"Follow the shoulder and incoming wrist through the sidestep. The first catch lands at 0.71 s."],
 ["Windows 2250 • shock front",1,4.08,"Windows2250/FailedEscape",4.87,3.54,"Follow the support, the fragments and the advancing dust. Watch how much of the failure stays in view."],
 ["Windows 2250 • trapped leg","Windows2215/FailedEscape",12.19,"Windows2250/FailedEscape",11.43,2.38,"The two falls land differently. Compare the stretched rear leg on the left with the broad foreground shape on the right."],
