@@ -20555,6 +20555,108 @@ void FStreet::Verify(bool Write)
                     Member->DestroyComponent();
                 PassingHeel.Body->DestroyComponent();
             }
+            // The body advances while a trailing heel clears a loose shard.
+            // Cross the old distance cutoff by half a stride sample on a
+            // clear deck. Only the stale ankle has no matching prior joint.
+            for(int ToeHz:{24,60}) for(int ToeCase:{0,1,2}) {
+                const float ToeDt=1.f/ToeHz;
+                auto ToeRig=MakeUnique<FCreature>();
+                ToeRig->Mass=100.f;
+                ToeRig->Facing=V::ForwardVector;
+                const double ToeR=ToeRig->FreeRadius(),ToeSphere=2.8*ToeR;
+                const V ToeRoot=DeckTop+Up*(1.106*ToeR);
+                Spawn(*ToeRig,ToeRoot,0);
+                Animate(*ToeRig,ToeDt);
+                const auto& ToeScan=LoadScan(ToeRig->Anatomy)[0];
+                const FTransform ToeBefore=ToeRig->Hide->GetComponentTransform();
+                auto& ToePad=ToeRig->Pads[3];
+                const bool ToeReady=ToePad.Support.Get()==BearingDeck&&ToeRig->Pads[2].Support.Get()==BearingDeck;
+                ToePad.Support.Reset();
+                ToeRig->SupportMask&=~uint16(1<<9);
+                ToeRig->Plants.RemoveAll([](const FCreature::FPlant& Seat){return Seat.Index==9;});
+                const V ToeSpeed=V::ForwardVector*504.,ToeAdvance=ToeSpeed*ToeDt;
+                const V ToeHome=ToeRig->Feet[9];
+                const double ToeLift=DeckTop.Z+14.-ToeRoot.Z;
+                const double ToeBack=FMath::Sqrt(ToeSphere*ToeSphere-FMath::Square(ToeHome.Y-ToeRoot.Y)-ToeLift*ToeLift);
+                const V ToeSource(ToeRoot.X-ToeBack+(1.5-ToeCase)*ToeAdvance.X,ToeHome.Y,ToeRoot.Z+ToeLift);
+                ToeRig->Feet[9]=ToeSource;
+                if(ToeCase<2) ToePad.Joint.AddToTranslation(ToeBefore.InverseTransformVector(ToeSource-ToeHome));
+                const V ToePrior=ToeBefore.TransformPosition(ToePad.Joint.TransformPositionNoScale(ToeScan.Pads[3]));
+                ToeRig->Phase=PI/2.35f;
+                ToeRig->LastSpeed=ToeSpeed;
+                ToeRig->Body->SetWorldLocation(ToeRoot+ToeAdvance,false,nullptr,ETeleportType::TeleportPhysics);
+                ToeRig->Body->SetPhysicsLinearVelocity(ToeSpeed);
+                Animate(*ToeRig,ToeDt);
+                const V ToeNow=ToeRig->Feet[9],ToeCore=ToeRig->Pos();
+                const auto& ToeAfter=ToeRig->Hide->GetComponentTransform();
+                const V ToeHip=ToeAfter.TransformPosition(ToeScan.Hips[3]);
+                const V ToeDrive=ToeNow-ToeSource-ToeAdvance;
+                const double ToeStrokeLimit=2.*ToeAdvance.X;
+                const bool ToeProof=ToeReady&&(ToePrior.Equals(ToeSource,.01)==(ToeCase<2))&&
+                    (V::Dist(ToeSource,ToeRoot)<ToeSphere)==(ToeCase<2)&&(V::Dist(ToeSource,ToeCore)<ToeSphere)==(ToeCase==0)&&
+                    !Trace(ToeSource,ToeHip,3.,ToeRig->Body).bBlockingHit&&
+                    ToeAfter.TransformPosition(ToePad.Joint.TransformPositionNoScale(ToeScan.Pads[3])).Equals(ToeNow,.01);
+                UE_LOG(LogTemp,Display,TEXT("Threshold toe %d Hz case %d proof %d span %.2f %.2f return %s budget %.2f"),
+                    ToeHz,ToeCase,int(ToeProof),V::Dist(ToeSource,ToeRoot),V::Dist(ToeSource,ToeCore),*ToeDrive.ToCompactString(),ToeStrokeLimit);
+                Require(ToeProof&&ToeDrive.X>0.&&(ToeCase==2?V::Dist(ToeNow,ToeCore)<ToeSphere:
+                    !ToePad.Support.IsValid()&&ToeDrive.Size()<=ToeStrokeLimit+.1),
+                    TEXT("A continuous ankle returns through a clear hip stroke while a stale joint starts at the new body"));
+                for(auto* Member:{ToeRig->Hide,ToeRig->Legs,ToeRig->Ribbons,ToeRig->Tendon,ToeRig->Fibres})
+                    if(Member) Member->DestroyComponent();
+                ToeRig->Body->DestroyComponent();
+            }
+            // Two successive brutes reuse the same skin. The defeated
+            // survivor's planted feet must not lead the new one's first sweep.
+            {
+                auto HuntContact=MakeUnique<FStreet>(Pawn);
+                HuntContact->Tune=Tune;
+                HuntContact->Materials=Materials;
+                HuntContact->FleshContact=FleshContact;
+                HuntContact->Mucus=Mucus;
+                HuntContact->Player.Body=HuntContact->Component<USphereComponent>();
+                HuntContact->Player.Body->SetWorldLocation(V(-1120.,7.*CityBlockCm,122.));
+                auto& HuntRoster=HuntContact->Invasion;
+                HuntRoster.Population.SetNum(5);
+                HuntRoster.Population[3]={{0,0},INDEX_NONE,100.f,0,0};
+                HuntRoster.Population[4]={{0,7},INDEX_NONE,100.f,0,0};
+                HuntRoster.Active=3;
+                auto& HuntBrute=HuntContact->Rival;
+                HuntBrute.Mass=HuntRoster.Population[3].Mass;
+                HuntBrute.Facing=V::ForwardVector;
+                HuntContact->Spawn(HuntBrute,DeckTop+Up*(1.106*HuntBrute.FreeRadius()),0);
+                HuntContact->Animate(HuntBrute,1.f/24);
+                auto* HuntMesh=HuntBrute.Hide;
+                const V HuntFoot=HuntBrute.Feet[9];
+                const auto& HuntScan=HuntContact->LoadScan(HuntBrute.Anatomy)[0];
+                const bool HuntSeated=HuntBrute.Pads[3].Support.Get()==BearingDeck&&
+                    (HuntBrute.SupportMask&(1<<9))&&!HuntBrute.Plants.IsEmpty()&&HuntBrute.Pose.Num()==HuntScan.P.Num()&&
+                    HuntMesh->GetComponentTransform().TransformPosition(
+                        HuntBrute.Pads[3].Joint.TransformPositionNoScale(HuntScan.Pads[3])).Equals(HuntFoot,.01);
+                HuntRoster.Consume(FInvasion::Player,HuntRoster.Active);
+                HuntBrute.Mass=0.f;
+                HuntBrute.Body->SetSimulatePhysics(false);
+                HuntBrute.Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                HuntMesh->SetVisibility(false);
+                HuntContact->Won=true;
+                HuntContact->NextHunt(1.f/24);
+                const bool HuntReuse=!HuntContact->Won&&HuntRoster.Active==4&&HuntBrute.Hide==HuntMesh&&
+                    HuntBrute.Previous.Equals(HuntBrute.Pos(),.01)&&V::Dist(HuntFoot,HuntBrute.Pos())>8.*HuntBrute.FreeRadius();
+                double HuntRange=0.;
+                int HuntHeld=0;
+                for(int k=0;k<4;++k) {
+                    HuntRange=FMath::Max(HuntRange,V::Dist(HuntBrute.Feet[6+k],HuntBrute.Pos()));
+                    HuntHeld+=HuntBrute.Pads[k].Support.IsValid();
+                }
+                UE_LOG(LogTemp,Display,TEXT("Hunt contact seated %d reuse %d mask %d plants %d held %d reach %.2f"),
+                    int(HuntSeated),int(HuntReuse),int(HuntBrute.SupportMask),HuntBrute.Plants.Num(),HuntHeld,HuntRange);
+                Require(HuntSeated&&HuntReuse&&!HuntBrute.SupportMask&&HuntBrute.Plants.IsEmpty()&&!HuntHeld&&
+                    HuntRange<2.8*HuntBrute.FreeRadius(),
+                    TEXT("A new survivor reusing the same skin starts with local feet and no prior tread"));
+                for(auto* Member:{HuntBrute.Hide,HuntBrute.Legs,HuntBrute.Ribbons,HuntBrute.Tendon,HuntBrute.Fibres})
+                    if(Member) Member->DestroyComponent();
+                HuntBrute.Body->DestroyComponent();
+                HuntContact->Player.Body->DestroyComponent();
+            }
             // The shoulder can stay compressed after the stick returns
             // to neutral. Residual strain alone cannot slide either pad.
             for(int Hertz:{24,60,120}) {
@@ -20574,6 +20676,48 @@ void FStreet::Verify(bool Write)
                     Hertz,int(Both),HeelBrace.Resistance.Size(),Drift,HeelBrace.PadSlip);
                 Require(Both&&HeelBrace.Resistance.Size()>.5&&Drift<1.e-6&&HeelBrace.PadSlip==0.,
                     TEXT("The shoulder relaxes through planted heels without dragging dry toes after releasing the stick"));
+                // Acquire a target over the same planted feet. Measure
+                // the available moment from the preceding leg solve.
+                auto PivotRig=MakeUnique<FStreet>(Pawn);
+                PivotRig->Player=HeelBrace;
+                PivotRig->Tune=Tune;
+                PivotRig->Tune.SpinInertia=1.f;
+                PivotRig->Tune.WetSlip=1.f;
+                PivotRig->Tune.BodyTurn=660.f;
+                double LoadArm=0.;
+                for(const auto& Leg:HeelBrace.Plants) if(Leg.Floor.Get()==BearingDeck)
+                    LoadArm+=Leg.NormalForce*V::Dist2D(HeelBrace.Pos(),Leg.Point);
+                const double WetArc=FMath::RadiansToDegrees(.5*.48*LoadArm*Slice*Slice/
+                    (.16*HeelBrace.Body->GetMass()*FMath::Square(HeelBrace.FreeRadius())));
+                for(double Side:{-1.,1.}) {
+                    auto PivotArc=[&](bool Lock,bool Guard) {
+                        PivotRig->Player.Facing=V::ForwardVector;
+                        PivotRig->Locked=Lock;
+                        PivotRig->StrideYawRate=0.;
+                        FInputFrame TurnInput;
+                        TurnInput.Move=V::RightVector*Side;
+                        TurnInput.Parry=Guard;
+                        PivotRig->FaceMovement(TurnInput,TurnInput.Move,TurnInput.Move,Slice);
+                        return Side*PivotRig->Player.Facing.Rotation().Yaw;
+                    };
+                    PivotRig->Wet=0.f;
+                    const double OnRoad=PivotArc(true,false);
+                    PivotRig->Wet=1.f;
+                    const double InRain=PivotArc(true,false);
+                    const double DirectArc=PivotArc(false,false),GuardArc=PivotArc(true,true);
+                    PivotRig->Tune.WetSlip=0.f;
+                    const double RestoredArc=PivotArc(true,false);
+                    PivotRig->Tune.WetSlip=1.f;
+                    HeelBrace.Body->SetPhysicsLinearVelocity(Up*240.);
+                    const double OffDeck=PivotArc(true,false);
+                    HeelBrace.Body->SetPhysicsLinearVelocity(V::ZeroVector);
+                    UE_LOG(LogTemp,Display,TEXT("Tread pivot %d Hz side %.0f dry %.4f wet %.4f load %.4f released %.4f direct %.4f guard %.4f"),
+                        Hertz,Side,OnRoad,InRain,WetArc,OffDeck,DirectArc,GuardArc);
+                    Require(InRain>0.&&InRain<OnRoad&&OffDeck>OnRoad&&
+                        FMath::Abs(InRain-WetArc)<.01*WetArc&&FMath::Abs(RestoredArc-OnRoad)<.001&&
+                        FMath::Abs(DirectArc-660.*Slice)<.001&&FMath::Abs(GuardArc-DirectArc)<.001,
+                        TEXT("The available tread moment limits a wet lock turn without slowing direct steering or a parry"));
+                }
                 for(auto* Member:{HeelBrace.Hide,HeelBrace.Legs,HeelBrace.Ribbons,HeelBrace.Tendon,HeelBrace.Fibres})
                     Member->DestroyComponent();
                 HeelBrace.Body->DestroyComponent();
@@ -27703,7 +27847,7 @@ void FStreet::Verify(bool Write)
             }
             // Let go of E on a real tread. The standing overlap also
             // looks one step above the current centre of the core.
-            for(int UnfoldHz:{24,60}) for(int UnfoldCase=0;UnfoldCase<(UnfoldHz==24?4:3);++UnfoldCase) {
+            for(int UnfoldHz:{24,60,120}) for(int UnfoldCase=0;UnfoldCase<6;++UnfoldCase) {
                 auto Crawler=MakeUnique<FCreature>();
                 Crawler->Mass=55.61f;
                 Crawler->Squeeze=1.f;
@@ -27714,22 +27858,38 @@ void FStreet::Verify(bool Write)
                 Crawler->Body->SetWorldLocation(RestFold);
                 Solid(Crawler->Body,true,Crawler->PhysicalMass());
                 const double UnfoldSpeed=Crawler->FreeRadius()*.59*1.75;
-                const double UnfoldGap=UnfoldCase==3?1.2*UnfoldSpeed/UnfoldHz:.04;
+                // The mantle can reach a fixed roof late in the expansion or
+                // only after the floor has lifted the whole body.
+                const bool FixedRoof=UnfoldCase>=4;
+                const double RadialStep=UnfoldSpeed/UnfoldHz;
+                const double UnfoldGap=UnfoldCase==4?.9*RadialStep:UnfoldCase>=3?1.2*RadialStep:.04;
                 const V FoldTop=RestFold+Up*(StartFold+UnfoldGap+10.);
                 auto* FoldedRoof=PrepareShape(TEXT("Cube"),TEXT("cement"),FoldTop,V(150.,150.,20.),Rot::ZeroRotator);
-                Solid(FoldedRoof,true,210.f);
+                Solid(FoldedRoof,!FixedRoof,FixedRoof?0.f:210.f);
                 if(UnfoldCase==1||UnfoldCase==2) FoldedRoof->SetPhysicsLinearVelocity(Up*(2.*UnfoldSpeed));
                 if(UnfoldCase==2) Crawler->Body->SetPhysicsLinearVelocity(Up*(2.*UnfoldSpeed));
                 V FoldPoint;
                 const double SeatGap=FoldedRoof->BodyInstance.GetDistanceToBody(RestFold,FoldPoint)-StartFold;
                 const auto Unfolded=SqueezeThrough(*Crawler,false,1.f/UnfoldHz);
                 const V FoldKick=V(Crawler->Body->BodyInstance.GetPhysicsActor()->GetGameThreadAPI().Acceleration())/UnfoldHz;
-                const V RoofKick=V(FoldedRoof->BodyInstance.GetPhysicsActor()->GetGameThreadAPI().Acceleration())/UnfoldHz;
-                const double FoldError=(FoldKick*Crawler->Body->GetMass()+RoofKick*FoldedRoof->GetMass()).Size();
+                const V RoofKick=FixedRoof?V::ZeroVector:V(FoldedRoof->BodyInstance.GetPhysicsActor()->GetGameThreadAPI().Acceleration())/UnfoldHz;
+                const double FoldError=FixedRoof?0.:(FoldKick*Crawler->Body->GetMass()+RoofKick*FoldedRoof->GetMass()).Size();
                 const bool Bears=UnfoldCase==0||UnfoldCase==2;
                 UE_LOG(LogTemp,Display,TEXT("Unfold pressure %d Hz case %d gap %.3f core %.4f roof %.4f rise %.4f balance %.5f"),
                     UnfoldHz,UnfoldCase,SeatGap,FoldKick.Z,RoofKick.Z,Unfolded.Lift,FoldError);
-                Require(SeatGap>0.&&SeatGap<2.*UnfoldSpeed/UnfoldHz-2.&&Crawler->Pos().Equals(RestFold,.01)&&
+                // Retain every original overlap witness. Independently
+                // locate the new clear and loaded seats by radial travel.
+                const bool OriginalSeat=UnfoldHz<120&&(UnfoldCase<3||(UnfoldHz==24&&UnfoldCase==3));
+                const bool InStroke=UnfoldCase<3||UnfoldCase==4;
+                const bool SeatKnown=SeatGap>0.&&SeatGap<2.*RadialStep&&
+                    (InStroke?SeatGap<RadialStep:SeatGap>RadialStep)&&(!OriginalSeat||SeatGap<2.*UnfoldSpeed/UnfoldHz-2.);
+                if(FixedRoof) {
+                    const double EndSpeed=FMath::Max(0.,UnfoldSpeed-SeatGap*UnfoldHz);
+                    Require(SeatKnown&&!FoldedRoof->IsSimulatingPhysics()&&Crawler->Pos().Equals(RestFold,.01)&&
+                        FMath::Abs(Unfolded.Radius-StartFold)<.12&&FoldKick.Size2D()<.01&&
+                        FMath::Abs(FoldKick.Z+EndSpeed)<.02&&(InStroke?Unfolded.Lift==0.:Unfolded.Lift>0.),
+                        TEXT("A fixed roof only resists the remaining radial stroke after the mantle reaches it"));
+                } else Require(SeatKnown&&Crawler->Pos().Equals(RestFold,.01)&&
                     FMath::Abs(Unfolded.Radius-StartFold)<.12&&FoldError<.01&&
                     (Bears?FoldKick.Z<-.01&&RoofKick.Z>.01&&RoofKick.Z-FoldKick.Z<=UnfoldSpeed-SeatGap*UnfoldHz+.01:
                     FoldKick.IsNearlyZero()&&RoofKick.IsNearlyZero()&&Unfolded.Lift>0.),

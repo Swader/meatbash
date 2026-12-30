@@ -2182,8 +2182,22 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 }
             }
         }
+        // When the elevated boom retracts, clear sight through the
+        // street can still leave the rival above the image. Compare
+        // the two projected cores from each reachable eye. Spend the
+        // same vertical reserve used for the player's centre.
+        const bool FollowPair=PitchFollow&&Targeting()&&!Held;
+        const V OtherCore=FollowPair?TrackedPosition():V::ZeroVector;
         auto LensMask=[&](V At) {
             double LensPenalty=0.;
+            if(FollowPair) {
+                const Rot Look=FitLens(At);
+                const V Near=Look.UnrotateVector(Root-At);
+                const V Far=Look.UnrotateVector(OtherCore-At);
+                const double Slope=CentreWidth(Near)/StreetLens::Aspect;
+                if(Far.X>0.) LensPenalty=FMath::Max3(.0,FMath::Abs(Far.Z)-Slope*Far.X,
+                    FMath::Abs(Near.Z)-Slope*Near.X)/R;
+            }
             if(AcrossArm) {
                 for(V Joint:{NearPaw.Hinge,NearPaw.Ankle}) {
                     if(!World->LineTraceTestByChannel(At,Joint,ECC_Visibility,Query)) {

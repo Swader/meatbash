@@ -273,7 +273,7 @@ void FStreet::NextHunt(float Dt)
     Rival.Squeeze=0;
     IdentifyRival();
     Rival.ResetImpact();
-    Rival.Wounds.Reset();Rival.Severed=Rival.TendonCuts=0;Rival.ScarCount=-1;
+    Rival.Wounds.Reset();Rival.Severed=Rival.TendonCuts=0;
     Rival.Capture=Rival.Charge=Rival.Swing=Rival.Feed=Rival.Parry=Rival.Cool=Rival.Stun=0;
     Rival.Engaged=false;Rival.Feeding=false;
     Rival.Tissue={};Rival.Flexor.Active=false;Rival.Load=Rival.Recovery=0;
@@ -281,6 +281,7 @@ void FStreet::NextHunt(float Dt)
     Rival.Recoil=Rival.RecoilRate=Rival.LastSpeed=V::ZeroVector;
     Rival.Previous=Destination;
     Rival.Body->SetWorldLocation(Destination,false,nullptr,ETeleportType::TeleportPhysics);
+    Rival.ResetPose();
     Solid(Rival.Body,true,Rival.PhysicalMass());
     Rival.FitCore(FleshContact,Mucus);
     Rival.Body->SetCollisionResponseToChannel(ECC_Camera,ECR_Ignore);
@@ -342,8 +343,8 @@ void FStreet::Rematch()
         G->Tissue={};G->Flexor.Active=false;G->Load=G->Recovery=0;
         G->Recoil=G->RecoilRate=G->LastSpeed=V::ZeroVector;
         G->ResetImpact();
-        G->Wounds.Reset();G->Severed=G->TendonCuts=0;G->ScarCount=-1;
-        G->Feet.Init(Where,10);G->LimbState.Reset();G->Plants.Reset();
+        G->Wounds.Reset();G->Severed=G->TendonCuts=0;
+        G->ResetPose();
     }
     LeaveBurial();
     ExitPan=FVector2D::ZeroVector;

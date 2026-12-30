@@ -444,7 +444,8 @@ double FStreet::RunHeading(double From,double To,double Dt)
     const double Delta=FMath::FindDeltaAngleDegrees(From,To);
     const double Sign=FMath::Sign(Delta);
     const double Distance=FMath::Abs(Delta);
-    const double Accel=FMath::RadiansToDegrees(Tune.Gravity/(.16*Reach*Tune.SpinInertia));
+    const double Drive=Targeting()?TurnDrive():Tune.Gravity;
+    const double Accel=FMath::RadiansToDegrees(Drive/(.16*Reach*Tune.SpinInertia));
     // Integrate the accelerating, cruising and braking arcs separately.
     // The signed initial speed includes any travel away from a new goal.
     const double Start=FMath::Clamp(Sign*StrideYawRate,-Rate,Rate);

@@ -1286,9 +1286,10 @@ FStreet::FRecovery FStreet::SqueezeThrough(FCreature& G,bool Compress,float Dt,V
     if(Rise>0.f&&(FreeGrowth||Next<G.Squeeze)) {
         FCollisionQueryParams Query;
         Query.AddIgnoredComponent(G.Body);
+        constexpr float Clearance=.12f;
         const auto Crowded=[&] {
             return World->OverlapBlockingTestByChannel(G.Pos(),FQuat::Identity,ECC_Visibility,
-                FCollisionShape::MakeSphere(FMath::Max(1.f,Radius-.12f)),Query);
+                FCollisionShape::MakeSphere(FMath::Max(1.f,Radius-Clearance)),Query);
         };
         // A bite releases the fold even in flight. If the new sphere
         // fits at its present centre there is no need to stand higher.
@@ -1300,9 +1301,14 @@ FStreet::FRecovery FStreet::SqueezeThrough(FCreature& G,bool Compress,float Dt,V
             const double Drive=Tune.Gravity+18.*(Rate-G.Body->GetPhysicsLinearVelocity().Z);
             return FMath::Clamp(Drive,.0,3.4*Tune.Gravity);
         };
+        // A tread accepted by Move gains at least .61 of the rise in
+        // normal clearance. Exclude that tread without losing the whole
+        // outward stroke of a small body or a short step.
+        constexpr float TreadCosine=.61f;
+        const float Inset=FreeGrowth?Clearance:FMath::Min(2.f,Clearance+(1.f-TreadCosine)*Rise);
         TArray<FOverlapResult> Blocking;
         if(World->OverlapMultiByChannel(Blocking,Centre,FQuat::Identity,ECC_Visibility,
-            FCollisionShape::MakeSphere(FMath::Max(1.f,Radius-(FreeGrowth?.12f:2.f))),Query)) {
+            FCollisionShape::MakeSphere(FMath::Max(1.f,Radius-Inset)),Query)) {
             // Recover volume by pressing against a finite load. A dropped
             // brick can roll away, but a heavy roof can still hold us down.
             const double Force=G.PhysicalMass()*5110./FMath::Max(1,Blocking.Num());
@@ -1316,19 +1322,29 @@ FStreet::FRecovery FStreet::SqueezeThrough(FCreature& G,bool Compress,float Dt,V
                 if(!Rigid||Rigid->GetDistanceToBody(G.Pos(),At)<=0.) continue;
                 const V Out=(At-G.Pos()).GetSafeNormal();
                 const bool Loose=M->IsSimulatingPhysics();
-                double Lift=Loose?FMath::Min(Force,M->GetMass()*7160.):Force;
-                if(Loose) {
-                    // Growth and unfolding both test the standing sphere.
-                    // Only the radial stroke has reached the load so far.
-                    // The tread must still lift the centre of the core.
-                    const double Gap=FMath::Max(0.,V::Dist(G.Pos(),At)-G.Radius());
-                    const double Reach=Rate-Gap/StepTime;
-                    const double Leaving=(M->GetPhysicsLinearVelocityAtPoint(At)-G.Body->GetPhysicsLinearVelocity())|Out;
-                    if(Reach<=0.||Leaving>=Reach) {--Bearing; continue;}
-                    const double Kg=PointMass(*Rigid,At,Out);
-                    const double Reduced=Kg*G.PhysicalMass()/(Kg+G.PhysicalMass());
-                    Lift=FMath::Min(Lift,Reduced*(Reach-Leaving)/StepTime);
+                // The tread has yet to lift the centre. Both a fixed
+                // roof and a loose stone take only the radial stroke
+                // left after closing the gap to the current body.
+                const double Gap=FMath::Max(0.,V::Dist(G.Pos(),At)-G.Radius());
+                const double Reach=Rate-Gap/StepTime;
+                const V Surface=Loose?M->GetPhysicsLinearVelocityAtPoint(At):M->GetComponentVelocity();
+                const double Leaving=(Surface-G.Body->GetPhysicsLinearVelocity())|Out;
+                if(Reach<=0.||Leaving>=Reach) {
+                    // A meal can demand more space than the muscle
+                    // reaches in one tick. Leave the obstacle unloaded.
+                    // If the growing body already needs that headroom,
+                    // standing higher would only wedge it more tightly.
+                    const bool LowCeiling=FreeGrowth&&Out.Z*Rise>Clearance&&Gap+Leaving*StepTime<Rise-Clearance;
+                    if(!LowCeiling) --Bearing;
+                    continue;
                 }
+                double Reduced=G.PhysicalMass();
+                if(Loose) {
+                    const double Kg=PointMass(*Rigid,At,Out);
+                    Reduced=Kg*G.PhysicalMass()/(Kg+G.PhysicalMass());
+                }
+                const double Limit=Loose?FMath::Min(Force,M->GetMass()*7160.):Force;
+                const double Lift=FMath::Min(Limit,Reduced*(Reach-Leaving)/StepTime);
                 if(Loose) M->AddForceAtLocation(Out*Lift,At);
                 // Pressing a shoulder into a heavy face must shift the
                 // body toward the empty side, even when the face is fixed.

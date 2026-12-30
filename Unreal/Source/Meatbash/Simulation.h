@@ -508,6 +508,7 @@ struct FCreature
     }
     void Balance(float Dt);
     void ResetImpact();
+    void ResetPose();
     float ContactTime=0;
     float FaceResistance=0,Shove=0;
     double LoadedSpan=0.;
@@ -1967,6 +1968,7 @@ struct FStreet
     Rot View=Rot(-16,0,0);
     double LockBearing=0.;
     double StrideYawRate=0.;
+    double TurnDrive();
     double RunHeading(double From,double To,double Dt);
     void FaceMovement(const FInputFrame& I,V Forward,V ToOpponent,float Dt);
     Rot Lens=View;

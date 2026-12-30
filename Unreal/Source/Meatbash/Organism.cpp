@@ -36,9 +36,6 @@ void FStreet::FormBody(FCreature& G)
     G.Hide=Model(G.Anatomy,G.Pos(),G.Radius());
     // Set the mantle before the legs and wrist inherit its wound rim.
     if(&G==&Scout) G.Hide->SetMaterial(0,Surface(TEXT("scout")));
-    G.SkinStep=INDEX_NONE;
-    G.ScarCount=-1;
-    G.OpenShoulder=false;
     G.Flexor.Active=false;
     for(auto* Member:{G.Legs,G.Tendon}) if(Member) {
         Member->ClearAllMeshSections();
@@ -49,24 +46,35 @@ void FStreet::FormBody(FCreature& G)
     G.BrakeBend=G.LandingBend=G.LandingRate=G.LandingSpring=G.HeelMoment=G.HeelMomentRate=G.WristMoment=G.WristMomentRate=0.;
     G.LandingMoment=G.LandingMomentRate=0.;
     G.Hide->SetVisibility(G.Mass>0);
-    G.Pose.Reset();
-    G.Indent.Reset();
-    G.RecoveryRate.Reset();
-    G.YieldOffset.Reset();
-    G.Swell.Reset();
-    G.SkinFilm.Reset();G.FilmLife=0.f;
-    G.LastIndentRadius=0.;
-    G.ResidualPressure=0;
-    G.Resistance=G.WaterImpulse=V::ZeroVector;G.PadSlip=G.HindLoad=0.;
-    G.WadeTurn=FQuat::Identity;
-    G.WadeCourse.Reset();
-    G.Rest.Reset();
-    G.LimbState.Reset();
-    G.Plants.Reset();
-    G.SupportMask=0;
-    G.CutCenter=INDEX_NONE;
-    G.TearLinks.Reset();
-    for(auto& Leg:G.Pads) Leg={};
+    G.ResetPose();
+}
+
+// A new encounter can reuse the previous mesh. Its first stroke must
+// begin at the new body, without a sweep from the last street.
+void FCreature::ResetPose()
+{
+    ScarCount=-1;
+    OpenShoulder=false;
+    SkinStep=INDEX_NONE;
+    Feet.Init(Pos(),10);
+    Pose.Reset();
+    Indent.Reset();
+    RecoveryRate.Reset();
+    YieldOffset.Reset();
+    Swell.Reset();
+    SkinFilm.Reset();FilmLife=0.f;
+    LastIndentRadius=0.;
+    ResidualPressure=0;
+    Resistance=WaterImpulse=V::ZeroVector;PadSlip=HindLoad=0.;
+    WadeTurn=FQuat::Identity;
+    WadeCourse.Reset();
+    Rest.Reset();
+    LimbState.Reset();
+    Plants.Reset();
+    SupportMask=0;
+    CutCenter=INDEX_NONE;
+    TearLinks.Reset();
+    for(auto& Leg:Pads) Leg={};
 }
 
 static void Stretch(Mesh* M,V A,V B,double Width)
@@ -103,7 +111,6 @@ void FStreet::Spawn(FCreature& G,V P,int Form)
     G.Legs->SetMaterial(0,G.Hide->GetMaterial(0));
     G.Legs->SetMaterial(1,Surface(TEXT("fascia")));
     G.Legs->SetVisibility(false);
-    G.Feet.Init(P,10);
     G.Previous=P;
 }
 
@@ -2905,7 +2912,14 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
         // A belly strike can stop the sphere before either heel lands.
         // The free pad still carries its incoming velocity. Spend its
         // stroke once, between sideways placement and reaching down.
-        const bool Tracking=V::DistSquared(LastAnkle,G.Pos())<FMath::Square(2.8*G.FreeRadius());
+        // A shard may hold the heel behind while the hips advance.
+        // If the previous joint still owns this ankle, keep sweeping
+        // from it through the return stroke, even outside the stance.
+        // A new rig or a teleported body has no such continuous step.
+        const double StanceRangeSq=FMath::Square(2.8*G.FreeRadius());
+        const bool Tracking=V::DistSquared(LastAnkle,G.Pos())<StanceRangeSq||
+            (CoreTravel.SizeSquared()<StanceRangeSq&&G.Pose.Num()==Scan.P.Num()&&
+             PriorFrame.TransformPosition(Hold.Joint.TransformPositionNoScale(Home)).Equals(LastAnkle,.01));
         const bool OffGround=Tracking&&!EarlierTread&&!Clinging&&!G.Curl&&!Crawl&&LastPlants.IsEmpty();
         const bool Airborne=OffGround&&!Catch;
         const bool ArrestedFall=Airborne&&Incoming.Z<-FootSpeed&&G.LastSpeed.Z>Incoming.Z;
@@ -10108,6 +10122,35 @@ static double PadFriction(double Wetness)
     return FMath::Lerp(.97,.48,Wetness);
 }
 
+// A single leg past the centre cannot balance the whole animal.
+static double TreadBalance(const FCreature& G,V Core,double Radius)
+{
+    return G.Plants.Num()==1?
+        1.-.73*FMath::SmoothStep(.67,1.31,V::Dist2D(Core,G.Plants[0].Point)/Radius):1.;
+}
+
+double FStreet::TurnDrive()
+{
+    auto& G=Player;
+    if(!G.UsesPads()||G.Plants.IsEmpty()) return Tune.Gravity;
+    // The animation has replaced last frame's feet. Follow the actual
+    // floor slots and measure their spring force at the current speed.
+    G.RefreshPlants(false);
+    const V Core=G.Pos(),Speed=G.Body->GetPhysicsLinearVelocity();
+    double Torque=0.;
+    const double Share=TreadBalance(G,Core,G.Radius())/FMath::Max(1,G.Plants.Num());
+    for(const auto& Leg:G.Plants) {
+        if(Leg.Index<6||Leg.Index>=10||!(G.SupportMask&(1<<Leg.Index))) continue;
+        const double Load=G.Support(Leg,Speed)*G.PlantShare(Leg.Index);
+        // Only shear in the plane of this tread can drive the turn.
+        const V Tangent=Up^(Leg.Point-Core);
+        Torque+=Load*V::VectorPlaneProject(Tangent,Leg.Normal).Size();
+    }
+    if(Torque<=0.) return Tune.Gravity;
+    const double Drive=Torque*Share*PadFriction(Wet*Tune.WetSlip)/G.FreeRadius();
+    return FMath::Min(double(Tune.Gravity),Drive);
+}
+
 // The floor, loose material and player share one owning actor. A UE
 // component sweep drops the whole actor, including the slab above a
 // grip and the road below a tread. Sweep each real hull and ignore
@@ -10683,10 +10726,7 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
     const bool PressUp=G.Trapped&&G.Strike.Z>.8&&G.Connected&&G.Power>FCreature::LiftThreshold&&
         (G.Swing==G.ContactTime||G.Shove>0.f)&&(I.Move|G.Facing)>.13&&
         !I.Feed&&!I.Strike&&!I.Parry&&!I.Lift&&!I.Brace&&!I.Roll&&!I.Dodge;
-    // A toe far outside the centre of mass cannot balance a falling
-    // body on its own. Both steering and a hand brace use that share.
-    const double Balance=G.Plants.Num()==1?
-        1.-.73*FMath::SmoothStep(.67,1.31,V::Dist2D(P,G.Plants[0].Point)/R):1.;
+    const double Balance=TreadBalance(G,P,R);
     const double TreadShare=G.Plants.IsEmpty()?0.:G.Body->GetMass()/G.Plants.Num()*Balance;
     const bool PressContact=Supported&&!G.Curl&&!I.Jump&&(PressUp||(I.Move|G.Strike)>.13);
     FVector2D PalmGrip=FVector2D::ZeroVector;
