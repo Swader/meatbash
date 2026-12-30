@@ -10,19 +10,19 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2396](Builds/Continuity2396/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+[Play Windows 2422](Builds/Continuity2422/Windows/Meatbash.exe) · [Compare Windows 2396](Builds/Continuity2396/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
-Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396 and 2415 write save format 037. Keep a separate copy of older saves.
+Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396 and 2422 write save format 037. Keep a separate copy of older saves.
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
 
-### Windows 2415 results
+### Windows 2422 results
 
-The next [Windows build](Builds/Continuity2415/Windows/Meatbash.exe) changes how the camera backs away from an awning, how a paw clears a concrete corner and how skin slides between shelf and carton. Its [late camera movement](Evidence/Windows2415/FailedPaw.mp4) still fails the reversal check. Windows 2396 is the steadier camera comparison.
+[Windows 2422](Builds/Continuity2422/Windows/Meatbash.exe) changes rear foot placement, jacket motion, wing tension, the view of low ledges and the dust thrown up by concrete. [Compare twelve excerpts](Evidence/Continuity.html). The camera in Windows 2396 is steadier in the awning fight.
 
-In [the fall](Evidence/Windows2415/FailedEscape.mp4) the foreleg held together better. The monster regained its stance but stayed inside the shop. The [display throw](Evidence/Windows2415/Breach.mp4) travelled 4.83 m. The arm entered a bottle by 1.41 cm. [Counter](Evidence/Windows2415/Counter.mp4) and [corner traversal](Evidence/Windows2415/Controls.mp4) passed their automated checks. The wing tips still close quickly.
+The [counter](Evidence/Windows2422/Counter.mp4) lands the rear foot farther in. The [runner](Evidence/Windows2422/Arrival.mp4) keeps the jacket closer to the hips. The [display throw](Evidence/Windows2422/Breach.mp4) is easier to see but failed glass and arm clearance. The [awning fight](Evidence/Windows2422/FailedPaw.mp4) failed two checks for paw distortion and camera reversals. In [the collapse](Evidence/Windows2422/FailedEscape.mp4) the first plume is narrower. The player stayed squeezed behind the counter.
 
-Seven packaged checks and five earlier saves passed before recording. At 1440 × 810 the street averaged **36.32 FPS**, the flood **28.57 FPS** and the collapse **18.13 FPS**. Recordings use a fixed 24 Hz step. [Fieldwork](Evidence/Fieldwork.md) lists measurements, failures and reviews.
+Seven package checks, five previous saves and 88 tool tests passed before recording. At 1440 × 810 the street averaged **36.60 FPS**, the flood **30.97 FPS** and the collapse **16.64 FPS**. Recordings use a fixed 24 Hz step. [Fieldwork](Evidence/Fieldwork.md) lists measurements, failures and reviews.
 
 ### Movement and combat
 

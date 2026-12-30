@@ -4,6 +4,18 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2422 • First concrete post","Windows2415/FailedEscape",2.32,"Windows2422/FailedEscape",2.32,1.81,"The first post strikes on the right. Watch how much of the aisle and player remain visible while the dust crosses the shop."],
+["Windows 2422 • The floor comes down","Windows2415/FailedEscape",4.22,"Windows2422/FailedEscape",4.22,2.77,"The large floor still drives a wave across the aisle. Follow the shelves and the light above them as the roof drops."],
+["Windows 2422 • Behind the counter","Windows2415/FailedEscape",22.13,"Windows2422/FailedEscape",22.13,1.88,"The later fall leaves a black fixture between the player and the lens. The green direction marker is over the fixture at 22.8 seconds."],
+["Windows 2422 • Room to stand","Windows2415/FailedEscape",29.92,"Windows2422/FailedEscape",29.92,1.96,"The routes diverge under the fallen slab. The left monster regained its stance inside. The right monster is still squeezed behind the counter."],
+["Windows 2422 • The return step","Windows2415/Counter",5.49,"Windows2422/Counter",5.49,1.38,"Watch the right rear foot land farther inward on the right. The other hip still drops and rises abruptly."],
+["Windows 2422 • Tuck on landing","Windows2415/Controls",10.71,"Windows2422/Controls",10.71,1.24,"The shoulders now share the load of the retracting wing. The tips still disappear quickly as the creature turns."],
+["Windows 2422 • Jacket at the hip","Windows2405/Arrival",5.16,"Windows2422/Arrival",5.16,1.62,"The back corners of the jacket pull down less with the thighs. At street scale the difference is small."],
+["Windows 2422 • Off the kerb","Windows2405/Arrival",7.74,"Windows2422/Arrival",7.74,1.55,"Watch the foot load the road and the knee yield as the runner turns the corner."],
+["Windows 2422 • Shoulder and ledge","Windows2415/Titan",5.67,"Windows2422/Titan",5.22,2.25,"Both sides break wall sections. Watch how quickly the torso covers the contact on the left facade in the second take."],
+["Windows 2422 • Shield and recoil","Windows2415/FailedPaw",7.38,"Windows2422/FailedPaw",7.38,1.95,"The second hit is clearer in the lower view. The arm is distorted for two frames around 8.1 seconds on the right."],
+["Windows 2422 • Losing sight of the rival","Windows2415/FailedPaw",10.28,"Windows2422/FailedPaw",10.28,1.69,"The steep view pulses in and out. The lower view swings left and right across the lamp. Both fail the camera check."],
+["Windows 2422 • Loose stock","Windows2415/Breach",5.26,"Windows2422/Breach",5.26,1.97,"Follow the 167 kg display into the ceiling and the stock into the aisle. The camera moves through the window line before the display settles."],
 ["Windows 2415 • The foot at the pier","Windows2405/FailedEscape",15.13,"Windows2415/FailedEscape",15.13,1.92,"Watch the foreleg when the torso moves forward. The earlier fall stretches it across the pier. The new fall takes a different path by the shelf."],
 ["Windows 2415 • Concrete in the aisle","Windows2405/FailedEscape",26.68,"Windows2415/FailedEscape",26.68,1.84,"Watch the nearest paw at 27.1 s in the right view. The skin still pulls away from the torso around the column."],
 ["Windows 2415 • The way out","Windows2405/FailedEscape",29.06,"Windows2415/FailedEscape",29.06,2.77,"The left player reaches the street. The right player regains full size but stays in the ruined shop."],
