@@ -1669,7 +1669,6 @@ for name in ['SheetWater','SpraySheet']:
         bounded=link(filled,node('Saturate',-89,2360))
         coverage=link(carried,op('LinearInterpolate',coverage,bounded,124,1592),'Alpha')
     link(coverage,foam,'Alpha')
-    prop(foam,'BASE_COLOR')
     # Air in a ruptured pipe scatters ambient skylight. The transparent
     # gaps between the sheets convect at the local surface velocity.
     aeration=scalar('Atomised',0.,-840,2438)
@@ -1723,7 +1722,8 @@ for name in ['SheetWater','SpraySheet']:
         link(lift,lip,'Limits')
         link(bubbles_at_pixel,lip,'Bubbles')
         link(flow,lip,'Edge','A')
-        link(op('Multiply',film,film_opacity,1048,2944),lip,'Holes')
+        mist=op('Multiply',film,film_opacity,1048,2944)
+        link(mist,lip,'Holes')
         film=lip
     # Transition from thin reflective film to turbid floodwater. Use the
     # optical path to the opaque object behind this pixel so a floating
@@ -1767,6 +1767,29 @@ for name in ['SheetWater','SpraySheet']:
     link(node('CameraVectorWS',1060,2892),path,'ViewRay')
     link(scalar('BubbleExtinction',0.,1060,3100),path,'BubbleExtinction')
     prop(op('Multiply',path,film,1730,2579),'OPACITY')
+    if name=='SpraySheet':
+        # The blend stage multiplies colour by the mean opacity. Restore
+        # the part of the bubble light lost when clear water in the same
+        # pixel has lower opacity. Mist contributes to both areas equally.
+        pins=[]
+        for key in ('Limits','Edge','Bubbles','Holes','WaterHue','Mixture'):
+            pin=u.CustomInput()
+            pin.set_editor_property('input_name',key)
+            pins.append(pin)
+        raft=node('Custom',1328,3740,description='Foam colour at mixed opacity',
+            inputs=pins,output_type=u.CustomMaterialOutputType.CMOT_FLOAT3,code="""
+            float missing = max(0., Limits.y-Limits.x)*(1.-saturate(Bubbles));
+            float visible = Limits.y + max(0., Edge-Limits.y)*Holes - missing;
+            return Mixture + (Mixture-WaterHue)*(missing/max(1.e-6,visible));
+        """)
+        link(lift,raft,'Limits')
+        link(flow,raft,'Edge','A')
+        link(bubbles_at_pixel,raft,'Bubbles')
+        link(mist,raft,'Holes')
+        link(stained,raft,'WaterHue')
+        link(foam,raft,'Mixture')
+        foam=raft
+    prop(foam,'BASE_COLOR')
     filmRough=op('LinearInterpolate',scalar('Rough',.082,-447,2010),scalar('ReturningRough',.043,-457,1896),-264,1962)
     link(coherence,filmRough,'Alpha')
     roughness=op('LinearInterpolate',filmRough,scalar('Aerated',.39,-447,2236),-126,2097)

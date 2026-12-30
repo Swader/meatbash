@@ -174,12 +174,22 @@ export function coverPhases(log) {
 export function checkCoverBoom(log) {
     const step=88*11.4/24, tolerance=.10+.01; // Two rounded boom lengths and the ResolveStep allowance.
     let next=50,previous,peak=0,worst,first;
+    // Two back-and-forth cycles at 24 Hz, each move over half the travel
+    // budget. A single impact, rebound and settle can use three moves.
+    const rapid=step*.5+tolerance;
+    let direction=0,alternating=0,reversals;
     for(const [,id,time,pitch,yaw,length] of log.matchAll(/Lens motion (\d+) time (\S+) pitch (\S+) yaw (\S+) boom (\S+)/g)) {
         if(+id!==next||![time,pitch,yaw,length].map(Number).every(Number.isFinite)||+length<=0)
             throw Error('invalid cover lens sample at f'+next);
         ++next;
         if(previous!==undefined) {
-            const change=Math.abs(+length-previous);
+            const delta=+length-previous, change=Math.abs(delta);
+            const sign=change>rapid?Math.sign(delta):0;
+            alternating=sign===0?0:sign===-direction?alternating+1:1;
+            direction=sign;
+            if(!reversals&&alternating===4)
+                reversals='cover boom reversals at f'+(+id-alternating)+' to f'+id+' ('+time+
+                    ' s) with four alternating moves over '+fmt(rapid)+' cm';
             if(change>peak) {peak=change;worst=+id;}
             if(!first&&change>step+tolerance)
                 first='cover boom at f'+id+' ('+time+' s) changed from '+previous+' to '+length+' cm in one step';
@@ -187,7 +197,7 @@ export function checkCoverBoom(log) {
         previous=+length;
     }
     if(next!==337) throw Error('expected cover lens frames 50 through 336');
-    return {peak,worst,issues:first?[first]:[]};
+    return {peak,worst,issues:[first,reversals].filter(Boolean)};
 }
 
 // The standard 24 Hz, 100 kg flood run. Measure the heel against

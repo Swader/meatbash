@@ -33527,6 +33527,21 @@ void FStreet::Verify(bool Write)
                         RiseArc[0]>0.&&RiseArc[0]<RiseArc[1]&&RiseArc[1]<RiseArc[2]&&RiseArc[2]<90.,
                         TEXT("The leading knuckle keeps folding up over the shoulder as the socket gathers in still air"));
                 }
+                // One more measured stroke. The first free station on
+                // either side must approach the common seam from outside.
+                for(int t=0;t<HingeSlices;++t) Membrane(FInputFrame{},HingeDt,false);
+                const V AcrossSeam=Up^Player.Facing;
+                for(int w=0;w<2;++w) {
+                    const int Lead=w*FWeb::Total/2;
+                    const V AlongRib=AcrossSeam*(w?1.:-1.);
+                    const double FirstSpan=(Web.Point[Lead+1]-Web.Point[Lead])|AlongRib;
+                    const double NextSpan=(Web.Point[Lead+2]-Web.Point[Lead])|AlongRib;
+                    UE_LOG(LogTemp,Display,TEXT("Sail root %d Hz side %d paid %.4f first %.4f next %.4f cm"),
+                        HingeHz,w,Web.Extension[w],FirstSpan,NextSpan);
+                    Require(Web.Opening>0.f&&Web.Extension[w]>0.&&Web.Extension[w]<Cord[2]&&
+                        Web.Point[0].Equals(Web.Point[FWeb::Total/2],.001)&&FirstSpan>0.&&NextSpan>FirstSpan,
+                        TEXT("The first two stations of a free returning rib stay on their own side of the spine"));
+                }
             }
             // The outer fingers should roll into the back over the
             // remaining stroke. Compare the height above the wrist to
@@ -49070,29 +49085,38 @@ void FStreet::Verify(bool Write)
             // the rival retreats. Project the real hide during eye selection.
             const V PairStart=AwnBase+V(1391.76,727.,96.42),PairStop=AwnBase+V(1398.50,727.,98.70);
             const V PairRival=AwnBase+V(1420.13,296.61,99.72),PairTurn=AwnBase+V(1420.01,292.30,99.61);
-            for(bool LowerEye:{false,true}) {
-                const V PairEye=AwnBase+(LowerEye?V(1347.66,662.13,373.31):V(1293.44,641.70,443.30));
+            // The late retreat starts one bay farther along the sill.
+            // Reconstruct the camera, bearing and boom at f260, then
+            // replay the two measured stretches of the opponent's retreat.
+            for(int PairCase:{0,1,2}) {
+                const bool LatePair=PairCase==2;
+                const V PairEye=AwnBase+(LatePair?V(1375.81,654.16,412.17):
+                    PairCase?V(1347.66,662.13,373.31):V(1293.44,641.70,443.30));
                 AwnRig->Camera=PairEye;
-                AwnRig->Lens=Rot(-76.,LowerEye?273.161:273.771,0.);
+                AwnRig->Lens=Rot(-76.,LatePair?272.527:PairCase?273.161:273.771,0.);
                 AwnRig->OrbitTrim=60.;
                 AwnRig->ArmFraction=1.;
                 AwnRig->Rival.Mass=120.f;
                 AwnRig->Rival.Body->SetSphereRadius(AwnRig->Rival.FreeRadius());
                 AwnRig->Player.Anatomy=TEXT("brute");
                 AwnRig->Player.Hide=Model(AwnRig->Player.Anatomy,PairStart-Up*(AwnR*.97),float(AwnR));
-                V PairRoot=PairStart,PairLane=PairEye;
+                V PairRoot=LatePair?AwnBase+V(1397.27,727.,98.74):PairStart,PairLane=PairEye;
                 bool BothInSight=true,PairOpen=true;
                 int PairLost=0;
                 double PairPeak=0.;
                 TOptional<V> PairCarry;
                 double PairDetour=0.;
                 int PairQuiet=0;
+                const V CoreFrom=PairRoot;
+                const V CoreTurn=LatePair?AwnBase+V(1397.22,727.,98.67):PairStop;
+                const V CoreEnd=AwnBase+(LatePair?V(1396.56,727.,97.91):V(1396.52,727.,98.64));
+                const V RivalFrom=LatePair?AwnBase+V(1416.85,283.33,99.60):PairRival;
+                const V RivalTurn=LatePair?AwnBase+V(1416.58,279.06,100.31):PairTurn;
+                const V RivalEnd=AwnBase+(LatePair?V(1416.35,273.25,100.42):V(1419.66,285.55,100.41));
                 for(int PairBeat=1;PairBeat<=14;++PairBeat) {
                     const double PairU=PairBeat<=5?PairBeat/5.:(PairBeat-5)/9.;
-                    const V PairNext=PairBeat<=5?FMath::Lerp(PairStart,PairStop,PairU):
-                        FMath::Lerp(PairStop,AwnBase+V(1396.52,727.,98.64),PairU);
-                    const V PairOther=PairBeat<=5?FMath::Lerp(PairRival,PairTurn,PairU):
-                        FMath::Lerp(PairTurn,AwnBase+V(1419.66,285.55,100.41),PairU);
+                    const V PairNext=PairBeat<=5?FMath::Lerp(CoreFrom,CoreTurn,PairU):FMath::Lerp(CoreTurn,CoreEnd,PairU);
+                    const V PairOther=PairBeat<=5?FMath::Lerp(RivalFrom,RivalTurn,PairU):FMath::Lerp(RivalTurn,RivalEnd,PairU);
                     const V PairStep=PairNext-PairRoot;
                     PairRoot=PairNext;
                     const Rot PairAim(-16.,(PairOther-PairRoot).Rotation().Yaw,0.);
@@ -49119,7 +49143,7 @@ void FStreet::Verify(bool Write)
                     const V PairWitness=PairEye+V(0.,-17.,31.);
                     PairOpen&=PairChord(PairLane,PairWitness)&&V::Dist(PairLane+PairStep,PairWitness)<=AwnStep+.01&&
                         !World->SweepTestByChannel(PairRoot-Up*(.49*AwnR),PairWitness,FQuat::Identity,ECC_Camera,AwnSight,AwnRay)&&
-                        PairFits(PairWitness,Rot(-76.,PairAim.Yaw,0.),LowerEye?StreetLens::Aspect:16./9.);
+                        PairFits(PairWitness,Rot(-76.,PairAim.Yaw,0.),PairCase?StreetLens::Aspect:16./9.);
                     PairLane=PairWitness;
                     const V PairBefore=AwnRig->Camera;
                     AwnRig->OrbitCamera(AwnDt,539.,PairStep);
@@ -49140,7 +49164,7 @@ void FStreet::Verify(bool Write)
                             PairFits(PairReveal,Rot(-76.,PairAim.Yaw,0.),PairReserve);
                         const bool PairFramed=PairFits(AwnRig->Camera,AwnRig->Lens,PairReserve);
                         UE_LOG(LogTemp,Display,TEXT("Awning reserve low %d lane %d framed %d boom %.2f"),
-                            int(LowerEye),int(PairRoom),int(PairFramed),V::Dist(PairRoot,AwnRig->Camera));
+                            PairCase,int(PairRoom),int(PairFramed),V::Dist(PairRoot,AwnRig->Camera));
                         Require(PairRoom&&PairFramed,TEXT("A swept lock recovers vertical room for both fighters under the awning"));
                     }
                     // Could the last eye have travelled with the body for one
@@ -49159,11 +49183,11 @@ void FStreet::Verify(bool Write)
                         PairCarry=PairHold;
                 }
                 UE_LOG(LogTemp,Display,TEXT("Awning pair lane %d lost %d clear %d peak %.3f budget %.3f low %d"),
-                    int(PairOpen),PairLost,int(BothInSight),PairPeak,AwnStep,int(LowerEye));
+                    int(PairOpen),PairLost,int(BothInSight),PairPeak,AwnStep,PairCase);
                 Require(PairOpen&&BothInSight&&!PairLost&&PairPeak<=AwnStep+.01,
                     TEXT("A braking lock under two bays keeps both cores in shot along a clear swept path"));
                 UE_LOG(LogTemp,Display,TEXT("Awning reversal low %d clear %d detour %.3f budget %.3f"),
-                    int(LowerEye),PairQuiet,PairDetour,AwnStep);
+                    PairCase,PairQuiet,PairDetour,AwnStep);
                 Require(PairQuiet>0&&PairDetour<=AwnStep+.01,
                     TEXT("The awning lock avoids reversing a full camera step when both cores remain visible on a clear shorter route"));
                 AwnRig->Player.Hide->DestroyComponent();

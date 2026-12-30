@@ -1701,11 +1701,6 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         }
     }
     const bool Separating=CutFocus.IsSet()&&Rival.Connected&&Rival.Receiver.Get()==Player.Body&&Rival.ShoulderOpen()>0.;
-    auto Aperture=[&](V Subject) {
-        return FMath::Tan(FMath::DegreesToRadians(StreetLens::OrbitFOV(Subject,R)*.5));
-    };
-    auto FrameGate=[&](V Subject) {return Aperture(Subject)*.917;};
-    auto CentreWidth=[&](V Subject) {return Aperture(Subject)*.85;};
     const bool PitchFollow=Dt>0.&&(LiftingEye||(PriorTrim>0.&&Lens.Pitch<0.));
     if(PitchFollow) {
         double Down=LiftingEye?FMath::Max(.0,View.Pitch-(HighFocus-HighEye).Rotation().Pitch):OrbitTrim;
@@ -1734,24 +1729,6 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             // that drives the arm. The player still controls aim.
             if(HoldingWrist) Down=FMath::Max(Down,WristTrim);
         }
-        // A short boom can reach its pitch stop before the locked
-        // opponent retreats. Use spare room below the player to keep
-        // the upper core inside the same guide as a swept recovery.
-        if(Targeting()&&!Held&&!LockedWrist&&!HoldingWrist&&!Separating&&
-           FMath::Abs(FMath::FindDeltaAngleDegrees(Framing.Yaw,View.Yaw))<=.001) {
-            const V Eye=Camera+Motion;
-            const Rot Aim(FMath::Max(-76.,View.Pitch-Down),Framing.Yaw,0.);
-            const V Near=Aim.UnrotateVector(Root-Eye);
-            const V Far=Aim.UnrotateVector(TrackedPosition()-Eye);
-            if(Near.X>R&&Near.Z<0.&&Far.X>R&&Far.Z>0.) {
-                const double Edge=CentreWidth(Near)/StreetLens::Aspect;
-                if(Far.Z>Far.X*Edge&&Far.Z<=Far.X*Aperture(Near)/StreetLens::Aspect&&-Near.Z<Near.X*Edge) {
-                    const double Top=FMath::Atan2(Far.Z,Far.X);
-                    const double Mid=.5*(Top+FMath::Atan2(Near.Z,Near.X));
-                    Down=View.Pitch-Aim.Pitch-FMath::RadiansToDegrees(Mid);
-                }
-            }
-        }
         OrbitTrim=FMath::Clamp(Down,FMath::Max(.0,PriorTrim-90.*Dt),PriorTrim+108.*Dt);
         Framing.Pitch=FMath::Max(-76.,View.Pitch-OrbitTrim);
     }
@@ -1769,6 +1746,11 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
     double WideL=-DBL_MAX,WideH=DBL_MAX,WideB=-DBL_MAX,WideT=DBL_MAX;
     // The swept eye can end up far from the original orbit goal.
     // Reuse the projected skin for the final clear positions too.
+    auto Aperture=[&](V Subject) {
+        return FMath::Tan(FMath::DegreesToRadians(StreetLens::OrbitFOV(Subject,R)*.5));
+    };
+    auto FrameGate=[&](V Subject) {return Aperture(Subject)*.917;};
+    auto CentreWidth=[&](V Subject) {return Aperture(Subject)*.85;};
     // Keep room for both bodies while tracking a rival. With free
     // aim the whole aperture is available to skirt nearby cover.
     const double InnerAspect=Targeting()?16./9.:StreetLens::Aspect;
@@ -3467,6 +3449,24 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         }
     }
     if(!BothInView) Framing=Fitted;
+    // The swept eye determines how much room each combatant has.
+    // Pitching from the previous eye can shorten the next boom and
+    // reverse both corrections on every retreating step. Split the
+    // angle from the accepted eye within the existing pitch budget.
+    if(PitchFollow&&Targeting()&&!Held&&!LockedWrist&&!HoldingWrist&&!Separating&&
+       FMath::Abs(FMath::FindDeltaAngleDegrees(Framing.Yaw,View.Yaw))<=.001) {
+        const V Near=Framing.UnrotateVector(Root-Goal);
+        const V Far=Framing.UnrotateVector(TrackedPosition()-Goal);
+        if(Near.X>R&&Near.Z<0.&&Far.X>R&&Far.Z>0.) {
+            const double Edge=CentreWidth(Near)/StreetLens::Aspect;
+            if(Far.Z>Far.X*Edge&&-Near.Z<Near.X*Edge) {
+                const double Mid=.5*(FMath::Atan2(Far.Z,Far.X)+FMath::Atan2(Near.Z,Near.X));
+                const double Balanced=Framing.Pitch+FMath::RadiansToDegrees(Mid);
+                OrbitTrim=FMath::Clamp(View.Pitch-Balanced,FMath::Max(.0,PriorTrim-90.*Dt),PriorTrim+108.*Dt);
+                Framing.Pitch=FMath::Max(-76.,View.Pitch-OrbitTrim);
+            }
+        }
+    }
     if(KneeFocus.IsSet()) {
         FHitResult KneeScreen;
         FCollisionQueryParams KneeQuery=Query;

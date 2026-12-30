@@ -1400,7 +1400,8 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
                 const double X=(.57-1.11*U)*(.85+1.48*Sail)+(.58-.48*Haunch)*Arch*OpenArea-Sweep*Sail*Sail
                     -Tuck*(.37+.21*U)+Sail*(.097*Furrow+.047*Flutter*U);
                 const double Hem=U*U*Reach;
-                const double Y=FMath::Min(Limit,.31+.19*Reach+Sail*(Length+
+                constexpr double OpenRoot=.31,FoldRoot=.21;
+                const double Y=FMath::Min(Limit,OpenRoot+.19*Reach+Sail*(Length+
                     Hem*(.29*Slip+.11*Flutter)));
                 // The leading arch braces the shoulder. The next fingers
                 // sweep aft and flatten as lift shifts to the forelimbs.
@@ -1437,14 +1438,14 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
                 const double FingerHeight=FMath::Lerp(Knuckle,BowHeight,Curl);
                 const double High=(.57*Fan*FingerHeight+.36*ArchLoad*(Fan-Curl)*BowHeight)*(1.-.29*U);
                 const V Spread=Lateral*Y+Up*(Z+High)+Forward*X;
-                const V Socket=Lateral*(.21+.095*Reach)+Up*(.217+.086*Curve)
+                const V Socket=Lateral*(FoldRoot+.095*Reach)+Up*(.217+.086*Curve)
                     +Forward*(.32-.68*U-.19*Reach);
                 // Leave span to the moving rib tips.
                 const V Crease=Forward*((Socket-Spread)|Forward)+Up*(.172*Pleat+.117*Vein*Reach);
                 // The lateral sweep already paid out the span. Only
                 // gather the socket margin on this axis, or the
                 // closing tips lose their length twice in one frame.
-                const V Rest=Lateral*(.31+.19*Reach);
+                const V Rest=Lateral*(OpenRoot+.19*Reach);
                 // Gather the base of the finger, keeping its arc above
                 // that base. Winding the arc into the socket a second
                 // time folded the last quarter through the shoulders.
@@ -1458,7 +1459,10 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
                 // the spine and trails the middle behind the hind legs.
                 const double Mid=1.-FMath::SmoothStep(.0,.98,Reach);
                 const double Bow=.31+.23*Curve+.06*U+.085*Catch;
-                Goal[m]-=Lateral*(R*.31*(1.-Reach));
+                // Subtract the root of the current blend. Subtracting
+                // the open socket pulls the first spokes through the seam.
+                const double SocketSpan=FMath::Lerp(OpenRoot,FoldRoot,Gather);
+                Goal[m]-=Lateral*(R*SocketSpan*(1.-Reach));
                 // The spine ends above the pelvis. The free ends sweep
                 // aft of it and lift as ram pressure takes the weight.
                 Goal[m]+=R*Mid*OpenArea*(Up*(Bow-.65*Lift)-Forward*(.52*U*U));

@@ -17,6 +17,24 @@ test('cover detects a boom reroute separately from a long wall pan',()=>{
     assert.throws(()=>checkCoverBoom(take(NaN)),/f299/);
 });
 
+test('cover detects rapid boom reversals independently of yaw and single impacts',()=>{
+    const take=(lengths,start=90)=>Array.from({length:287},(_,i)=>{
+        const f=i+50, yaw=(179+2*i+180)%360-180;
+        const boom=lengths[Math.max(0,Math.min(lengths.length-1,f-start))];
+        return 'Lens motion '+f+' time '+((f-48)/24).toFixed(3)+' pitch -73 yaw '+yaw+' boom '+boom;
+    }).join('\n');
+    const pulse=[323.1,285.7,323.2,285.7,323.3,285.9,322.9,285.5,323.1];
+    assert.match(checkCoverBoom(take(pulse)).issues[0],/reversals at f90 to f94/);
+    assert.match(checkCoverBoom(take([285,322,285,322,285],332)).issues[0],/reversals at f332 to f336/);
+    for(const lengths of [
+        [689.2,729.5,693.2,716.7], // Impact, rebound and settle.
+        [337.5,373.4,335.9,335.9,335.9,372,334.5], // Separate impacts.
+        [320,355,390,425,460,495,530], // Long turn.
+        [320,322,320,322,320,322,320], // Small corrections.
+        Array.from({length:100},(_,i)=>330+52*Math.sin(i/9)) // Slow orbit.
+    ]) assert.deepEqual(checkCoverBoom(take(lengths)).issues,[]);
+});
+
 test('cover checks every paw even after a different leg is lost',()=>{
     const take=Array.from({length:288},(_,i)=>
         'Foot bulk '+(i+1)+' mask 1 cut 2 ratios 0.971 0.000 0.985 1.006').join('\r\n');

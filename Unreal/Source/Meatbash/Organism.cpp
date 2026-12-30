@@ -638,9 +638,11 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                 V Span=Fixture->Size;
                 const int Corners=Fixture->Outline.Num();
                 if(!Corners&&Span.X>FMath::Min(Span.Y,Span.Z)) Swap(Span.X,Span[Span.Y<Span.Z?1:2]);
-                CrawlWall=(Corners>=3||(!Corners&&Span.X>0.))&&
-                    FMath::Min(Span.Y,Span.Z)>FMath::Max(Span.X,CrawlWidth)&&
-                    Fixture->Masonry();
+                // An uncut column head can bear the paw on either of
+                // two equally broad faces. Keep the thin-plate rule for cuts.
+                const double FaceWidth=FMath::Min(Span.Y,Span.Z);
+                CrawlWall=(Corners>=3||(!Corners&&Span.X>0.))&&FaceWidth>CrawlWidth&&
+                    (FaceWidth>Span.X||(!Corners&&Fixture->BearsPad(G)))&&Fixture->Masonry();
                 // A solid girder can stop the shin even when the sole
                 // misses its end. A rolled shaft or cut sheet cannot
                 // claim the full section of its bounding box.
@@ -897,10 +899,11 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                             WholeSole=false;
                         }
                     }
-                    // A girder or slab can clear every toe and the ankle
-                    // centre but catch the outside of the cuff. Preserve
-                    // the earlier print tests and their single contact.
-                    if(SweepCuff&&ClosingTip==INDEX_NONE&&Source.Num()>Prints) {
+                    // A broad steel panel can miss the toes and all three
+                    // centres just like a girder. Only try the cuff on a
+                    // face wide enough to stop the whole folded print.
+                    const bool MetalSheet=FoldedAnkle&&SweepShin&&WholeSole&&Fixture->BulkDensity>0.&&!Fixture->Glazing();
+                    if((SweepCuff||MetalSheet)&&ClosingTip==INDEX_NONE&&Source.Num()>Prints) {
                         SweepPrint(Source.GetData(),Target.GetData(),Source.Num(),false,Prints);
                         CuffHit=ClosingTip!=INDEX_NONE;
                     }
@@ -1460,22 +1463,27 @@ bool CheckCrawlShoe(FStreet& Rig,V Base)
     bool Valid=true;
     // A cover strip can be thinner than the ankle gauge while
     // the two dimensions of the loaded face stay unchanged.
-    for(bool Thin:{false,true}) for(bool Cut:{true,false}) for(int Lane:{0,1,2}) {
+    auto TryBlock=[&](double Thickness,bool Cut,int Lane) {
         ++Rig.Frame;
-        const bool Away=Lane==1;
-        const double Thickness=Thin?10.:29.;
+        const bool Thin=Thickness==10.,Head=Thickness==56.,Away=Lane==1,Corner=Lane>=3;
+        // A toe traverses the fallen head from +X to -Y. Both endpoints
+        // clear it. Move the same chord 9.5 cm out to miss the finite rim.
+        const V Offset(Lane==4?9.5:0.,0.,0.);
+        const V Entry=V(30.80,-3.75,66.63)+Offset,Exit=V(18.27,-30.27,61.23)+Offset;
+        const V Stroke(-4.,-4.,0.);
         FPart Shoe;
         Shoe.Kind=FPart::Loose;
         Shoe.Finish=TEXT("cement");
-        Shoe.Size=Cut?V(Thickness,56.,56.):Thin?V(56.,Thickness,56.):V(56.,56.,Thickness);
-        Shoe.Angle=Cut?Rot::ZeroRotator:Thin?Rot(0.,90.,0.):Rot(90.,0.,0.);
-        Shoe.Center=Base+V(Away?2.:-2.,0.,0.);
+        Shoe.Size=Head?V(56.,56.,134.):Cut?V(Thickness,56.,56.):Thin?V(56.,Thickness,56.):V(56.,56.,Thickness);
+        Shoe.Angle=(Cut||Head)?Rot::ZeroRotator:Thin?Rot(0.,90.,0.):Rot(90.,0.,0.);
+        Shoe.Center=Base+(Corner?Exit-Entry-Stroke:V(Away?2.:-2.,0.,0.));
         if(Cut) Shoe.Outline={{0,0},{1,0},{1,1},{0,1}};
         auto* Piece=Rig.Add(Shoe);
         Rig.CaptureRelease(MakeArrayView(&Piece,1));
         Piece->SetWorldLocation(Base,false,nullptr,ETeleportType::TeleportPhysics);
         Rig.ReadReceivers();
-        const V From(.5*Thickness+9.,Lane==2?35.:0.,0.),To=From+V(Away?6.:-6.,0.,0.);
+        const V From=Corner?Exit-Tips[1]-Stroke:V(.5*Thickness+9.,Lane==2?35.:0.,0.);
+        const V To=From+(Corner?Stroke:V(Away?6.:-6.,0.,0.));
         Foot.Pads[0].Joint=FTransform(FQuat::Identity,From/Scale-Home);
         Foot.Pose.Reset();
         for(V P:Tips) Foot.Pose.Add((From+P)/Scale);
@@ -1483,25 +1491,49 @@ bool CheckCrawlShoe(FStreet& Rig,V Base)
         FStreet::FHeelStrike Blow{};
         const V Move=CarryPad(Rig,Foot,Print,0,Basis,FQuat::Identity,To/Scale,FCollisionQueryParams(),
             nullptr,Scale,FQuat::Identity,false,Touch,Blow,FHitResult(),1./24.,false,nullptr,V::ZeroVector);
-        // The hull translates without turning. The initial and final
-        // margins against the same face bound the entire linear sweep.
+        // The hull translates without turning. Test the actual segment
+        // through the cooked solid when the two endpoints clear different faces.
         const auto& Track=Rig.RigidReceivers.FindChecked(Piece);
-        double Raw=0.,Fitted=0.;
+        double Raw=0.,Fitted=0.,Crossing=0.,Remaining=0.;
         VisitContactHulls(Piece->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox&) {
             V Triangle[3],Point;
             for(int j=0;j<3;++j) Triangle[j]=Frame.InverseTransformPosition(Base+To+Tips[j]);
             Raw=ProbeTriangle(Hull,Triangle[0],Triangle[1],Triangle[2],Point,Raw);
             for(V& P:Triangle) P+=Frame.InverseTransformVectorNoScale(Move);
             Fitted=ProbeTriangle(Hull,Triangle[0],Triangle[1],Triangle[2],Point,Fitted);
+            if(Corner) for(int j=0;j<UE_ARRAY_COUNT(Tips);++j) {
+                const V A=Track.Start.InverseTransformPosition(Base+From+Tips[j]);
+                const V B=Frame.InverseTransformPosition(Base+To+Tips[j]);
+                const V C=B+Frame.InverseTransformVectorNoScale(Move);
+                if(j==1) Valid&=A.Equals(Entry,.01)&&B.Equals(Exit,.01);
+                Chaos::FVec3 Axis;
+                Valid&=Hull.PhiWithNormal(A,Axis)>2.&&Hull.PhiWithNormal(B,Axis)>2.;
+                Crossing=ProbeTriangle(Hull,A,B,B,Point,Crossing);
+                Remaining=ProbeTriangle(Hull,A,C,C,Point,Remaining);
+            }
         });
-        UE_LOG(LogTemp,Display,TEXT("Crawl shoe cut %d lane %d kg %.2f raw %.4f after %.4f paid %d step %s"),
-            int(Cut),Lane,Piece->GetMass(),Raw,Fitted,Touch.Num(),*Move.ToString());
-        Valid&=Track.Continuous&&FMath::Abs(Piece->GetMass()-Shoe.Kilograms())<.05&&Fitted<.01&&
-            (Lane?Raw<.01&&Touch.IsEmpty()&&Move.IsZero():
-                Raw>2.9&&Touch.Num()==1&&Touch[0].Cut==Piece&&Touch[0].Blocked>0.&&
-                Move.X>=3.&&Move.Size()<Foot.PadSpeedLimit()/24.);
+        if(Head) {
+            UE_LOG(LogTemp,Display,TEXT("Crawl head lane %d kg %.2f raw %.4f after %.4f across %.4f left %.4f paid %d step %s"),
+                Lane,Piece->GetMass(),Raw,Fitted,Crossing,Remaining,Touch.Num(),*Move.ToString());
+        } else {
+            UE_LOG(LogTemp,Display,TEXT("Crawl shoe cut %d lane %d kg %.2f raw %.4f after %.4f paid %d step %s"),
+                int(Cut),Lane,Piece->GetMass(),Raw,Fitted,Touch.Num(),*Move.ToString());
+        }
+        Valid&=Track.Continuous&&FMath::Abs(Piece->GetMass()-Shoe.Kilograms())<.05&&Fitted<.01;
+        if(Head) Valid&=Rig.Parts.FindChecked(Piece).BearsPad(Foot);
+        const bool Paid=Touch.Num()==1&&Touch[0].Cut==Piece&&Touch[0].Blocked>0.;
+        if(Corner) {
+            // The moving head contributes to closing speed. It can
+            // redirect the toe farther than the active stroke alone.
+            Valid&=Raw<.01&&Remaining<.01&&(Lane==3?
+                Crossing>2.9&&Paid&&Touch[0].Blocked<=Entry.X-Exit.X+.01&&Move.X>0.&&Move.Size()<=Entry.X-Exit.X:
+                Crossing<.01&&Touch.IsEmpty()&&Move.IsZero());
+        } else Valid&=(Lane?Raw<.01&&Touch.IsEmpty()&&Move.IsZero():
+            Raw>2.9&&Paid&&Move.X>=3.&&Move.Size()<Foot.PadSpeedLimit()/24.);
         Rig.Remove(Piece);
-    }
+    };
+    for(double Thickness:{29.,10.}) for(bool Cut:{true,false}) for(int Lane:{0,1,2}) TryBlock(Thickness,Cut,Lane);
+    for(int Lane:{0,1,2,3,4}) TryBlock(56.,false,Lane);
     // A fallen awning still sweeps all three cooked folds across a
     // crawling heel. Test a closing fold and the lane beyond its end.
     for(bool Miss:{false,true}) {
@@ -1757,6 +1789,66 @@ bool CheckCrawlShin(FStreet& Rig,V Base,bool& HindCuff)
             After>=0.&&After<DBL_MAX&&Shift.Size()<=Foot.PadSpeedLimit()/24.&&Blow.Depth==0.&&
             (Touch.IsEmpty()||(Touch.Num()==1&&Touch[0].Cut==Piece&&Touch[0].Blocked>0.&&Touch[0].Blocked<=Incoming+.001))&&
             (PastEnd?EndGap>.5&&Raw>.5&&Shift.IsNearlyZero()&&Touch.IsEmpty():Raw< -3.9&&Shift.X>=3.9);
+        Rig.Remove(Piece);
+    }
+    // A torn cheek from the low shop case catches the outer fore cuff
+    // above the entire print. All three band centres miss its finite sweep.
+    const V Outward=V(1.,1.,0.).GetSafeNormal();
+    const V EdgeA=Basis.TransformPosition(Foot.Pose[3320]),EdgeB=Basis.TransformPosition(Foot.Pose[3323]);
+    V Centres[3]={V::ZeroVector,V::ZeroVector,V::ZeroVector};
+    int Totals[3]{};
+    double PrintTop=-DBL_MAX;
+    for(int Id:Scan.Soles[0]) {
+        PrintTop=FMath::Max(PrintTop,Basis.TransformPosition(Foot.Pose[Id]).Z);
+        Centres[0]+=Foot.Rest[Id];++Totals[0];
+    }
+    for(const auto& Band:Scan.Calves[0]) if(Scan.P[Band.Vertex].Z>=.18) {
+        const int Level=Band.Section<3?1:2;
+        Centres[Level]+=Foot.Rest[Band.Vertex];++Totals[Level];
+    }
+    for(int k=0;k<3;++k) {
+        Valid&=Totals[k]>0;
+        Centres[k]=Basis.TransformPosition(Centres[k]/FMath::Max(1,Totals[k]));
+    }
+    for(int Lane:{0,1,2}) {
+        ++Rig.Frame;
+        const bool Past=Lane==1,Short=Lane==2;
+        const double Rate=Short?120.:24.;
+        FPart Cheek;
+        Cheek.Kind=FPart::Loose;Cheek.Finish=TEXT("iron");
+        Cheek.Size=V(4.,71.,138.);Cheek.Angle=Rot(0.,45.,0.);
+        Cheek.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+        const double SheetArea=316.*138.+2.*71.*138.+2.*308.*71.+4.*316.*25.;
+        Cheek.BulkDensity=144.56/(SheetArea*Cheek.Size.X);
+        Cheek.Center=EdgeB+Outward*6.;
+        Cheek.Center.Z=PrintTop+1.+.5*Cheek.Size.Z;
+        if(Past) Cheek.Center+=(Up^Outward)*Cheek.Size.Y;
+        auto* Piece=Rig.Add(Cheek);
+        Rig.CaptureRelease(MakeArrayView(&Piece,1));
+        Piece->SetWorldLocation(Cheek.Center-Outward*5.,false,nullptr,ETeleportType::TeleportPhysics);
+        Rig.ReadReceivers();
+        const auto& Track=Rig.RigidReceivers.FindChecked(Piece);
+        FSoftTreads Touch;
+        FStreet::FHeelStrike Blow{};
+        const V Shift=CarryPad(Rig,Foot,Scan,0,Basis,FQuat::Identity,Scan.Pads[0],FCollisionQueryParams(),
+            nullptr,Scale,FQuat::Identity,false,Touch,Blow,FHitResult(),1./Rate,false,nullptr,V::ZeroVector);
+        double Prior=DBL_MAX,Raw=-DBL_MAX,After=DBL_MAX,Room=DBL_MAX;
+        VisitContactHulls(Piece->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+            Chaos::FVec3 N;
+            for(V P:Centres) Room=FMath::Min(Room,Bounds.Min.X-Frame.InverseTransformPosition(P).X);
+            for(V P:{EdgeA,EdgeB}) {
+                Prior=FMath::Min(Prior,Hull.PhiWithNormal(Track.Start.InverseTransformPosition(P),N));
+                Raw=FMath::Max(Raw,Hull.PhiWithNormal(Frame.InverseTransformPosition(P),N));
+                After=FMath::Min(After,Hull.PhiWithNormal(Frame.InverseTransformPosition(P+Shift),N));
+            }
+        });
+        const bool Paid=Touch.Num()==1&&Touch[0].Cut==Piece&&Touch[0].Blocked>0.&&Touch[0].Blocked<=5.001;
+        UE_LOG(LogTemp,Display,TEXT("Cheek cuff lane %d room %.3f prior %.3f raw %.3f after %.3f stroke %.3f paid %d"),
+            Lane,Room,Prior,Raw,After,Shift.Size(),int(Paid));
+        Valid&=Track.Continuous&&Piece->IsSimulatingPhysics()&&Piece->Bounds.GetBox().Min.Z>PrintTop&&Room>0.&&
+            Prior>0.&&Prior<DBL_MAX&&Blow.Depth==0.&&Shift.Size()<=Foot.PadSpeedLimit()/Rate+.001&&
+            (Past?Raw>0.&&After>0.&&Shift.IsNearlyZero()&&Touch.IsEmpty():
+            Raw< -.9&&Paid&&(Short?After< -Foot.PadSpeedLimit()/Rate&&Shift.IsNearlyZero():After>=0.));
         Rig.Remove(Piece);
     }
     for(bool PastEnd:{false,true}) {
@@ -6286,13 +6378,26 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                         // edge before checking the earlier support.
                         const V Seat=From+Frame.InverseTransformVectorNoScale(Points[Contact]+Push*First);
                         const V Along=Frame.InverseTransformVectorNoScale(Side);
+                        V Offset=V::ZeroVector;
                         auto Touches=[&](double Travel) {
                             Chaos::FVec3 Face;
-                            return Hull.PhiWithNormal(Seat+Along*Travel,Face)<=Clearance+UE_KINDA_SMALL_NUMBER;
+                            const double Room=Hull.PhiWithNormal(Seat+Offset+Along*Travel,Face);
+                            return Room<=Clearance+UE_KINDA_SMALL_NUMBER&&
+                                (Offset.IsZero()||Room>=Clearance-UE_KINDA_SMALL_NUMBER);
                         };
                         double Travel=FMath::Sqrt(Reserve);
                         if(!Touches(Travel)) {
-                            if(!Touches(0.)) continue;
+                            if(!Touches(0.)) {
+                                // The deepest fibre can clear a bevel before
+                                // reaching the joint's support plane. Start
+                                // under the loaded joint on that same plane.
+                                Offset=V::VectorPlaneProject(Joint-Seat,Bearing.GetSafeNormal());
+                                const double Left=Reserve-Offset.SizeSquared();
+                                if(Left<0.||!Touches(0.)) continue;
+                                // Clip the offset ray to the original bend disc.
+                                const double Lead=Offset|Along;
+                                Travel=FMath::Sqrt(Left+Lead*Lead)-Lead;
+                            }
                             double Low=0.,High=Travel;
                             for(int k=0;k<16;++k) {
                                 const double Mid=.5*(Low+High);
@@ -6302,6 +6407,10 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                             Travel=Low;
                         }
                         Trial=Push+Side*(Travel/First);
+                        if(!Offset.IsZero()) {
+                            Trial+=Frame.TransformVectorNoScale(Offset)/First;
+                            if(First*First*Trial.SizeSquared()>Width*Width+1.e-6) continue;
+                        }
                     }
                     auto Reentry=[&](const FPadSeat& Prior) {
                         if(Rim&& &Prior==&SeatAt) return false; // check the finite rim below
@@ -6846,7 +6955,7 @@ bool CheckTraySleeve(FStreet& Rig)
     // Two disjoint plates reopen a paid contact. Reproduce the
     // opposing normals and both measured signed gaps. Extending the
     // lip into the open side closes the same escape around the rim.
-    for(int LipCase:{0,1,2}) {
+    for(int LipCase:{0,1,2,3,4}) {
         const bool Closed=LipCase==1,Beveled=LipCase==2;
         TGuardValue<UPrimitiveComponent*> Dropped(Rig.Held,nullptr);
         TGuardValue<bool> Released(Rig.Player.Connected,false);
@@ -6892,6 +7001,13 @@ bool CheckTraySleeve(FStreet& Rig)
              V(10.3902,-2.,2.),V(3.25728,-1.,2.)}) Raw.Add(Origin-Base+P);
         Ring(V(13.,1.,25.),6.,6.);
         Ring(Push*(-18.7654)+Rim*7.+Up*55.,21.3,5.);
+        // Tilt the last ring across the bevel. The same fibre still
+        // takes the full normal load but ends above the flat face.
+        // Move the hub 5 or 15 cm below it without changing its depth.
+        const bool Tilted=LipCase>=3;
+        const double Drop=LipCase==3?5.:15.;
+        if(Tilted) for(int j=0;j<Pitch;++j)
+            Raw[3*Pitch+j].Z=Origin.Z-Base.Z+54.522445+13.79-Drop*(1.+FMath::Cos(2.*UE_DOUBLE_PI*j/Pitch));
         const auto Strip=MakeConstArrayView(Faces.GetData(),18*Pitch);
         auto Paid=Raw;
         SeatStroke(Rig,Rig.Player,Base,Paid,Pitch,Socket,Up,Strip);
@@ -6943,6 +7059,31 @@ bool CheckTraySleeve(FStreet& Rig)
                     SeatGap=FMath::Min(SeatGap,double(Hull.PhiWithNormal(P,FaceNormal)));
                 }
             });
+        }
+        if(Tilted) {
+            const int Tip=3*Pitch+Pitch/2;
+            V Hub=V::ZeroVector;
+            for(int j=3*Pitch;j<4*Pitch;++j) Hub+=Paid[j]/Pitch;
+            const V Lateral=V::VectorPlaneProject(Hub-Direct[Tip],Push);
+            const V Motion=Seated[Tip]-Paid[Tip];
+            const double Reserve=FMath::Sqrt(Width*Width-Depth*Depth);
+            double EntryGap=DBL_MAX,DirectGap=DBL_MAX,HubGap=DBL_MAX;
+            VisitContactHulls(Late->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox&) {
+                Chaos::FVec3 FaceNormal;
+                auto Room=[&](V P){return Hull.PhiWithNormal(Frame.InverseTransformPosition(Base+P),FaceNormal);};
+                EntryGap=Room(Paid[Tip]);
+                DirectGap=Room(Direct[Tip]);
+                HubGap=Room(Direct[Tip]+Lateral);
+            });
+            UE_LOG(LogTemp,Display,TEXT("Plate pivot drop %.3f reserve %.3f before %.5f direct %.5f hub %.5f seat %.5f depth %.4f travel %.4f late %.4f cut %.4f"),
+                Lateral.Size(),Reserve,EntryGap,DirectGap,HubGap,SeatGap,Motion|Push,Travelled,LateCut,Cut);
+            Valid&=EntryGap<.23&&DirectGap>.231&&FMath::Abs(HubGap-.23)<.001&&Lateral.Equals(-Up*Drop,.001)&&
+                FMath::Abs((Motion|Push)-Depth)<.001&&Travelled<=Width+.001&&LateCut<.01;
+            if(LipCase==3) Valid&=Drop<Reserve&&Cut<.01&&FMath::Abs(SeatGap-.23)<.001;
+            else Valid&=Drop>Reserve&&Error<.01&&FMath::Abs(SeatGap-DirectGap)<.001;
+            Rig.Remove(Late);
+            Rig.Remove(Old);
+            continue;
         }
         auto Offset=[&](int j) {return Base+Direct[Pitch+j]-Origin;};
         if(Beveled) UE_LOG(LogTemp,Display,TEXT("Plate bevel support %.4f gap %.4f cut %.4f seat %.4f"),
