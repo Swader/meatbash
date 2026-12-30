@@ -10,9 +10,17 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2300](Builds/Continuity2300/Windows/Meatbash.exe) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+[Play Windows 2310](Builds/Continuity2310/Windows/Meatbash.exe) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
+
+In the [bus fight](Evidence/Windows2310/Counter.mp4), the camera now moves around the bus so you can see Saffron after the throw. The [shop cabinet](Evidence/Windows2310/Breach.mp4) is easier to follow through the rebound. The right hind ankle still jumps across the threshold. In [cover](Evidence/Windows2310/Cover.mp4), the awning forces the camera too close. The [giant](Evidence/Windows2310/MissedShoulder.mp4) missed the shoulder strike and the [escape attempt](Evidence/Windows2310/FailedEscape.mp4) ended under the rubble.
+
+All seven [packaged checks](Evidence/Windows2310) and five older saves passed. At 1440 × 810, the street averaged 36.21 FPS, floodwater 30.56 FPS and collapse 18.11 FPS. The [test notes](Evidence/Fieldwork.md) include frame times and the failed replays.
+
+### Windows 2300
+
+[Play Windows 2300](Builds/Continuity2300/Windows/Meatbash.exe)
 
 A gliding creature’s wing tips keep falling when the forefeet stop the chest. While crawling, the ankle reacts to chipped columns, loose steel and folded canvas. A pane that crosses a planted shin can now take a hit without dragging the foot. The giant camera looks past fire escapes for the lower edge of a collision. [The test notes](Evidence/Fieldwork.md) cover the remaining clipping and camera problems.
 

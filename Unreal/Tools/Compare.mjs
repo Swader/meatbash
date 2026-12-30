@@ -4,6 +4,18 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2310 • Bus fight","Windows2300/Counter",6.91,"Windows2310/Counter",6.91,4.91,"The eye shifts left of the bus. Watch Saffron raise the meal and move toward Boulder."],
+["Windows 2310 • Wrist catch","Windows2300/Counter",0.44,"Windows2310/Counter",0.44,1.51,"Track the arm through the catch, the pivot and the taxi impact. The bodywork still holds its shape."],
+["Windows 2310 • Shop entrance","Windows2300/Breach",3.42,"Windows2310/Breach",3.42,1.22,"Follow the right hind ankle at the threshold. In the later recording it jumps from loose glass to the floor and stretches the skin."],
+["Windows 2310 • Cabinet rebound","Windows2300/Breach",5.21,"Windows2310/Breach",5.21,1.76,"Follow the cabinet past the shoulder. Both throws move stock, but they reach different parts of the shop."],
+["Windows 2310 • Shield under the lamp","Windows2300/Cover",7.36,"Windows2310/Cover",7.36,2.2,"Watch the block and the forearm as the lamp passes over the player."],
+["Windows 2310 • Awning retreat","Windows2300/Cover",9.67,"Windows2310/Cover",9.67,2.28,"As the boom shortens the opponent moves off the top of the frame. The later shot loses the opponent earlier."],
+["Windows 2310 • Curb landing","Windows2300/Arrival",7.68,"Windows2310/Arrival",7.68,1.36,"Follow the trailing shoulder as the shoe leaves the curb. The measured change is small in the wide shot."],
+["Windows 2310 • Foam and spray","Windows2300/Surge",1.82,"Windows2310/Surge",1.82,2.18,"Compare the white arcs where the returning sheet meets the pool. Look for the repeated curve on the second crest."],
+["Windows 2310 • Wing return","Windows2300/Controls",10.35,"Windows2310/Controls",10.35,1.6,"Watch the left tip as the player turns across the camera. The turn still hides most of the fold."],
+["Windows 2310 • Crossing","Windows2300/Titan",5.68,"Windows2310/MissedShoulder",5.68,2.77,"The latest giant crossed the road without recording a structural shoulder hit. Watch the near ankle."],
+["Windows 2310 • Falling slabs","Windows2300/FailedEscape",4.35,"Windows2310/FailedEscape",4.35,3.8,"Follow the corner as the floor breaks away. Compare the long pieces and the dust at street level."],
+["Windows 2310 • Exit","Windows2300/FailedEscape",25.8,"Windows2310/FailedEscape",25.8,6.1,"Both attempts end under the rubble. Check the contact with the ceiling during the last few pushes."],
 ["Windows 2300 • Taxi counter","Windows2280/Counter",0.44,"Windows2300/Counter",0.44,1.51,"Track the dodge at 0.58 s and wrist catch at 0.71 s. The rival hits the taxi at 1.20 s."],
 ["Windows 2300 • Bus screen","Windows2280/Counter",7.23,"Windows2300/Counter",7.23,4.58,"Follow the change in visibility as the bus crosses the line to the rival."],
 ["Windows 2300 • Failed escape","Windows2280/FailedEscape",25.85,"Windows2300/FailedEscape",25.85,5.98,"The earlier run gets outside. The later one reaches a narrow gap in the brickwork and remains compressed."],
