@@ -10,19 +10,19 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2383](Builds/Continuity2383/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+[Play Windows 2383](Builds/Continuity2383/Windows/Meatbash.exe) · [Test 2391](Builds/Continuity2391/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
-Open the newest complete `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2383 writes save format 037. Keep a separate copy of older saves.
+Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2391 writes save format 037. Keep a separate copy of older saves.
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
 
-### Windows 2383 results
+### Windows 2391 results
 
-[Windows 2362](Builds/Continuity2362/Windows/Meatbash.exe) is the comparison build. Watch the [runner](Evidence/Windows2383/Arrival.mp4) absorb the curb step and the feeding cue stay visible beside the bus in [the counter](Evidence/Windows2383/Counter.mp4). The [cabinet](Evidence/Windows2383/Breach.mp4) came loose and shed groceries. Two glass pieces still passed through the skin by 4.5 mm. The [collapse](Evidence/Windows2383/FailedEscape.mp4) left the player trapped behind the green panels.
+Keep 2383 for play. In [the shield fight](Evidence/Windows2391/Cover.mp4) the 2391 camera reverses height 18 times in 26 frames. The [runner](Evidence/Windows2391/Arrival.mp4) clears the curb and the [giant](Evidence/Windows2391/Titan.mp4) plants its near foot more clearly. The [wing tips](Evidence/Windows2391/Controls.mp4) still fold too abruptly and [the wave](Evidence/Windows2391/Surge.mp4) thins out early.
 
-The [wing tips](Evidence/Windows2383/Controls.mp4) still disappear quickly on landing. [The shield fight](Evidence/Windows2383/Cover.mp4) crops both fighters on recovery. [The giant](Evidence/Windows2383/Titan.mp4) knocks loose an awning, but its back hides part of the damage. In [the flood](Evidence/Windows2383/Surge.mp4) the right crest still fades too early.
+The seven packaged checks and five earlier saves passed. Three recordings failed further checks. [Loose stock](Evidence/Windows2391/Breach.mp4) crossed a foot by 3.46 mm. The skin stretched by 52 cm in [the counter](Evidence/Windows2391/FailedPan.mp4) and by 73 cm against steel in [the collapse](Evidence/Windows2391/FailedEscape.mp4). The player did escape the market this time.
 
-All seven packaged checks and five earlier saves passed. The shop clearance and escape replays failed. At 1440 × 810 the street averaged **35.44 FPS**, the flood **28.98 FPS** and the collapse **18.94 FPS**. One street frame took 151 ms. Two repeats peaked at 43 and 36 ms. Recordings use a fixed 24 Hz step. See [Fieldwork](Evidence/Fieldwork.md) for timings, failed checks and reviews by build.
+At 1440 × 810 the street averaged **36.73 FPS**, the flood **29.02 FPS** and the collapse **19.47 FPS**. Recordings use a fixed 24 Hz step. See [Fieldwork](Evidence/Fieldwork.md) for timings, failed checks and reviews by build.
 
 ### Movement and combat
 
