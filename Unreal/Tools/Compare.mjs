@@ -4,6 +4,20 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2405 • The front of the wave","Windows2396/Surge",2.32,"Windows2405/Surge",2.32,1.65,"Watch the right tip. Foam fills the hollow arch at 2.8 seconds. The wash still loses its shape too quickly."],
+["Windows 2405 • The backward step","Windows2396/Counter",5.49,"Windows2405/Counter",5.49,1.56,"The stance changes earlier. Both recordings hide part of the forepaw, but peak spread falls from 9.35 to 1.23 times rest in the logs."],
+["Windows 2405 • Caught on a pier","Windows2396/FailedEscape",15.18,"Windows2405/FailedEscape",15.18,1.89,"In the new take the torso passes the upright while the foreleg wraps around it. The surface stretches into triangular sheets."],
+["Windows 2405 • Out through the crosswalk","Windows2396/FailedEscape",29.06,"Windows2405/FailedEscape",29.06,2.76,"The earlier player remains pinned. The new one reaches the street at 30.24 seconds."],
+["Windows 2405 • The second hit","Windows2396/Cover",8.65,"Windows2405/Cover",8.65,1.53,"The lamp and awning still mask much of the foreleg loss. The later camera takes a wider route."],
+["Windows 2405 • Rival at the edge","Windows2396/Cover",10.31,"Windows2405/Cover",10.31,1.66,"Three height reversals in the last 26 frames, up from one. Both cameras lose the supporting feet."],
+["Windows 2405 • Pane or shelf","Windows2396/Breach",3.42,"Windows2405/UnverifiedThrow",3.42,1.56,"Compare the held mass just after 4.2 seconds. One run gets a 167 kg shelf. The other gets 5.4 kg of broken glass."],
+["Windows 2405 • Bolted display","Windows2396/Breach",6.15,"Windows2405/UnverifiedThrow",6.15,1.93,"The earlier run throws the shelf. In the new run the display stays bolted while the player sheds a piece of tissue."],
+["Windows 2405 • Arm swing","Windows2396/Arrival",5.15,"Windows2405/Arrival",5.15,1.61,"The rear hand now follows the pedestrian’s cadence. The change is subtle at street distance."],
+["Windows 2405 • The curb","Windows2396/Arrival",7.61,"Windows2405/Arrival",7.61,1.72,"Watch the boot at 8.21 seconds. The knee yields while the other foot steps down."],
+["Windows 2405 • The taxi","Windows2396/Counter",0.44,"Windows2405/Counter",0.44,1.61,"The grip is hard to see, but the swing and impact still read."],
+["Windows 2405 • Closing the second wing","Windows2396/Controls",10.68,"Windows2405/Controls",10.68,1.29,"The tips still disappear quickly as the view rotates."],
+["Windows 2405 • Shoulder and facade","Windows2396/Titan",5.66,"Windows2405/MissedShoulder",5.66,2.47,"The later giant hits fixtures but misses the structural strike. The corner of the roof hides the shoulder."],
+["Windows 2405 • After the crest","Windows2396/Surge",5.45,"Windows2405/Surge",5.45,2.14,"Timber turns in the flow. Spray lingers over the shallower water."],
 ["Windows 2396 • Retreat under the awning","Windows2391/Cover",10.31,"Windows2396/Cover",10.31,1.66,"Track the bus roof in the final second. The repeated bounce is gone. The eye still looks down over the awning."],
 ["Windows 2396 • When the foreleg breaks","Windows2391/Cover",8.65,"Windows2396/Cover",8.65,1.53,"The streetlamp crosses the foreleg and the striped canvas hides the stance. The injury cue is clearer than the impact."],
 ["Windows 2396 • At the shop window","Windows2391/Breach",1.17,"Windows2396/Breach",1.17,1.68,"Watch the radial fracture and the person's reaction to the impact. Bright fragments keep sharp outlines."],
