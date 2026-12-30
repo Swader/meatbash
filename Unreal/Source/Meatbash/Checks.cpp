@@ -33954,6 +33954,15 @@ void FStreet::Verify(bool Write)
                 }
                 // One more measured stroke. The first free station on
                 // either side must approach the common seam from outside.
+                // The highest tip can hide a shorter finger opening again.
+                // Measure each leading arch above its own moving socket.
+                constexpr int LeadingArches=FWeb::Ribs/2+1;
+                auto RibBow=[&](int SideId,int RibId) {
+                    const int StartId=(SideId*FWeb::Ribs+RibId)*FWeb::Steps;
+                    return Web.Point[StartId+FWeb::Steps-1].Z-Web.Point[StartId].Z;
+                };
+                double PriorBow[2][LeadingArches];
+                for(int w=0;w<2;++w) for(int i=0;i<LeadingArches;++i) PriorBow[w][i]=RibBow(w,i);
                 for(int t=0;t<HingeSlices;++t) Membrane(FInputFrame{},HingeDt,false);
                 const V AcrossSeam=Up^Player.Facing;
                 for(int w=0;w<2;++w) {
@@ -33966,6 +33975,14 @@ void FStreet::Verify(bool Write)
                     Require(Web.Opening>0.f&&Web.Extension[w]>0.&&Web.Extension[w]<Cord[2]&&
                         Web.Point[0].Equals(Web.Point[FWeb::Total/2],.001)&&FirstSpan>0.&&NextSpan>FirstSpan,
                         TEXT("The first two stations of a free returning rib stay on their own side of the spine"));
+                    int LastArch=0;
+                    for(int i=1;i<LeadingArches;++i)
+                        if(RibBow(w,i)-PriorBow[w][i]>RibBow(w,LastArch)-PriorBow[w][LastArch]) LastArch=i;
+                    const double LateBow=RibBow(w,LastArch);
+                    UE_LOG(LogTemp,Display,TEXT("Sail return bow %d Hz side %d rib %d from %.4f to %.4f gain %.4f cm"),
+                        HingeHz,w,LastArch,PriorBow[w][LastArch],LateBow,LateBow-PriorBow[w][LastArch]);
+                    Require(PriorBow[w][LastArch]>0.&&LateBow<=PriorBow[w][LastArch]+.001,
+                        TEXT("Each unloaded leading finger continues to lower its arch as the last tendon winds in"));
                 }
             }
             // The outer fingers should roll into the back over the
@@ -50234,6 +50251,19 @@ void FStreet::Verify(bool Write)
                 AwnRig->Lens=Rot(-16.,-46.142*PanSign,0.);
                 const double PanRadius=AwnRig->Player.Radius();
                 const double PanStep=StreetLens::LockStep(PanNear,PanRadius,PanDt);
+                auto PanRim=[&](Rot PanPose,V PanFrom) {
+                    const V PanLocal=PanPose.UnrotateVector(AwnRig->Player.Pos()-PanFrom);
+                    const double PanGate=FMath::Tan(FMath::DegreesToRadians(.5*StreetLens::OrbitFOV(PanLocal,PanRadius)));
+                    double PanClearance=DBL_MAX;
+                    for(const auto* PanActor:{&AwnRig->Player,&AwnRig->Rival}) {
+                        const V PanRay=PanPose.UnrotateVector(PanActor->Pos()-PanFrom);
+                        for(double PanSlope:{PanGate,PanGate*9./16.}) {
+                            const double PanEdge=PanSlope==PanGate?PanRay.Y:PanRay.Z;
+                            PanClearance=FMath::Min(PanClearance,(PanRay.X*PanSlope-FMath::Abs(PanEdge))/FMath::Sqrt(1.+PanSlope*PanSlope)-PanActor->Radius());
+                        }
+                    }
+                    return PanClearance;
+                };
                 double FirstPan=0.,WorstReverse=0.,MinRim=DBL_MAX;
                 bool ReachedRim=false,PanBudget=true;
                 for(int PanTick=0;PanTick<PanHz/4;++PanTick) {
@@ -50247,21 +50277,39 @@ void FStreet::Verify(bool Write)
                     if(!PanTick) FirstPan=Toward;
                     PanBudget&=FMath::Abs(Toward)<=PanStep+.001;
                     WorstReverse=FMath::Max(WorstReverse,-Toward);
-                    const V PanLocal=AwnRig->Lens.UnrotateVector(PanNear);
-                    const double PanGate=FMath::Tan(FMath::DegreesToRadians(.5*StreetLens::OrbitFOV(PanLocal,PanRadius)));
-                    for(const auto* PanActor:{&AwnRig->Player,&AwnRig->Rival}) {
-                        const V PanRay=AwnRig->Lens.UnrotateVector(PanActor->Pos()-PanEye);
-                        for(double PanSlope:{PanGate,PanGate*9./16.}) {
-                            const double PanEdge=PanSlope==PanGate?PanRay.Y:PanRay.Z;
-                            MinRim=FMath::Min(MinRim,(PanRay.X*PanSlope-FMath::Abs(PanEdge))/FMath::Sqrt(1.+PanSlope*PanSlope)-PanActor->Radius());
-                        }
-                    }
+                    MinRim=FMath::Min(MinRim,PanRim(AwnRig->Lens,PanEye));
                 }
                 UE_LOG(LogTemp,Display,TEXT("Parked lock side %.0f Hz %d first %.4f limit %.4f rim %.4f reverse %.4f"),
                     PanSign,PanHz,FirstPan,PanStep,MinRim,WorstReverse);
                 Require(AwnRig->Targeting()&&!AwnRig->Held&&ReachedRim&&FirstPan>=PanStep-.001&&PanBudget&&MinRim>=-.001,
                     TEXT("A parked eye takes the first clear lock step and keeps both fighters inside the actual gate"));
                 Require(WorstReverse<=.001,TEXT("A steady lock against a fixed rim cannot send the lens back the way it came"));
+                // A short sideways sweep now puts the old bearing just outside
+                // the near tangent. Prove a clear correction for both fighters
+                // before measuring the outward and returning lens steps.
+                const Rot PanStill=AwnRig->Lens;
+                const V PanMoved=PanEye-(Up^Rot(0.,PanStill.Yaw,0.).Vector())*(3.2*PanSign);
+                const double PanReach=FMath::RadiansToDegrees(FMath::Asin(3.2/PanNear.Size2D()));
+                Rot PanProof=PanStill;
+                PanProof.Yaw+=PanReach*PanSign;
+                const double PanMiss=PanRim(PanStill,PanMoved),PanRoom=PanRim(PanProof,PanMoved);
+                Require(PanMiss<0.&&PanRoom>0.&&PanReach<PanStep,
+                    TEXT("The moved eye loses the old tangent but both fighters fit after a turn smaller than one lock step"));
+                double PanDelta[2]{},PanWorst=DBL_MAX;
+                for(int PanBeat=0;PanBeat<2;++PanBeat) {
+                    const double PanStart=AwnRig->Lens.Yaw;
+                    const double PanArc=StreetLens::LockStep(AwnRig->Player.Pos()-AwnRig->Camera,PanRadius,PanDt);
+                    Rot PanNext=AwnRig->View;
+                    PanNext.Yaw=FMath::FixedTurn(PanStart,PanNext.Yaw,PanArc);
+                    AwnRig->Lens=StreetLens::FitLens(*AwnRig,PanNext,PanMoved,AwnRig->Player.Pos(),PanRadius,PanArc,PanDt);
+                    AwnRig->Camera=PanMoved;
+                    PanDelta[PanBeat]=PanSign*FMath::FindDeltaAngleDegrees(PanStart,AwnRig->Lens.Yaw);
+                    PanWorst=FMath::Min(PanWorst,PanRim(AwnRig->Lens,PanMoved));
+                }
+                UE_LOG(LogTemp,Display,TEXT("Moving lock side %.0f Hz %d miss %.4f room %.4f rim %.4f shift %.4f then %.4f proof %.4f"),
+                    PanSign,PanHz,PanMiss,PanRoom,PanWorst,PanDelta[0],PanDelta[1],PanReach);
+                Require(PanWorst>=-.001&&PanDelta[0]>0.&&FMath::Abs(PanDelta[0])+FMath::Abs(PanDelta[1])<=PanReach+.02,
+                    TEXT("A short eye translation recovers the near silhouette without a full swing and return"));
             }
             AwnRig->Rival.Body->DestroyComponent();
             AwnRig->Player.Body->DestroyComponent();
@@ -61054,6 +61102,9 @@ void FStreet::Verify(bool Write)
                     TEXT("A beam catches the folded cuff and a loose pane hits either shin without dragging a planted foot"));
                 Require(HindCuff,
                     TEXT("A supported crawling ankle clears an advancing cement edge above the sole and stays put beyond its rim"));
+                extern bool CheckGrateFinish(FStreet&,V);
+                Require(CheckGrateFinish(*FanRig,TestBase+Up*2300.),
+                    TEXT("The printed heel clears the loose steel through the final skin solve and releases past its end"));
                 extern bool CheckLooseMast(FStreet&,V);
                 Require(CheckLooseMast(*FanRig,TestBase+Up*2300.),
                     TEXT("A rolling steel arm clears the swinging ankle without towing a planted heel or treating cable as a mast"));

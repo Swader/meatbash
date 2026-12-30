@@ -1448,9 +1448,11 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
                 const double FingerJoint=.49+.11*U;
                 const double Fan=FMath::SmoothStep(.0,FingerJoint,Reach);
                 const double Curl=FMath::SmoothStep(FingerJoint,1.,Reach);
-                // Past the knuckle the free end curls back to the socket.
-                // Its vertical arc follows the same bend as its aft sweep.
-                const double FingerHeight=FMath::Lerp(Knuckle,BowHeight,Curl);
+                // During payout the free end follows the full bow. On
+                // return, the length up to the knuckle is already rolled
+                // onto the shoulder. Only the rest curls to the socket.
+                const double Supported=Open?0.:FingerJoint*Roll;
+                const double FingerHeight=FMath::Lerp(Knuckle,BowHeight,Curl*(1.-Supported));
                 const double High=(.57*Fan*FingerHeight+.36*ArchLoad*(Fan-Curl)*BowHeight)*(1.-.29*U);
                 const V Spread=Lateral*Y+Up*(Z+High)+Forward*X;
                 const V Socket=Lateral*(FoldRoot+.095*Reach)+Up*(.217+.086*Curve)

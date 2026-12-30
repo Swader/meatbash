@@ -194,7 +194,8 @@ FRotator StreetLens::FitLens(const FStreet& S,const FRotator& Framing,FVector Ey
     // The rival can start behind the camera. Splitting the angle
     // from the displaced eye then chooses the opposite turn to the
     // player's lock. Follow the swept shoulder while the core fits.
-    if(!S.Held&&Dt>0.&&FMath::Abs(FMath::FindDeltaAngleDegrees(Framing.Yaw,S.LockBearing))>.001) {
+    const bool Sweeping=!S.Held&&Dt>0.&&FMath::Abs(FMath::FindDeltaAngleDegrees(Framing.Yaw,S.LockBearing))>.001;
+    if(Sweeping) {
         if(CoreFits(Local,R,Gate)) return Framing;
         // The last step can reach the silhouette before the lock.
         // Keep the part we can see. Switching back to the padded
@@ -203,10 +204,24 @@ FRotator StreetLens::FitLens(const FStreet& S,const FRotator& Framing,FVector Ey
         Edge.Yaw=VisibleTurn(Framing,S.Lens.Yaw,Subject,R);
         if(Edge.Yaw!=Framing.Yaw) return Edge;
     }
-    const double Fit=StreetLens::LockYaw(Framing,Subject,R,S.TrackedPosition()-Eye,Foe.Radius(),Gate);
+    const V Opponent=S.TrackedPosition()-Eye;
+    const double Fit=LockYaw(Framing,Subject,R,Opponent,Foe.Radius(),Gate);
     Rot Result=Framing;
     Result.Yaw=Dt>0.?FMath::FixedTurn(S.Lens.Yaw,Fit,LockArc):Fit;
-    if(Dt>0.) Result.Yaw=StreetLens::VisibleTurn(Result,S.Lens.Yaw,Subject,R);
+    if(!Sweeping) {
+        if(Dt>0.) Result.Yaw=VisibleTurn(Result,S.Lens.Yaw,Subject,R);
+        return Result;
+    }
+    // A small translation can also put the previous yaw just outside
+    // the frame. Approach that tangent from the fitted side. Restoring
+    // all the padding in a single step would reverse the next turn.
+    Rot Prior=Framing;
+    Prior.Yaw=S.Lens.Yaw;
+    Prior.Yaw=VisibleTurn(Prior,Result.Yaw,Subject,R);
+    if(Prior.Yaw!=S.Lens.Yaw) {
+        const double Aperture=OrbitFOV(Prior.UnrotateVector(Subject),R);
+        if(CoreFits(Prior.UnrotateVector(Opponent),Foe.Radius(),Aperture)) return Prior;
+    }
     return Result;
 }
 

@@ -2145,6 +2145,120 @@ bool CheckCrawlShin(FStreet& Rig,V Base,bool& HindCuff)
     return Valid;
 }
 
+// The joint can pass below the deck while its previous print is still
+// above it. Measure the actual published stroke after pressure and slide.
+bool CheckGrateFinish(FStreet& Rig,V Base)
+{
+    bool Valid=true;
+    for(bool Beyond:{true,false}) {
+        auto Lane=MakeUnique<FStreet>(Rig.Pawn);
+        Lane->Frame=Beyond?49:51;
+        auto& Foot=Lane->Player;
+        Foot.Mass=32000.f;
+        Foot.Facing=V::ForwardVector;
+        const auto& Scan=Lane->LoadScan(TEXT("brute"))[0];
+        const double Scale=Foot.FreeRadius();
+        const V Home=Scan.Pads[3];
+        const FTransform Basis(FQuat::Identity,Base-Flat(Home)*Scale,V(Scale));
+        Lane->Spawn(Foot,Basis.TransformPosition(Up*.97),0);
+        Foot.Hide->SetWorldTransform(Basis);
+        Foot.Tendon->SetVisibility(false);
+        Foot.Rest=Scan.P;
+        Foot.Pigment.Init(FColor::White,Scan.P.Num());
+        const FQuat Turn(Up,FMath::DegreesToRadians(60.));
+        const V Out=Turn.RotateVector(V(-60.67,-186.47,224.54).GetSafeNormal());
+        const V Along=(Up^Out).GetSafeNormal(),Across=Out^Along;
+        const double Budget=Foot.PadSpeedLimit()/24.;
+        const V Offered=Turn.RotateVector(V(-130.51,44.41,-33.03)).GetClampedToMaxSize(Budget);
+        auto PoseAt=[&](V Travel) {
+            Foot.Pose=Foot.Rest;
+            for(int i=0;i<Scan.P.Num();++i) if(Scan.Bones[i].R>=10&&Scan.Bones[i].R<=12)
+                Foot.Pose[i]+=Travel*(Scan.PadInfluence(i,false)/Scale);
+        };
+        PoseAt(Turn.RotateVector(V(-32.60,-133.58,176.35)));
+        TArray<FTransform,TInlineAllocator<4>> PriorJoints;
+        for(const auto& Pad:Foot.Pads) PriorJoints.Add(Pad.Joint);
+        Foot.SkinStep=Lane->Frame;
+        Foot.PublishSkin(Scan);
+        if(Lane->InspectLimbTravel()) Lane->AuditPadTravel();
+        const auto Old=Foot.Pose;
+        ++Lane->Frame;
+        FPart Deck;
+        Deck.Kind=FPart::Loose;Deck.Finish=TEXT("EscapeLanding");
+        Deck.Size=V(130.,474.,164.);
+        Deck.Angle=FRotationMatrix::MakeFromXZ(-Along,-Out).Rotator();
+        Deck.Center=Basis.TransformPosition(Home)-Along*145.+Across*(Beyond?433.:313.)+Out*79.;
+        auto* Landing=Lane->Add(Deck);
+        Lane->CaptureRelease(MakeArrayView(&Landing,1));
+        Lane->ReadReceivers();
+        const auto& Track=Lane->RigidReceivers.FindChecked(Landing);
+        Valid&=Track.Continuous&&Track.Start.Equals(Track.End)&&Track.Step==Lane->Frame&&
+            Foot.SkinStep+1==Lane->Frame&&!Foot.Pads[3].Support.IsValid();
+        FSoftTreads Touch;
+        FStreet::FHeelStrike Blow{};
+        const V Shift=CarryPad(*Lane,Foot,Scan,3,Basis,FQuat::Identity,Home+Offered/Scale,FCollisionQueryParams(),
+            nullptr,Scale,FQuat::Identity,true,Touch,Blow,{},1./24.,false,nullptr,V::ZeroVector);
+        const V Step=Offered+Shift;
+        Foot.Pads[3].Joint=FTransform(Step/Scale);
+        Foot.Feet[9]=Basis.TransformPosition(Home)+Step;
+        PoseAt(Step);
+        FSoftTread Pressed[4]{};
+        for(const auto& Hit:Touch) if(Hit.Exposed&&Hit.Blocked>Pressed[3].Blocked) Pressed[3]=Hit;
+        Foot.Deform(Scan,*Lane,1.f/24,&Basis,Pressed,PriorJoints);
+        Foot.PublishSkin(Scan);
+        if(Lane->InspectLimbTravel()) Lane->AuditPadTravel();
+        const auto& SkinPoints=Foot.Hide->GetProcMeshSection(0)->ProcVertexBuffer;
+        int Raw=0,Routed=0,Final=0,Inside=0;
+        double PriorDepth=0.,FinalDepth=0.,BeforeGrowth=0.,AfterGrowth=0.;
+        VisitContactHulls(Landing->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+            const auto Into=Basis.GetRelativeTransform(Frame);
+            for(int Id:Scan.Soles[3]) {
+                const V A=Into.TransformPosition(Old[Id]),B=Into.TransformPosition(SkinPoints[Id].Position);
+                auto Crosses=[&](V End) {
+                    if(!FMath::LineBoxIntersection(Bounds,A,End,End-A)) return false;
+                    const double Length=V::Distance(A,End);
+                    Chaos::FReal T;
+                    Chaos::FVec3 Point,Normal;
+                    int32 Face=INDEX_NONE;
+                    return Length>.0001&&Hull.Raycast(A,(End-A)/Length,Length,0.,T,Point,Normal,Face)&&T<Length;
+                };
+                const V Rest=Basis.TransformPosition(Scan.P[Id]);
+                Raw+=int(Crosses(Frame.InverseTransformPosition(Rest+Offered)));
+                Routed+=int(Crosses(Frame.InverseTransformPosition(Rest+Step)));
+                Final+=int(Crosses(B));
+                Chaos::FVec3 Normal;
+                if(Bounds.IsInside(B)&&Hull.PhiWithNormal(B,Normal)<0.) ++Inside;
+            }
+            for(int First:Scan.LimbFaces[3]) if(Scan.PadFace(First)) {
+                V A[3],B[3],Witness;
+                for(int j=0;j<3;++j) {
+                    const int Id=Scan.Index[First+j];
+                    A[j]=Into.TransformPosition(Old[Id]);
+                    B[j]=Into.TransformPosition(SkinPoints[Id].Position);
+                }
+                if(Bounds.Intersect(FBox(A,3))) PriorDepth=FMath::Max(PriorDepth,ProbeTriangle(Hull,A[0],A[1],A[2],Witness,0.));
+                if(Bounds.Intersect(FBox(B,3))) FinalDepth=FMath::Max(FinalDepth,ProbeTriangle(Hull,B[0],B[1],B[2],Witness,0.));
+            }
+        });
+        for(int First:Scan.LimbFaces[3]) if(Scan.PadFace(First)) for(int j=0;j<3;++j) {
+            const int A=Scan.Index[First+j],B=Scan.Index[First+(j+1)%3];
+            const double Rest=V::Dist(Scan.P[A],Scan.P[B]);
+            BeforeGrowth=FMath::Max(BeforeGrowth,V::Dist(Old[A],Old[B])-Rest);
+            AfterGrowth=FMath::Max(AfterGrowth,V::Dist(SkinPoints[A].Position,SkinPoints[B].Position)-Rest);
+        }
+        UE_LOG(LogTemp,Display,TEXT("Grate finish beyond %d raw %d routed %d final %d inside %d depth %.4f -> %.4f excess %.3f -> %.3f draw %.3f step %.3f budget %.3f contacts %d"),
+            int(Beyond),Raw,Routed,Final,Inside,PriorDepth,FinalDepth,Scale*BeforeGrowth,Scale*AfterGrowth,Shift.Size(),Step.Size(),Budget,Touch.Num());
+        Valid&=Foot.SkinStep==Lane->Frame&&PriorDepth<=.001&&FinalDepth<=.001&&Final==0&&Inside==0&&
+            Shift.Size()<=Budget+.01&&Step.Size()<=Budget+.01&&Scale*AfterGrowth<=Budget+.01&&
+            (Beyond?Raw==0&&Routed==0&&Touch.IsEmpty()&&Shift.IsNearlyZero():
+                Raw>0&&Touch.Num()==1&&Touch[0].Cut==Landing&&Touch[0].Blocked>0.);
+        Lane->Remove(Landing);
+        for(auto* Member:{Foot.Hide,Foot.Legs,Foot.Ribbons,Foot.Tendon,Foot.Fibres}) Member->DestroyComponent();
+        Foot.Body->DestroyComponent();
+    }
+    return Valid;
+}
+
 // A loose signal arm runs between the printed points of the rear foot.
 // Take the measured transverse closure in the ankle frame. The support
 // and cable controls see the same geometric crossing.

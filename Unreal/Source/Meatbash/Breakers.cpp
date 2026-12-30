@@ -40,13 +40,13 @@ bool ClearCrestRun(const FFlood& Pool,V From,V Run,double Duration,V Edge)
     return true;
 }
 
-// A stopped tip can land while newly released water is still aloft.
-// Only younger water issued before impact can use its own remaining
-// fall. It never outlives the free flight checked at launch.
-bool ParcelReturned(const FFlood::FBreaker& A,double G,double Time,double Rise)
+// The centre pays the impact. Neighbouring lanes of the same age
+// can still be aloft after different impulses across the front.
+bool ParcelReturned(const FFlood::FBreaker& A,double G,double Time,double Rise,int Lane)
 {
     if(A.ReturnedAt<=0.f||Time<A.ReturnedAt) return false;
-    if(A.KickZ>=0.||A.FirstWet<=0.f||Time>=A.Age||Time>=A.Life) return true;
+    if(A.KickZ>=0.||A.FirstWet<=0.f||Time>=A.Life) return true;
+    if(Time>=A.Age&&(Lane==FFlood::FBreaker::Bands/2||!A.SupplyLine)) return true;
     const double Hit=double(A.ReturnedAt)-A.FirstWet;
     if(A.Age-Time>=Hit) return true;
     if(Rise>Hit*(A.Throw.Z-.5*G*Hit)+A.MeetRise(Hit)) return false;
@@ -61,7 +61,7 @@ bool ParcelReturned(const FFlood::FBreaker& A,double G,double Time,double Rise)
 bool AirborneFlank(const FFlood& Pool,const FFlood::FBreaker& A,const V& Base,double Speed,double Feed);
 
 // Follow the centre knots used by DrawBreakers. The first two rows
-// trail the free film (progress <= .14). The leading row has landed.
+// trail the free film (progress <= .14). The centre tip has landed.
 bool AirborneTail(const FFlood& Pool,const FFlood::FBreaker& A)
 {
     const V Base=A.Foot+A.Flow*A.Age;
@@ -70,7 +70,7 @@ bool AirborneTail(const FFlood& Pool,const FFlood::FBreaker& A)
         const double Shed=Feed*(1.-double(y)/(FilmRows-1));
         const double Time=A.Age-Shed;
         const V Parcel=Base+(A.Throw-Up*(.5*Pool.Gravity*Time))*Time+Up*(A.SourceLift(Shed,Speed)+A.MeetRise(A.Age,Shed));
-        if(ParcelReturned(A,Pool.Gravity,Time,Parcel.Z-Base.Z)) continue;
+        if(ParcelReturned(A,Pool.Gravity,Time,Parcel.Z-Base.Z,FFlood::FBreaker::Bands/2)) continue;
         const int Cell=Pool.CellAt(Parcel);
         if(Pool.RunoutFraction(Cell)>0.f&&Parcel.Z>Pool.SurfaceZ(Parcel-Pool.Origin,Cell)) return true;
     }
@@ -684,9 +684,47 @@ bool CheckMovingFeed(UProceduralMeshComponent* Sheet)
         const double Top=Lip.Foot.Z+Lip.MetAt*(Lip.Throw.Z-.5*Pool.Gravity*Lip.MetAt);
         const double Hit=Lip.MetAt+FMath::Sqrt(2.*(Top-Level)/Pool.Gravity);
         const double Returned=FMath::CeilToInt(Hit*Rate)/double(Rate);
+        // Only the middle of the measured front was stopped. Recover
+        // the adjacent launch speeds from the last free top edge and
+        // predict each height under gravity without using the draw law.
+        constexpr int Nose=(FilmRows-1)*Bands+Bands/2;
+        Pool.DrawBreakers();
+        const auto* Initial=Sheet->GetProcMeshSection(2);
+        if(!Initial||!Initial->bSectionVisible||!Initial->ProcVertexBuffer.IsValidIndex(Nose+1)) return false;
+        double FlankLift[2];
+        for(int q=0;q<2;++q) {
+            const auto& Vtx=Initial->ProcVertexBuffer[Nose+2*q-1];
+            Good&=Vtx.Color.A>0&&Vtx.UV2.Y>0.;
+            FlankLift[q]=(Vtx.Position.Z-Lip.Foot.Z)/Lip.Age+.5*Pool.Gravity*Lip.Age;
+        }
         FFlood::FReturnAir Credits;
         for(int n=Rate/4+1;n<=Rate*7/12;++n) {
             Pool.Curl(1.f/Rate,&Credits);
+            // At 24 Hz, samples 8..10 are still aloft. Both neighbours
+            // have reached the same flat pool by sample 11.
+            if(n>=Rate/3&&n<=(11*Rate+23)/24) {
+                Pool.DrawBreakers();
+                const auto* Strip=Sheet->GetProcMeshSection(2);
+                if(!Strip||!Strip->bSectionVisible||!Strip->ProcVertexBuffer.IsValidIndex(Nose+1)) return false;
+                const auto& Front=Strip->ProcVertexBuffer[Nose];
+                Good&=Pool.Breakers.IsEmpty()&&Pool.FallingFilm.Num()==1&&Credits.Num()==1&&
+                    Front.Position.Z<Level&&Front.Color.A==0&&Front.UV2.IsZero();
+                const double T=double(n)/Rate;
+                for(int q=0;q<2;++q) {
+                    const auto& Side=Strip->ProcVertexBuffer[Nose+2*q-1];
+                    const double Gap=Lip.Foot.Z+T*(FlankLift[q]-.5*Pool.Gravity*T)-Level;
+                    if(Rate==24||n==Rate/3||n==(11*Rate+23)/24)
+                        UE_LOG(LogTemp,Display,TEXT("Front flank %d Hz sign %d step %d side %d gap %.3f cover %d film %.4f"),
+                            Rate,Sign,n,q,Gap,int(Side.Color.A),Side.UV2.Y);
+                    Good&=FMath::Abs(Side.Position.Z-Level-Gap)<.01&&
+                        (Side.Color.A>0)==(Gap>0.)&&(Side.UV2.Y>0.)==(Gap>0.);
+                    if(n<=5*Rate/12) Good&=Gap>7.;
+                    if(n==(11*Rate+23)/24) Good&=Gap<-.5;
+                }
+                // A returning strip has no separate cap in a spare slot.
+                for(int j=FilmRows*Bands;j<Strip->ProcVertexBuffer.Num();++j)
+                    Good&=Strip->ProcVertexBuffer[j].Color.A==0&&Strip->ProcVertexBuffer[j].UV2.IsZero();
+            }
             if(n!=Rate/2&&n!=Rate*7/12) continue;
             Pool.DrawBreakers();
             const auto* Mesh=Sheet->GetProcMeshSection(2);
@@ -1306,7 +1344,7 @@ struct FFilmBend {
 };
 
 // The tip already paid for the impact. Retain the same strip only
-// while an interior, detached parcel still clears its own receiver.
+// while a detached parcel still clears its own receiver.
 bool AirborneFlank(const FFlood& Pool,const FFlood::FBreaker& A,const V& Base,double Speed,double Feed)
 {
     if(A.Age-Feed>=A.Life) return false;
@@ -1316,7 +1354,7 @@ bool AirborneFlank(const FFlood& Pool,const FFlood::FBreaker& A,const V& Base,do
         BandFeed[x]=Feed;
         Rib[x]=.6*FMath::Cos(9.*(2.*x/(FilmBands-1)-1.)+A.Phase);
     }
-    for(int y=FilmRows-2;y>=2;--y) {
+    for(int y=FilmRows-1;y>=2;--y) {
         const double U=double(y)/(FilmRows-1),Shed=Feed*(1.-U),Time=A.Age-Shed;
         if(Time<FilmFree*A.Age) break;
         if(Time>=A.Life) continue;
@@ -1331,7 +1369,7 @@ bool AirborneFlank(const FFlood& Pool,const FFlood::FBreaker& A,const V& Base,do
             const double Scale=FMath::Sqrt(FMath::Lerp(1.,double(Edge.Head),Flank));
             V D=Bend.Flight(A,Side,x,Time,Bend.Fraction(x,S,A),Scale,.5*Pool.Gravity*Time*Time+Lower);
             D.Z+=A.MeetRise(A.Age,Shed,x);
-            if(ParcelReturned(A,Pool.Gravity,Time,D.Z)) continue;
+            if(ParcelReturned(A,Pool.Gravity,Time,D.Z,x)) continue;
             const V Parcel=Base+D;
             const int Cell=Pool.CellAt(Parcel);
             if(Pool.RunoutFraction(Cell)>0.f&&Parcel.Z>Pool.SurfaceZ(Parcel-Pool.Origin,Cell)) return true;
@@ -2015,14 +2053,14 @@ void FFlood::DrawBreakers(const V& Eye)
                     }
                 }
                 // A receding pool cannot expose water already returned to it.
-                bool Spent=SourceExpired||ParcelReturned(A,Gravity,Time,D.Z);
+                bool Spent=SourceExpired||ParcelReturned(A,Gravity,Time,D.Z,x);
                 if(!Spent&&A.ReturnedAt>0.f&&Time>=A.ReturnedAt&&A.SupplyLine) {
                     auto& Entered=A.SupplyLine->Entered[y];
                     const uint16 Strand=uint16(1u<<x);
-                    // Until one source diameter has passed the lip, this
-                    // row samples a later release on each successive draw.
+                    // The front always follows the first release. Other rows
+                    // still sample later water until a full diameter has left.
                     Spent=Clearance<=0.||RunoutFraction(Cell)<=0.f;
-                    if(Spent&&A.Age*Speed>=2.*A.HalfWidth) Entered|=Strand;
+                    if(Spent&&(y==Along-1||A.Age*Speed>=2.*A.HalfWidth)) Entered|=Strand;
                     Spent|=(Entered&Strand)!=0;
                 }
                 if(Spent) Cohesion=Connected=0.;
@@ -2144,7 +2182,7 @@ void FFlood::DrawBreakers(const V& Eye)
                         const V LastRun=MeshPoints[LeftTip+1]-MeshPoints[LeftTip+1-Across];
                         return ((Edge^Up)|Look)>0.&&((LastRun^Edge)|Look)>0.;
                     };
-                    const bool Open=!Slit&&Path>0.&&x>0&&x+1<Across&&Outside(Id-1)&&Outside(Id);
+                    const bool Open=!Slit&&A.ReturnedAt==0.f&&Path>0.&&x>0&&x+1<Across&&Outside(Id-1)&&Outside(Id);
                     Faces[k][x]=Open?FEnd{float(Path),float(Wet.Cover*Fill)}:FEnd{};
                 }
             } else if(Area>Supply) Tint[Id].A=uint8(Tint[Id].A*Share);

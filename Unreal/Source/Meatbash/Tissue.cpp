@@ -798,7 +798,11 @@ struct FMantleWire : FShaftSweep {
 // local contact and the later search for a shared supporting tangent.
 static const V* FoldBearing(const FScan& D,int Face,bool Embedded,const V& Heel)
 {
-    return !Embedded&&D.PadFace(Face)?&Heel:nullptr;
+    if(Embedded) return nullptr;
+    // The ankle can steer a whole face only where it drives all three
+    // corners. The chest still separates the shared calf boundary.
+    for(int j=0;j<3;++j) if(D.PadInfluence(D.Index[Face+j],false)<=0.) return nullptr;
+    return &Heel;
 }
 
 template<class Shape>
@@ -838,12 +842,16 @@ bool CheckBuriedHeel()
     for(double Side:{-1.,1.}) {
         const V ChestPoint(-5.97,-50.97*Side,-82.81),Heel(9.03,96.76*Side,43.59);
         const V Points[3]{{-12.81,-33.80*Side,21.92},{-12.81,-7.29*Side,21.92},{-11.81,-7.29*Side,20.92}};
-        Patch.P.Reset();
-        for(V P:Points) Patch.P.Add(P/88.);
         Chaos::FVec3 ChestNormal,PadNormal;
         const double Chest=Hull.PhiWithNormal(ChestPoint,ChestNormal),Pad=Hull.PhiWithNormal(Heel,PadNormal);
-        for(bool Buried:{false,true}) {
+        for(bool Mixed:{false,true}) for(bool Buried:{false,true}) {
+            Patch.P.Reset();
+            for(V P:Points) Patch.P.Add(P/88.);
+            // Rest heights of a triangle across the upper calf during
+            // the iron strike. Only one corner has any ankle weight.
+            if(Mixed) {Patch.P[0].Z=.60430;Patch.P[1].Z=.59059;Patch.P[2].Z=.58291;}
             const V* Bearing=FoldBearing(Patch,0,Buried,Heel);
+            Valid&=Patch.PadFace(0)&&bool(Bearing)==(!Buried&&!Mixed);
             FSkinPlane Seat{ChestNormal,(ChestPoint|ChestNormal)-Chest};
             auto Slack=[&](FSkinPlane S) {
                 return FMath::Min3(Points[0]|S.Normal,Points[1]|S.Normal,Points[2]|S.Normal)-S.Height;
@@ -861,10 +869,10 @@ bool CheckBuriedHeel()
             }
             const double Cut=ProbeTriangle(Hull,End[0],End[1],End[2],Witness,0.);
             const double Room=(Heel|Seat.Normal)-Seat.Height;
-            UE_LOG(LogTemp,Display,TEXT("Fold heel %.0f buried %d travel %.3f cut %.3f heel %.3f"),
-                Side,int(Buried),Peak,Cut,Room);
+            UE_LOG(LogTemp,Display,TEXT("Fold heel %.0f buried %d travel %.3f cut %.3f heel %.3f mixed %d"),
+                Side,int(Buried),Peak,Cut,Room,int(Mixed));
             Valid&=Gap<-.04&&Cut<.001&&(ChestPoint|Seat.Normal)>=Seat.Height-1.e-6&&
-                (Buried?Peak>=1.&&Peak<=1.1&&End[0].Equals(Points[0],.001):Bearing&&Room>=0.);
+                (Buried||Mixed?Peak>=1.&&Peak<=1.1&&End[0].Equals(Points[0],.001):Bearing&&Room>=0.);
         }
     }
     return Valid;
@@ -2924,11 +2932,16 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                 }
                 for(auto* Rigid:FoldSupports) {
                     const bool Moving=Rigid->IsInstanceSimulatingPhysics();
-                    const auto* Carrier=Moving&&Common&&Crushed?
+                    const auto* Carrier=Moving&&Common?
                         Street.RigidReceivers.Find(Rigid->OwnerComponent.Get()):nullptr;
-                    const bool Carried=Carrier&&Carrier->Continuous&&Carrier->Step==Street.Frame;
+                    const bool Continuous=Carrier&&Carrier->Continuous&&Carrier->Step==Street.Frame;
+                    // A detached plate can be at rest while a free foot is
+                    // still unwinding around it. Preserve its incoming side
+                    // from the first fold, before the ankle can tow a toe
+                    // through to the opposite face.
+                    const bool StillMember=Continuous&&!PriorFold.IsEmpty()&&Carrier->Start.Equals(Carrier->End);
+                    const bool Carried=StillMember||(Continuous&&Crushed);
                     const bool Slide=!Pass&&Common&&(!Moving||Carried);
-                    const bool StillMember=Pass&&Carried&&!PriorFold.IsEmpty()&&Carrier->Start.Equals(Carrier->End);
                     int FoldMember=INDEX_NONE;
                     VisitContactHulls(*Rigid,[&](const auto& Hull,const FTransform& BodyFrame,const FBox& Box) {
                         ++FoldMember;
@@ -3163,7 +3176,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                         // both joints clear on the nearer tangent when
                                         // it takes less travel to free this entire face.
                                         FSkinPlane SeatPlane{SideAxis,SidePlane};
-                                        if(Shared&&FollowRim&&Best>Test(SideAxis,SidePlane)) {
+                                        if(Shared&&Best>Test(SideAxis,SidePlane)) {
                                             const auto NearFace=SeatPlane.RollToward({Out,PlaneHeight},ChestPoint,Heel);
                                             if((!RoundSeat||(LoadSite|NearFace.Normal)>=NearFace.Height)&&
                                                Test(NearFace.Normal,NearFace.Height)>Test(SideAxis,SidePlane))
@@ -3184,10 +3197,11 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                         // Before towing a free print to the ankle's side,
                                         // try its own incoming support at this new pose.
                                         if(StillMember&&!FollowRim&&Face<Common) {
+                                            // The same plane will move every corner, even at
+                                            // the top of the ankle's influence gradient.
                                             auto Overdraw=[&](FSkinPlane HardPlane) {
                                                 for(int j=0;j<3;++j) {
                                                     const int Id=Faces[Face+j];
-                                                    if(D.PadInfluence(Id,false)<1.) continue;
                                                     const V At=ToHull.TransformPosition(Pose[Id]);
                                                     const double Lift=HardPlane.Height-(At|HardPlane.Normal);
                                                     if(Lift<=0.) continue;
