@@ -12,17 +12,17 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 [Play Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) · [Compare Windows 2396](Builds/Continuity2396/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
-Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396, 2430 and 2455 write save format 037. Keep a separate copy of older saves.
+Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396, 2430 and 2455 write save format 037. Windows 2477 writes 038, which adds moving brick joints. Keep separate copies if you switch between builds.
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
 
-### Windows 2455 results
+### Windows 2477 results
 
-Keep [Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) for play. [Windows 2455](Builds/Continuity2455/Windows/Meatbash.exe) is the building test. In Barricade, cut around the base of a wall and watch the brick above it. A cut can now release untouched masonry when it removes the last support. A chipped floor can bridge across two seats. Broken sections still fall individually. [Compare the shots](Evidence/Continuity.html), [read the results](Evidence/Fieldwork.md) or [see the destruction trials](DESTRUCTION.md).
+Keep [Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) for play. [Windows 2477](Builds/Continuity2477/Windows/Meatbash.exe) tests the new brick joints, body clearance and breaking water. When the last support under two connected sections of bare brick gives way, they can fall as one rigid body and split on impact. The joint retains its damage through a save. Window bays and larger groups still separate individually. [Read the destruction trials](DESTRUCTION.md).
 
-In [the new collapse](Evidence/Windows2455/FailedEscape.mp4) the roof stayed up. The creature spent eight seconds jammed near the shelf and reached the street without standing. The [shop strike](Evidence/Windows2455/UnverifiedThrow.mp4) missed the cabinet and hit the street. The [giant](Evidence/Windows2455/Titan.mp4) landed a shoulder strike that its own body hid. The [2396 fight camera](Builds/Continuity2396/Windows/Meatbash.exe) remains steadier at the door.
+In [the market collapse](Evidence/Windows2477/Collapse.mp4) the player reached the street on foot at 20.42 seconds. The flank still flattens under the fallen ceiling. In [the shop](Evidence/Windows2477/Breach.mp4) the player threw the cabinet 4.45 m. The clearance check caught intersections up to 4.5 mm. The [shield fight](Evidence/Windows2477/FailedPaw.mp4) failed the foot deformation check and [the giant](Evidence/Windows2477/FailedStride.mp4) put a sole 7 mm below the street. [Compare the recordings](Evidence/Continuity.html) or [read the results](Evidence/Fieldwork.md).
 
-Seven package checks, five previous saves and 88 tool tests passed before filming. At 1440 × 810 a single street run averaged **36.84 FPS**, the flood **28.78 FPS** and the collapse **21.43 FPS**. The slowest collapse frame took 67.90 ms. Different supports failed in the two builds. The FPS comparison cannot isolate the new plate rule.
+Seven package checks, six previous saves and 88 tool tests passed before filming. At 1440 × 810 a single street run averaged **35.88 FPS**, the flood **28.52 FPS** and the collapse **20.13 FPS**. The slowest collapse frame took 86.39 ms. Timing comes from unrestricted runs. The recordings use fixed 24 Hz input.
 
 ### Movement and combat
 

@@ -4,6 +4,21 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2477 • The failing floor","Niel2137926399197376645",26.3,"Windows2477/Collapse",3.42,5.51,"Compare the order of failure. The shop ceiling drops over the player while the reference keeps the outside corner in view. Look for fragments separating as the sections turn."],
+["Windows 2477 • A broken opening","Niel2137926399197376645",107.1,"Windows2477/Masonry",6.53,2.4,"Concrete breaks on the left. The brick beside the sash loses 642 kg on the right. The camera drops before the last pieces settle."],
+["Windows 2477 • Pressure on the flank","Windows2455/FailedEscape",12.48,"Windows2477/Collapse",12.48,2.84,"Watch the broad, flat patch on the right. The volume estimate recovers under the fallen ceiling while the torso still looks square."],
+["Windows 2477 • Finding daylight","Windows2455/FailedEscape",15.6,"Windows2477/Collapse",15.6,8.38,"The second run comes out on foot at 20.42 seconds. Both hits started the same way, but the rubble fell differently."],
+["Windows 2477 • Opening the window","Windows2477/Masonry",1.17,"Windows2477/Masonry",3.81,2.63,"Track the sill beneath the pane, then follow the compressor as it leaves the mounting."],
+["Windows 2477 • Carrying a cabinet","Windows2455/UnverifiedThrow",3.1,"Windows2477/Breach",3.1,4.99,"The left strike hits the pavement. The right hits a loaded cabinet. Follow the debris overhead and the point where the storefront hides the thrown cabinet."],
+["Windows 2477 • Shield release","Windows2455/FailedPaw",7.31,"Windows2477/FailedPaw",7.31,2.4,"Both guards stop the charge. The forefoot silhouette in the right view spreads as a wall fragment passes the foot. The check fails at 8.08 seconds."],
+["Windows 2477 • After the break","Windows2455/FailedPaw",10.21,"Windows2477/FailedPaw",10.21,1.75,"Follow the surviving foot and the rival as the camera tries to clear the lamp and the shop."],
+["Windows 2477 • Giant step","Windows2430/Titan",3.17,"Windows2477/FailedStride",3.17,2.4,"Follow the foot changing direction and the shoulder against the building. At frame 98 on the right, one sole dips 7 mm below the street."],
+["Windows 2477 • Contact","Windows2455/Titan",5.81,"Windows2477/FailedStride",5.81,2.74,"See how much of the loaded shoulder and the struck wall remain visible. At 6.21 seconds the camera can see the point of contact but the creature hides part of the surrounding patch."],
+["Windows 2477 • Deflection","Windows2455/Counter",0.44,"Windows2477/Counter",0.44,1.66,"Follow the hand into the catch and the turn into the side of the taxi."],
+["Windows 2477 • Recovery","Windows2455/Counter",5.39,"Windows2477/Counter",5.39,1.61,"Compare the bend at the back leg with the drop of the pelvis."],
+["Windows 2477 • Shoulder fold","Windows2455/Controls",10.54,"Windows2477/Controls",10.54,1.42,"Watch the fingers on the outside of the turn. The tip travels less far but still retracts in a few frames."],
+["Windows 2477 • Downward stroke","Windows2455/Surge",2.32,"Windows2477/Surge",2.32,1.92,"Watch the right lip roll down and spread into the trough. A pale area still fills the gap underneath it."],
+["Windows 2477 • Wet timber","Windows2455/Surge",5.4,"Windows2477/Surge",5.4,3.54,"Compare the rolling wood, then the wake on both sides of the creature."],
 ["Windows 2455 • Loss of a corner","Niel2137926399197376645",26.3,"Windows2455/FailedEscape",3.42,5.51,"Look at how the edge separates and turns. The market loses part of its supports. The slab drops nearly flat, then opens and kicks up a second wave of dust."],
 ["Windows 2455 • A local breach","Niel2137926399197376645",107.1,"Windows2455/Masonry",6.53,2.4,"Follow the edge left around the impact. The reference shows concrete at successive hits. One blow to brick opens the window return on the right, then the camera follows the player down."],
 ["Windows 2455 • Compressor","Windows2455/Masonry",3.82,"Windows2455/Masonry",6.41,2.5,"Watch the appliance turn as it leaves the sill. Compare the loose brick on the same frontage. The room remains visible through the opening."],
