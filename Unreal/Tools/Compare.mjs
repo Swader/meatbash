@@ -4,6 +4,18 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2345 • Cover and lamp","Windows2337/Cover",8.35,"Windows2345/Cover",8.35,1.52,"Look for the hand and torn foreleg as the lamp passes. The pole hides more of the second blow in 2345. The next source revision restores the earlier camera."],
+["Windows 2345 • High recovery","Windows2337/Cover",9.94,"Windows2345/Cover",9.94,1.99,"The lens climbs to 76 degrees down. Watch the top and bottom edges of the frame as the fighters move apart."],
+["Windows 2345 • Reaching inside","Windows2337/Breach",3.41,"Windows2345/Breach",3.41,2.1,"The camera crosses the window as the cabinet moves. A hind foot stretches near the sill. The camera still loses the hand."],
+["Windows 2345 • Second grip","Windows2337/Breach",5.38,"Windows2345/Breach",5.38,2.14,"Watch the chest as the hand catches loose stock. The second grip draws more tissue as the hand extends. The display still clips the arm."],
+["Windows 2345 • Breaking crest","Windows2337/Surge",2.3,"Windows2345/Surge",2.3,1.48,"Both right crests meet at frame 67. The new foam follows the fall, but both lips disappear into a pale patch."],
+["Windows 2345 • Bank and timber","Windows2337/Surge",4.15,"Windows2345/Surge",4.15,2.43,"Compare the whitewater beside the rolling timber. The bank fills in. The curled arches still repeat."],
+["Windows 2345 • Landing in rain","Windows2337/Controls",10.62,"Windows2345/Controls",10.62,1.32,"The closing wing retains an elevated rim for one more frame. Watch how little the shoulders yield over the planted feet."],
+["Windows 2345 • Running turn","Windows2337/Arrival",5.1,"Windows2345/Arrival",5.1,3.54,"The new pelvis bank makes a small difference at 5.67 s. The first step off the kerb still needs more weight."],
+["Windows 2345 • Giant contact","Windows2337/Titan",4,"Windows2345/MissedShoulder",4,4.92,"The giant knocks pieces off a fixture. The shoulder misses the wall in the new run. The older clip shows two structural contacts."],
+["Windows 2345 • Around the coach","Windows2337/Counter",7.58,"Windows2345/Counter",7.58,4.34,"The rival closes the distance beside the coach while eating. Watch the change in heading and how little the stance changes."],
+["Windows 2345 • Under the rubble","Windows2337/FailedEscape",19.65,"Windows2345/FailedEscape",19.65,1.64,"Watch the green packaging and the legs below the torso. At frame 495 a bottle pulls adjacent vertices more than a metre apart."],
+["Windows 2345 • Back on the street","Windows2337/FailedEscape",23,"Windows2345/FailedEscape",23,7.88,"The new run regains its stride at 23.75 s. Its failed skin check still counts. The older run ends compressed in the wreckage."],
 ["Windows 2337 • Breaking crest","Windows2327/Surge",2.14,"Windows2337/Surge",2.14,1.56,"Follow the right lip as it folds into the lower sheet. The new crest breaks sooner but still turns quickly into a pale patch."],
 ["Windows 2337 • Second crest","Windows2327/Surge",4.18,"Windows2337/Surge",4.18,2.88,"Watch the two sheets meet at 4.63 s. The moving timber still stands out against repeating arches of foam."],
 ["Windows 2337 • Jacket and hip","Windows2327/Arrival",4.81,"Windows2337/Arrival",4.81,3.83,"The trailing shoulder looks less pointed at 5.38 and 5.75 seconds. Watch the hips as the runner steps off the kerb."],
