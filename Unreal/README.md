@@ -12,17 +12,17 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 [Play Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) · [Compare Windows 2396](Builds/Continuity2396/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
-Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396, 2430 and 2447 write save format 037. Keep a separate copy of older saves.
+Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396, 2430 and 2455 write save format 037. Keep a separate copy of older saves.
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
 
-### Windows 2447 results
+### Windows 2455 results
 
-Keep [Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) for play. [Windows 2447](Builds/Continuity2447/Windows/Meatbash.exe) is the comparison build for the moving camera, steel contacts, folding membrane and breaking water. [Compare twelve excerpts](Evidence/Continuity.html), [read the test results](Evidence/Fieldwork.md) or [see the destruction trials](DESTRUCTION.md).
+Keep [Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) for play. [Windows 2455](Builds/Continuity2455/Windows/Meatbash.exe) is the building test. In Barricade, cut around the base of a wall and watch the brick above it. A cut can now release untouched masonry when it removes the last support. A chipped floor can bridge across two seats. Broken sections still fall individually. [Compare the shots](Evidence/Continuity.html), [read the results](Evidence/Fieldwork.md) or [see the destruction trials](DESTRUCTION.md).
 
-In [the shop](Evidence/Windows2447/UnverifiedThrow.mp4) the player picked up glass twice while targeting a stocked display. The [giant](Evidence/Windows2447/MissedShoulder.mp4) missed the strike and [the lock](Evidence/Windows2447/FailedPaw.mp4) still shook at the door. In [the collapse](Evidence/Windows2447/FailedEscape.mp4) the player escaped, but one patch of flesh stretched 171 cm against the display. The [2396 fight camera](Builds/Continuity2396/Windows/Meatbash.exe) is steadier in the awning test.
+In [the new collapse](Evidence/Windows2455/FailedEscape.mp4) the roof stayed up. The creature spent eight seconds jammed near the shelf and reached the street without standing. The [shop strike](Evidence/Windows2455/UnverifiedThrow.mp4) missed the cabinet and hit the street. The [giant](Evidence/Windows2455/Titan.mp4) landed a shoulder strike that its own body hid. The [2396 fight camera](Builds/Continuity2396/Windows/Meatbash.exe) remains steadier at the door.
 
-Seven package checks, five previous saves and 88 tool tests passed before filming. At 1440 × 810 a single street run averaged **35.42 FPS**, the flood **28.69 FPS** and the collapse **18.03 FPS**. The slowest collapse frame took 74.81 ms. Astra 6.3 accepted the flood and counter gameplay and rejected cinematic realism in all seven recordings.
+Seven package checks, five previous saves and 88 tool tests passed before filming. At 1440 × 810 a single street run averaged **36.84 FPS**, the flood **28.78 FPS** and the collapse **21.43 FPS**. The slowest collapse frame took 67.90 ms. Different supports failed in the two builds. The FPS comparison cannot isolate the new plate rule.
 
 ### Movement and combat
 

@@ -4,6 +4,20 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2455 • Loss of a corner","Niel2137926399197376645",26.3,"Windows2455/FailedEscape",3.42,5.51,"Look at how the edge separates and turns. The market loses part of its supports. The slab drops nearly flat, then opens and kicks up a second wave of dust."],
+["Windows 2455 • A local breach","Niel2137926399197376645",107.1,"Windows2455/Masonry",6.53,2.4,"Follow the edge left around the impact. The reference shows concrete at successive hits. One blow to brick opens the window return on the right, then the camera follows the player down."],
+["Windows 2455 • Compressor","Windows2455/Masonry",3.82,"Windows2455/Masonry",6.41,2.5,"Watch the appliance turn as it leaves the sill. Compare the loose brick on the same frontage. The room remains visible through the opening."],
+["Windows 2455 • A different fall","Windows2447/FailedEscape",3.97,"Windows2455/FailedEscape",3.97,4.52,"The roof released in the first collapse. The second stopped below it. The shop lost fewer sections. The two sets of supports started coming loose at different times."],
+["Windows 2455 • Trapped by the shelf","Windows2447/FailedEscape",15.6,"Windows2455/FailedEscape",15.6,8.38,"The player moves toward the street on the left. On the right the player stays in roughly the same place while trying to cross the broken beam."],
+["Windows 2455 • Street exit","Windows2447/FailedEscape",28.34,"Windows2455/FailedEscape",28.34,3.54,"The new player reaches the bus but never recovers full radius. Look along the front leg against the column."],
+["Windows 2455 • Camera beside the lamp","Windows2447/FailedPaw",10.21,"Windows2455/FailedPaw",10.21,1.75,"The later camera reverses three times instead of fifteen over the last seventeen frames. The post still interrupts the view."],
+["Windows 2455 • Mark and pickup","Windows2430/Breach",3.1,"Windows2455/UnverifiedThrow",3.1,4.99,"The left strike frees the display. The right hits the pavement. Watch which object actually leaves the ground as the player aims at the display."],
+["Windows 2455 • Shoulder strike","Windows2430/Titan",5.5,"Windows2455/Titan",5.5,3.33,"The new giant struck the building at 6.35 s. Its own shoulder hid the contact. Watch what is visible between the upper arm and the wall."],
+["Windows 2455 • Wrist catch","Windows2447/Counter",0.44,"Windows2455/Counter",0.44,1.34,"The wrist redirects the charge toward the taxi. Compare the angle of release."],
+["Windows 2455 • Unloading a rear foot","Windows2447/Counter",5.38,"Windows2455/Counter",5.38,1.49,"The leg straightens, then folds before the hips drop in both takes."],
+["Windows 2455 • Shoulder fold","Windows2447/Controls",10.54,"Windows2455/Controls",10.54,1.42,"Follow the bright outer fingers through the tuck. The leading edge moves inward about ten centimetres per frame."],
+["Windows 2455 • Breaking water","Windows2447/Surge",2.32,"Windows2455/Surge",2.32,1.92,"Track the leading edge and the mark it leaves on the flood under the timber."],
+["Windows 2455 • Current","Windows2447/Surge",5.4,"Windows2455/Surge",5.4,3.54,"Compare the shoulders against the rolling wood, then watch the wake."],
 ["Windows 2447 • The first slab","Windows2430/FailedEscape",3.9,"Windows2447/FailedEscape",3.9,3.8,"Watch the ceiling, the piece falling against the shelves and the stock behind it. The two falls have different contact paths."],
 ["Windows 2447 • Contact under cover","Windows2430/FailedEscape",10.88,"Windows2447/FailedEscape",10.88,1.98,"The arm meets iron on the left. On the right a leg stretches past the display at 11.79 s. Both runs failed the skin check."],
 ["Windows 2447 • Back on the street","Windows2430/FailedEscape",17.1,"Windows2447/FailedEscape",17.1,5.9,"Follow the low route and the return to standing. A second obstruction crosses the camera after the newer escape."],
@@ -1673,10 +1687,22 @@ const menu=[
   link('Collapse','Collapse','FailedEscape')
 ].join('')
 replace(template.match(/<nav>.*?<\/nav>/)[0],'<nav>'+menu+'<a href="Fieldwork.md">Tests</a><a href="Compare.html">Earlier tests</a></nav>')
-replace(template.match(/<small>.*?<\/small>/)[0],'<small>Windows clips come from packaged games. The last three pairs use footage from the morning build. Living clips use Unreal’s game mode in the editor. All game footage uses scripted inputs and a fixed 24 Hz step, which hides live frame drops. Step through both clips by 1/24 second or open their links for audio. Reference videos stay on this computer.</small>')
+replace(template.match(/<small>.*?<\/small>/)[0],'<small>Windows clips come from packaged games. The last three pairs use footage from the morning build. Living clips use Unreal’s game mode in the editor. All game footage uses scripted inputs and a fixed 24 Hz step, which hides live frame drops. Step by one game frame or open the clips for audio. Niel’s original runs at 1.5×. This player slows it to two thirds for comparison. Half speed is the slowest shared setting on those pairs. Reference videos stay on this computer.</small>')
 replace(template.slice(template.indexOf('const pairs='),template.indexOf('pairs.forEach')), 'const pairs='+JSON.stringify(pairs,null,1)+'\n')
-replace('const pairs=',`refs.JakeRun=['jakeackerm','2135751702104211835']\nconst pairs=`)
-replace('const [handle,post]=refs[id]',"const [handle,post]=refs[id]||[]")
+replace('const pairs=',`refs.Niel2137926399197376645=['nieltenghu','2137926399197376645']\nrefs.JakeRun=['jakeackerm','2135751702104211835']\nconst pairs=`)
+replace('let a,b,span,','let leftRate=1,a,b,span,')
+replace('const [handle,post]=refs[id]',`const [handle,post]=refs[id]||[]
+ leftRate=id==='Niel2137926399197376645'?2/3:1
+ for(const option of speed.options)option.disabled=Number(option.value)*leftRate<0.25
+ if(Number(speed.value)*leftRate<0.25)speed.value='0.5'`)
+replace('left.currentTime=a+t;right.currentTime=b+t','left.currentTime=a+t*leftRate;right.currentTime=b+t')
+replace('Math.abs(left.currentTime-a-t)>.11)left.currentTime=a+t','Math.abs(left.currentTime-a-t*leftRate)>.11)left.currentTime=a+t*leftRate')
+replace('left.playbackRate=right.playbackRate=Number(speed.value)','applySpeed()')
+replace('speed.onchange=()=>{left.playbackRate=right.playbackRate=Number(speed.value)}',`function applySpeed(){
+ right.playbackRate=Number(speed.value)
+ left.playbackRate=right.playbackRate*leftRate
+}
+speed.onchange=applySpeed`)
 replace("left.src='../Saved/ReferenceReview/'+id+'.mp4';right.src=clip+'.mp4'",`if(handle)left.src='../Saved/ReferenceReview/'+id+'.mp4'
  else {left.src=id+'.mp4';$('origin').textContent=id+' ↗';$('origin').href=left.src}
  right.src=clip+'.mp4'`)
