@@ -10,183 +10,54 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2345](Builds/Continuity2345/Windows/Meatbash.exe) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+[Play Windows 2352](Builds/Continuity2352/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+
+Open the newest complete `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2352 writes save format 037. Keep a separate copy of older saves.
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
 
-In [Windows 2345](Evidence/Windows2345) watch the [landing](Evidence/Windows2345/Controls.mp4) and the [whitewater](Evidence/Windows2345/Surge.mp4) around the timber. The [collapse](Evidence/Windows2345/FailedEscape.mp4) returned the player to the street on foot at 23.75 s. The torn awning still stretched the skin more than a metre at 20.63 s. The [giant](Evidence/Windows2345/MissedShoulder.mp4) struck a fixture and missed the wall. The lamp hides the second [blow](Evidence/Windows2345/Cover.mp4). The next source revision restores the earlier camera.
+### Windows 2352 results
 
-In [Windows 2337](Evidence/Windows2337), two [breaking waves](Evidence/Windows2337/Surge.mp4) transfer momentum where they meet. Watch the [second blow](Evidence/Windows2337/Cover.mp4) beside the lamp at 9 s. The camera still crops both bodies as they recover. The [giant](Evidence/Windows2337/Titan.mp4) hit the building twice. The masonry is hard to see. [Loose glass](Evidence/Windows2337/Breach.mp4) crossed the skin by up to 4.5 mm. The [collapse](Evidence/Windows2337/FailedEscape.mp4) reached the street but the body stayed compressed. The [playtest notes](Evidence/Fieldwork.md) include all eight reviews and the frame times.
+[Watch the runner](Evidence/Windows2352/Arrival.mp4) roll through the toe at 5.67 s. [The counter](Evidence/Windows2352/Counter.mp4) keeps the opponent's name when the reticle loses sight. [The crest](Evidence/Windows2352/Surge.mp4) still dissolves abruptly. Astra accepted these three for gameplay.
 
-In [Windows 2327](Evidence/Windows2327), falling window frames now catch a shin on the sill and let it pass through the opening. The [cover camera](Evidence/Windows2327/Cover.mp4) pulls back under the awning. The lamp still crosses the second blow. [Compare the shop collapses](Evidence/Continuity.html) to see how the fallen slabs change the escape. The latest run stayed trapped. The [shop throw](Evidence/Windows2327/Breach.mp4) failed three arm clearance checks and the [giant](Evidence/Windows2327/MissedShoulder.mp4) missed the structural hit. [Playtest notes](Evidence/Fieldwork.md) include frame times and the other results.
+The [shop entry](Evidence/Windows2352/Breach.mp4) and [glide](Evidence/Windows2352/Controls.mp4) cleared the moving surface check in all 288 poses each. The camera obscures the cabinet impact, and the wings still fold quickly. In the [shield fight](Evidence/Windows2352/Cover.mp4), the second strike is visible beside the lamp. The camera then loses part of each fighter. [The giant](Evidence/Windows2352/MissedShoulder.mp4) touched the wall too softly to break it. In the [collapse](Evidence/Windows2352/FailedEscape.mp4), the player stayed trapped. The skin gained more than 50 cm along an edge in six frames.
 
-In [Windows 2314](Evidence/Windows2314), a trailing foot now returns at the leg’s working speed. Lock-on turns depend on the weight and grip under the feet. A new rival can reuse the same skin without inheriting the last rival’s footing. [Start small](Evidence/Windows2314/Opening/Controls.mp4) or [watch a running jump](Evidence/Windows2314/Controls.mp4).
+All seven packaged checks and five earlier save tests passed. At 1440 × 810 the street averaged **36.28 FPS**, floodwater **29.25 FPS** and the collapse **20.70 FPS**. Recordings use a fixed 24 Hz step and hide live frame drops. See [Fieldwork](Evidence/Fieldwork.md) for timings, failed checks and reviews by build.
 
-[The new collapse recording](Evidence/Windows2314/FailedEscape.mp4) shows a successful escape at 28 seconds. It failed the skin check because a foreleg stretched against the column at 24.25 s. [The shop](Evidence/Windows2314/Breach.mp4) still has contact errors around loose glass, and [the awning](Evidence/Windows2314/Cover.mp4) hides the rival late in the fight.
+### Movement and combat
 
-All seven core checks and five earlier saves passed. The street averaged 36.53 FPS at 1440 × 810. Floodwater averaged 28.68 FPS and the active collapse averaged 18.76 FPS. See the [test notes](Evidence/Fieldwork.md) for timings and the remaining failures.
+Turn with the mouse. **W** follows the view. Hold **Q** against a fixed surface and move into it to climb. Keep **W** down as you let go of **Q** to finish on planted feet. Release both to drop. Press **Space** against a loaded wall to kick away. Press **Space** again in the air and hold to glide. **Tab** cycles targets. **X** toggles automatic framing.
 
-### Windows 2310
-
-[Play Windows 2310](Builds/Continuity2310/Windows/Meatbash.exe)
-
-In the [bus fight](Evidence/Windows2310/Counter.mp4), the camera now moves around the bus so you can see Saffron after the throw. The [shop cabinet](Evidence/Windows2310/Breach.mp4) is easier to follow through the rebound. The right hind ankle still jumps across the threshold. In [cover](Evidence/Windows2310/Cover.mp4), the awning forces the camera too close. The [giant](Evidence/Windows2310/MissedShoulder.mp4) missed the shoulder strike and the [escape attempt](Evidence/Windows2310/FailedEscape.mp4) ended under the rubble.
-
-All seven [packaged checks](Evidence/Windows2310) and five older saves passed. At 1440 × 810, the street averaged 36.21 FPS, floodwater 30.56 FPS and collapse 18.11 FPS. The [test notes](Evidence/Fieldwork.md) include frame times and the failed replays.
-
-### Windows 2300
-
-[Play Windows 2300](Builds/Continuity2300/Windows/Meatbash.exe)
-
-A gliding creature’s wing tips keep falling when the forefeet stop the chest. While crawling, the ankle reacts to chipped columns, loose steel and folded canvas. A pane that crosses a planted shin can now take a hit without dragging the foot. The giant camera looks past fire escapes for the lower edge of a collision. [The test notes](Evidence/Fieldwork.md) cover the remaining clipping and camera problems.
-
-All seven [packaged checks](Evidence/Windows2300) and five older saves passed. The first 1440 × 810 runs averaged [36.09 FPS on the street](Evidence/Windows2300/PackageProfile.log), [30.59 FPS in floodwater](Evidence/Windows2300/PackageSurgeProfile.log) and [18.26 FPS during collapse](Evidence/Windows2300/PackageStress.log). Collapse remains slow, with the worst frame taking 80.67 ms.
-
-The [shop recording](Evidence/Windows2300/Breach.mp4) failed skin clearance on seven loose panes. In the [collapse recording](Evidence/Windows2300/FailedEscape.mp4) the player was still trapped at 32 seconds. [Compare the two escape attempts](Evidence/Continuity.html) to see how the debris settled.
-
-### Windows 2280
-
-[Play Windows 2280](Builds/Continuity2280/Windows/Meatbash.exe). The arm carries small objects farther from the chest. A foot can now slide along two moving panes, and a passing shin can knock loose flesh away. The trapped camera looks for a clear shoulder past a detached leg. Spray follows the breaking wave as its mesh changes detail. The [playtest notes](Evidence/Fieldwork.md) include the contact tests and footage.
-
-All seven packaged checks and five earlier save formats passed. The first 1440 × 810 runs averaged [36.70 FPS on the street](Evidence/Windows2280/PackageProfile.log), [30.84 FPS in floodwater](Evidence/Windows2280/PackageSurgeProfile.log) and [17.47 FPS during collapse](Evidence/Windows2280/PackageStress.log). Across four [collapse repeats](Evidence/Windows2280/StressPairs.json) per build, median run speed was 19.09 FPS for 2280 and 18.68 FPS for 2250. The slowest 2280 repeat averaged 17.20 FPS. The [shop](Evidence/Windows2280/Breach.mp4) still has glass crossings and the [shield replay](Evidence/Windows2280/FailedPaw.mp4#t=10.28) still loses the player behind the awning.
-
-### Windows 2250
-
-[Play Windows 2250](Builds/Continuity2250/Windows/Meatbash.exe). The camera follows the striking wrist during a sidestep. Feet now track the edge of moving rubble, and a thrown rival loses speed on impact. The [playtest notes](Evidence/Fieldwork.md) include all seven packaged checks and the failed replays. The lens can still run into a canopy, a limb can stretch under a collapsed floor, and the escape can stall. At 1440 × 810 the street averaged 36.39 FPS, the flood 31.20 FPS and the collapse 20.25 FPS.
-
-### Windows 2187
-
-Press **Escape → 1 · Invasion** to start small. Press **M** in the menu to tune physics. Tap **K** when the dog lunges, then hold and release **J**. Break a cabinet mount with **J**, hold **F** to lift the case, then release **F** to throw or press **K** to put it down. Check the weight beside the player meter. Throwing with an empty hand spends body mass.
-
-The braced legs take the counter load. A running jump limits the heel stroke while the membrane opens. A falling strike accounts for the drop to a shop fixture. Loose goods can leave the open side of a shelf on launch. Broken bars bend from inside the poured concrete. A small prey animal needs space for its whole body before it can enter the street.
-
-**Save format 037.** Keep each build in its own folder. The five test saves from 031, 033, 034, 035 and 036 loaded successfully. The [street](Evidence/Windows2187/PackageProfile.log), [flood](Evidence/Windows2187/PackageSurgeProfile.log) and [collapse](Evidence/Windows2187/PackageStress.log) runs averaged 36.55, 28.92 and 18.13 FPS. Collapse was slower than 2174 in this run. [Contact tests](Evidence/Fieldwork.md) still show clipping under the overhang and through moving canvas at 60 and 120 Hz. The prototype still falls short of the visual target.
-
-### Windows 2174
-
-Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Press **K** to parry the dog's lunge and **J** to strike when the cue appears. A late press still gets you bitten.
-
-The camera follows the edge of a stocked shelf through a tight turn. Intact roof edges remain climbable after another part of the roof breaks. Unsupported punches now dip at the elbow. Both sides of the elbow keep their own muscle shape. Streetlights follow the player across districts, and the flood shows a denser white edge on breaking water.
-
-**Save format 037.** Keep each build in its own folder. The five previous test saves from 031, 033, 034, 035 and 036 loaded successfully. The [street](Evidence/Windows2174/PackageProfile.log), [flood](Evidence/Windows2174/PackageSurgeProfile.log) and [collapse](Evidence/Windows2174/PackageStress.log) runs averaged 36.33, 28.93 and 19.96 FPS respectively. Collapse remains slow. Foam fades too quickly after landing and the opponent's arm still looks thin at full reach.
-
-### Windows 2163
-
-Press **Escape → 1 · Invasion** to start small. Use **M** from the menu to tune physics. Hold **F** to lift loose debris, release **F** to throw or press **K** to put it down.
-
-The camera checks products on the shelves and eases back after crawling out of rubble. The crawl prompt checks that the route is open. The guard hand now tests the edge of the display. Pinned creatures keep more of their volume during windup. Broken glass transmits more light through the face than the edges.
-
-**Save format 037.** This package read test saves from 031, 033, 034, 035 and 036. Keep each build in its own folder. The [collapse test](Evidence/Windows2163/PackageStress.log) averaged 19.11 FPS. The [first flood test](Evidence/Windows2163/SurgePSO.log) had a 361 ms frame. The camera can still jump in a tight aisle.
-
-### Windows 2147
-
-Press **Escape → 1 · Invasion** to start small. Use **M** from the menu for live tuning. Hold **F** to lift loose debris. Release **F** to throw or press **K** to put it down. The controls disappear once you commit to the throw.
-
-The camera slides around a shelf during a tight turn. The arm flexes along the elbow bend as it reaches. Glass edges now carry the fracture pattern from the face. The flood material preserves more of the foam when spray settles back on the water.
-
-**Save format 037.** This package read test saves from 031, 033, 034, 035 and 036. Keep each build in its own folder. The [collapse test](Evidence/Windows2147/PackageStress.log) averaged 19.04 FPS. Slow frames still interrupt play. Objects can still cross the skin, especially a shelf held at an angle.
-
-### Windows 2139
-
-Press **Escape → 1 · Invasion** to start small. Use **M** from the menu for live tuning. On the corner route, the front paw stays clear of the rail. The shoulder holds the runner’s jacket during turns. Shop glass has a satin safety stripe. A braced foreleg carries more of the weight as a missed punch comes back.
-
-**Save format 037.** This package opened test saves from 031, 033, 034, 035 and 036. Keep each build in its own folder.
-
-All seven packaged checks passed. The first run averaged 36.64 FPS on the street, 28.95 during a flood and 18.93 during a collapse. Collapse still runs slowly. The escape route through rubble and the appearance of broken glass need further work. [Results and limits](Evidence/Fieldwork.md) · [Compare recordings](Evidence/Continuity.html).
-
-### Windows 2129
-
-Press **Escape → 1 · Invasion** to start small. Use **M** from the menu to change live tuning. The lock camera has more room beside awnings. The parachute fold pulls less on the shoulder during landing. This build also changes missed punches, grip pressure, the runner’s jacket and foam on breaking water.
-
-**Save format 037.** The package opened earlier 031, 033, 034, 035 and 036 test saves. Keep builds in separate folders.
-
-All seven packaged checks passed. The first run averaged 37.20 FPS on the street, 29.05 during a flood and 18.48 during a collapse with 101 broken spans. The separate shield tests still show skin crossing loose fragments. [Results and limits](Evidence/Fieldwork.md) · [Compare recordings](Evidence/Continuity.html).
-
-### Windows 2119
-
-Press **Escape → 1 · Invasion** to start small. Use **M** from the menu for live tuning. Target lock now shows when a bus hides the rival. The changes also affect quick parries, pushing off moving rubble, recoil, grip under pressure and the foam left behind a breaking wave.
-
-**This build writes save format 037.** It restored 031, 033, 034, 035 and 036 test saves. A falling section now remembers where the building supported it. Keep the packages in separate folders.
-
-All seven packaged checks passed. The first run averaged 37.60 FPS on the street, 29.11 during a flood and 20.05 during a collapse with 63 broken spans. The separate shield test still found six pairs of overlapping surfaces, including a one-frame pinch against the bus. [Test results and limits](Evidence/Fieldwork.md) · [Compare runs](Evidence/Continuity.html).
-
-[Jump and landing](Evidence/Windows2119/Controls.mp4) · [Block and injury](Evidence/Windows2119/Cover.mp4). Astra accepted the movement for play. The camera still loses the fight behind a lamp. Both clips fell short of the realism target.
-
-### Windows 2093
-
-Press **Escape → 1 · Invasion** to start small. Use **M** from the menu for live tuning. The new build changes shoulder loading on a landing, clearance around loose window posts, wing drag, turning on a planted paw, quick parry releases, recovery from a throw, pedestrian arm motion and foam drift.
-
-**This build writes save format 036.** It restored 031, 033, 034 and 035 test saves. A checkpoint now remembers the time left before a rival loses interest. Keep the packages in separate folders.
-
-All seven packaged checks passed. The first run averaged 37.49 FPS on the street, 31.30 during a flood and 15.11 during a collapse. [Test results and limits](Evidence/Fieldwork.md).
-
-[Jump and landing](Evidence/Windows2093/Controls.mp4) · [Shield encounter](Evidence/Windows2093/Cover.mp4) · [Compare runs](Evidence/Continuity.html). Astra rejected both clips. The wing still obscures the landing and the attacker’s arm hides the foreleg injury.
-
-### Previous builds
-
-Press **Escape → 1 · Invasion** to start small. Use **M** from the menu to tune physics and material strengths. The new build changes the camera near overhead obstacles, the timing of knee parries, blood on broken surfaces, landing stance, folding wings and pedestrian steps at curbs. It writes save format 034 and loaded formats 031 and 033. Keep each build in its own folder.
-
-Watch the [corner jump](Evidence/Windows2064/Controls.mp4) and [shield encounter](Evidence/Windows2064/Cover.mp4). All seven packaged checks passed. The shield camera still hides the injury on the far side. Three collapse runs averaged 14.39–14.71 FPS. See the [run results](Evidence/Fieldwork.md).
-
-Windows 2047 candidate changes the roll after hatching, the jump beside a shop post, wing recoil, pedestrian collisions, awning lights and splash motion in flowing water. [Watch the corner jump](Evidence/Windows2047/Controls.mp4). All seven packaged checks passed. The separate [shield replay](Evidence/Windows2047/FailedPaw.mp4) failed the paw deformation check. Collapse performance ranged from 14.58 to 16.95 FPS. Save format remains 034. See the [run results](Evidence/Fieldwork.md) for limitations.
-
-Playtest build 2039 keeps the camera higher through an upward punch, carries the aim cue to contact and transfers the striking arm’s momentum into the window frame. It also changes the compression of the body under rubble, landing and braking, wing seams, the wet edge of floating timber and braking in floodwater. Press Escape and choose **1 · Invasion** to start small. Use **M** from the menu for live tuning.
-
-**Build 2039 writes format 034.** It loaded the test saves from 1823 and 2000. Builds before 2026 cannot read these new saves. Each package saves in its own folder. Older checkpoints have no record of missed animals.
-
-The first packaged run averaged 37.93 FPS on the street and 29.28 in the flood. Collapses can still trap you and cause long frames. See [measurements and remaining defects](Evidence/Fieldwork.md) and [paired clips](Evidence/Continuity.html).
-
-Watch the [corner turn](Evidence/Windows2039/Controls.mp4) or the [previous opening chase](Evidence/Windows2026/Arrival.mp4).
-
-### Earlier playtests
-
-Build 2000 writes format 033. Watch the [runner](Evidence/Windows2000/Arrival.mp4) and [guard](Evidence/Windows2000/Cover.mp4).
-
-Build 1991 also writes format 033.
-
-Build 1964 also writes format 033.
-
-Build 1949 also writes format 033. It recorded 14.34 FPS on its first collapse.
-
-Build 1945 also writes format 033. Its median collapse speed was 14.88 FPS over three runs.
-
-Build 1927 also writes format 033. Its recorded collapse ran at 16.14 FPS.
-
-Build 1915 also writes format 033. Its recorded collapse ran at 17.59 FPS with fewer broken spans.
-
-Build 1896 also writes format 033. It uses the previous contact and camera behaviour.
-
-Build 1844 needed its adjacent folders. Press Escape to select a street or M in that menu for tuning. In **Weather and light**, change **Street wind**, **Wind direction** and **Gust strength** to test a different wind. Set the speed to zero for still air. This package has its own save directory. Build 1844 reads earlier supported saves and writes format 032, which saves the travel of moving crests. For manual framing while feeding, set **Growth → Hunt camera** to zero. To adjust the lighting on shaded faces, open **Weather and light** and change **Daylight exposure blend**. Build 1837 uses the same save format. Build 1823 can read up to format 031. Keep a separate copy of your older saves. Build 1608 can read up to 030. Build 1255 supported older playthroughs. [Performance and test results](Evidence/Fieldwork.md) include frame times measured without recording.
+* **1 · Invasion** starts near ground level. Eat the first prey to grow. The camera and travel speed follow body size. Tap **K** when the dog lunges, then hold and release **J**.
+* **2 · Bell Street** lets you practice a counter against Saffron. Face the strike. Move left or right and tap **Left Shift** as the shoulder commits. Press **K** or the right mouse button as the wrist passes. You can cancel a windup until the blow releases. Keep holding to turn and release to throw along the tangent. An early parry, a blocked step or a much heavier foe can spoil the catch.
+* **5 · Barricade** starts beside a wall. Charge and release **J** against it. Hold **F** to lift a piece, then tap **Tab** to face Saffron. Keep holding **F** to brace the slab. The guard follows the opponent even when the camera is off to one side.
+* **8 · Colossus** starts a 32-tonne walk in a separate save. Turn toward a wall with the movement keys. Larger animals need more time to turn and replant their forelegs. The camera pulls back above the roofs. Watch for large foot jumps against clutter and canopies.
 
 While you charge a free strike, the cyan sight follows your aim. Orange brackets show the first surface the fist can reach. Under rubble, a charged strike only marks the wall where the camera can see a reachable patch. A slab or a raised arm can hide it. When you lock onto a rival outside the view, the amber arrow follows its direction around the edge.
 
-If the arm hits a wall or the load slips, release **F** and move closer before reaching again. Under fallen slabs, the turquoise crawl arrow marks a gap the core can enter now. A tight gap may need a shove. Release **E** to stand when the shoulders are clear.
+Check the weight beside the player meter. If you miss a grip, press **K** before releasing **F** to cancel. An empty throw can cost 8 kg of body mass. Move closer before reaching again.
+
+### Market and rubble
+
+Choose **4 · Market** to test a collapse. The two north supports start with concrete removed around the steel. Other streets begin with intact columns. Strike a loose slab off-centre to turn the struck half as it splits. A direct blow can tear a fallen shop ceiling panel.
 
 When the shop display is bolted down, aim at the support and strike with **J**. Use **F** to lift it after it comes loose. Cutting away the brick behind both rails also brings down a projecting sign.
 
-While pinned, hold **E** and move to squeeze through. If the prompt shows two directions, take the first to the bend and the second around it. A **Turn** prompt tells you how far to turn the mouse before pressing the indicated keys. It updates as you turn. If you stall, **Low grip** means the floor gives way or your feet are slipping. **Pushing hard** means your feet still have traction. Try a ram or a strike to move the obstruction. A crawl route can still end under a low ceiling. Keep moving to reach for food ahead. Stop to take a bite on either side. Add **J** to charge a low strike. Release **E** and hold **J** for an overhead lift if the rubble still pins you. If a beam pins one shoulder, the charged arm can reach to that side when the path overhead is clear. Release **J** when the prompt turns green. Keep moving forward through the lift to push against the slab while your feet have purchase. **Overhead load** shows how far the struck surface moved up or down. A heavy pile can still trap you. A second press of Space under a canopy can come after the ascent ends.
+Hold **E** and move to squeeze through rubble. The turquoise arrow marks a gap the core can enter now. A route can still end under a low ceiling. If the prompt shows two directions, take the first to the bend and the second around it. **Turn** shows how far to turn the mouse before pressing the indicated keys. **Low grip** means the floor gives way or your feet are slipping. **Pushing hard** means you still have traction. Press **Shift** to ram loose material aside. Release **E** to stand when the shoulders are clear.
 
-[Compare the shield and the shop throw](Evidence/Continuity.html). Choose **5**, charge and release J against the wall, then hold F to lift a piece. Press Tab to face Saffron. Keep F held to brace the slab. The guard follows the opponent even when the camera is off to one side. The free mouse camera stays under your control. Choose **1 · Invasion** for the opening or **5** for the shield exercise.
+Keep moving to reach for food ahead. Stop to take a bite on either side. Hold **E** and charge **J** to strike low. Release **E** and hold **J** for an overhead lift if rubble still pins you. If a beam pins one shoulder, the charged arm can reach to that side when the path overhead is clear. Release **J** when the prompt turns green. Keep moving forward through the lift to push against the slab. **Overhead load** shows how far the surface moved. A heavy pile can still trap you.
 
-In **8 · Colossus**, turn toward a wall with the movement keys. The camera moves across the lane to show the near arm. Larger animals take longer to turn and replant their forelegs. A glancing impact can slow a step without forcing two airborne feet straight to the ground. Mouse aim keeps its normal rate. You can still see large foot jumps against clutter and canopies.
+Choose **7 · Brickwork** for a supported wall. Aim at the upper windows. Hold **J**, jump with **Space** and release **J** near the top of the jump. Step sideways to aim at the pier. Windows, holes, released masonry and the pile carry over on reload.
 
-In build 1103, watch [the dodge and throw](Evidence/Windows1103/Counter.mp4#t=0.46), [the shopfront breaking](Evidence/Windows1103/Masonry.mp4#t=1.28), [the shield](Evidence/Windows1103/Cover.mp4#t=6.58) or [the shop throw](Evidence/Windows1103/Breach.mp4#t=4.05). These recordings use fixed time steps. With capture off, build 1584 averaged 37.22 FPS on the street, 32.14 in the flood and 16.92 in the collapse. Contact at the edge of a moving canopy can still catch or cut through the gliding skin.
+### Tuning and recordings
 
-[See the controls in the earlier Windows build](Evidence/Windows523/Controls.mp4). Turn with the mouse. W follows your view. [Climb a wall](Evidence/Windows647/Latch/Controls.mp4) by holding Q on a fixed surface and moving into it. Keep W down as you let go of Q to finish the climb on planted feet. Release both to drop. [Press Space against a loaded wall](Evidence/Windows647/Leap/Controls.mp4#t=3.15) to kick away. Hold Space through a running jump or press it again in the air to glide. Tab cycles targets. X selects automatic framing. Use the [side-by-side replays](Evidence/Continuity.html) to compare the ladder transfer, jumps, street details and earlier water tests.
+Press **Escape**, then **M** for [tuning](TUNING.md). Use Page Up and Page Down to change group, arrow keys to edit and Enter to save and apply. Press **L** to load a text file into the draft. Your settings stay separate from the defaults until you press **B** and confirm.
 
-* **1 · Invasion** starts near ground level. Eat the first prey to grow. The camera and travel speed follow body size. Compare the [opening](Evidence/Living388/Arrival.mp4) with the [pedestrian view](Evidence/Windows483/Arrival.mp4). Change feeding speed and hunt distance under Growth.
-* **2 · Bell Street** lets you practice a [counter against Saffron](Evidence/Living401/Counter.mp4#t=0.46). Face the strike. Move left or right and tap Left Shift as the shoulder commits. Press K or right mouse as the wrist passes. This cancels a windup until the blow releases. If you catch it, keep holding to turn and release to throw along the tangent. An early parry, a blocked step or a much heavier foe can spoil the catch.
-* **8 · Colossus** starts a [32 tonne walk](Evidence/Living924/Titan.mp4) in a separate save. The camera pulls back above the roofs. Giant foot placement and local damage still need work.
+* **Growth** controls feeding speed and hunt distance. Set **Hunt camera** to zero for manual framing while feeding.
+* **Movement** includes **Braking crouch**, which controls how far the legs compress in a stop or turn.
+* **Weather and light** controls **Street wind**, **Wind direction**, **Gust strength** and **Daylight exposure blend**. Set wind speed to zero for still air.
 
-Choose **4 · Market** to test a collapse. While pinned, hold E and steer through a gap. Keep moving and press J to strike low. Release E where you have room to stand. Hit a loose slab off-centre to turn the struck half as it splits. A direct blow can tear a fallen shop ceiling panel. [Watch the hydrant test](Evidence/Windows171b/Flood.mp4#t=0.68) for the flow around the curb and the blood washing off the street.
-
-Earlier build 125 footage covers the street details. [Inspect the market](Evidence/Windows125/BellMarket.png), [watch the new brick failure](Evidence/Living358/Masonry.mp4#t=6.7), [check tree collision and the cab](Evidence/Windows125/Sidewalk.mp4), [watch an editor escape](Evidence/Living252/Collapse.mp4#t=15.4) or read the [performance and visual notes](Evidence/Fieldwork.md).
-
-Press **Escape**, then **M** for the [156 tuning settings](TUNING.md) in build 1323. **Braking crouch** in Movement sets how far the legs compress in a stop or turn. Use Page Up and Page Down to change group, arrow keys to edit and Enter to save and apply. Press L to reload a text file into the draft. The game keeps your settings separate from its defaults until you press B and confirm.
-
-Choose **7 · Brickwork** from the pause menu for a supported wall. Start with the camera pointing at the upper windows. Hold J, jump with Space and release J near the top of the jump. Step sideways to aim at the pier. The intact windows, holes, released masonry and pile carry over on reload. Choose **4 · Market** for the separate demolition exercise. The two north supports there start with concrete removed around the steel. Other streets begin with intact columns.
-
-[Compare the source builds](Evidence/Continuity.html) locally. The clips show [the upward strike](Evidence/Windows280/Masonry.mp4), staggered masonry separation and the camera moving beside a bus. The comparisons include the market before and after the pavement work, a running collision with a tree and two mortar settings under the same impact. Use `pwsh -File Tools/Run.ps1 Masonry` or `pwsh -File Tools/Run.ps1 Sidewalk` to record the corresponding route with the editor.
+From `Unreal`, use `pwsh -File Tools/Run.ps1 Masonry` or `pwsh -File Tools/Run.ps1 Sidewalk` to record the corresponding route with the editor.
 
 ## Earlier Playtest package
 
