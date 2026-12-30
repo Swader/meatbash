@@ -1063,6 +1063,9 @@ struct FPart
     bool DetachedLeg() const { return Kind==Meat&&Leg>=0; }
     bool LooseCut() const { return Kind==Meat&&!DetachedLeg()&&(Finish==TEXT("cut")||Finish==TEXT("graft")); }
     bool BearsPad(const FCreature& G) const { return ContactMass>=G.PhysicalMass()*.47; }
+    bool CanNudge(const UPrimitiveComponent* Surface,double BodyMass) const {
+        return Kind==Loose&&Surface->IsSimulatingPhysics()&&ContactMass>0.&&ContactMass<=BodyMass*.075;
+    }
     bool Product() const { return Finish.StartsWith(TEXT("stock"))&&UV.B==1.f; }
     bool Packed() const { return Product()&&!Finish.StartsWith(TEXT("stockFold")); }
     // The footprint starts square. A side crease shortens one edge,
@@ -1970,7 +1973,7 @@ struct FStreet
             if(Now!=TreadAt||FMath::Abs(TreadTime)<.12) return nullptr;
             return TreadTime<0.?TEXT("LOW GRIP"):TEXT("PUSHING HARD");
         }
-    } ShoulderContact;
+    } ShoulderContact,ReleasedBracket;
     double BurialFloor() const;
     void LeaveBurial();
     bool BurialView(float Dt);

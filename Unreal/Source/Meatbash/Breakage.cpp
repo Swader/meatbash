@@ -4981,12 +4981,26 @@ void FStreet::ProcessContacts(float Dt)
             // fixed bracket. Share their impulses at their own contacts.
             if(FreedBrackets.Contains(H.GetComponent()))
                 J*=ReleaseFixture(H.GetComponent(),M,H.ImpactPoint,-J);
-            else if(Fixture&&(Fixture->FireEscape()||Fixture->ShopSign()||Fixture->Finish==TEXT("compressor"))&&Fixture->Kind==FPart::Prop) {
+            else if(Fixture&&FBracketLoad::Supported(*Fixture)&&!Fixture->CanopyFitting()) {
+                auto* Mount=H.GetComponent();
+                const bool StopsBoom=Landed==&Player&&Mount->GetCollisionResponseToChannel(ECC_Camera)==ECR_Block;
                 const double Pressure=J.Size()/FMath::Max(.0001,double(Dt));
-                if(LoadCanopy(H.GetComponent(),H.ImpactPoint,Pressure)) {
-                    FreedBrackets.Add(H.GetComponent());
+                if(LoadCanopy(Mount,H.ImpactPoint,Pressure)) {
+                    FreedBrackets.Add(Mount);
+                    // Track the loaded face only when detachment removes
+                    // the mount from the boom sweep. Larger fittings stay
+                    // in the ordinary flank and obstruction tests.
+                    if(StopsBoom&&Mount->GetCollisionResponseToChannel(ECC_Camera)==ECR_Ignore&&
+                       !Targeting()&&!CameraLoad()&&Player.UsesPads()&&!Strand.Stuck&&Strand.Grip<=0.) {
+                        const auto& ReleasedPose=Mount->GetComponentTransform();
+                        ReleasedBracket.Bearing=Mount;
+                        ReleasedBracket.Seat=ReleasedPose.InverseTransformPosition(H.ImpactPoint);
+                        ReleasedBracket.Normal=ReleasedPose.InverseTransformVectorNoScale(H.ImpactNormal);
+                        ReleasedBracket.LoadedAt=Time;
+                        ReleasedBracket.LoadShare=1.;
+                    }
                     const V Reaction=(J|H.ImpactNormal)>0.?-J:J;
-                    const double Share=ReleaseFixture(H.GetComponent(),M,H.ImpactPoint,Reaction);
+                    const double Share=ReleaseFixture(Mount,M,H.ImpactPoint,Reaction);
                     if(TitanRun&&Fixture->ShopSign()) UE_LOG(LogTemp,Display,TEXT("Sign bracket released %.2f load %.1f N at %s"),
                         Time,Pressure*.01,*H.ImpactPoint.ToCompactString());
                     J*=Share;

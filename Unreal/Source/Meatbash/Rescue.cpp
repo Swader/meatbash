@@ -1015,8 +1015,7 @@ FStreet::FPassage FStreet::FindPassage(const FCreature& G,V Intended,V Prior) co
         while(World->SweepSingleByChannel(Feel,Root,Root+Ray*Range,FQuat::Identity,ECC_Visibility,Probe,Path)) {
             auto* Obstacle=Feel.GetComponent();
             const auto* Part=Parts.Find(Obstacle);
-            if(!Part||Part->Kind!=FPart::Loose||!Obstacle->IsSimulatingPhysics()||
-               Part->ContactMass<=0.||Part->ContactMass>Mass*.075||Load+Part->ContactMass>Mass*.18) break;
+            if(!Part||!Part->CanNudge(Obstacle,Mass)||Load+Part->ContactMass>Mass*.18) break;
             Load+=Part->ContactMass;
             Path.AddIgnoredComponent(Obstacle);
         }

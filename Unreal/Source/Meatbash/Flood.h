@@ -230,6 +230,8 @@ struct FFlood
         // Difference in forward current across a separating crest,
         // in units of its launch speed. Stays with the parcel in flight.
         float BankShear=0.f;
+        // Fraction of launch head both shoulders can carry after spreading.
+        float SharedHead=0.f;
         // Pressure can change between the leading and trailing parcels.
         // A closed height stops feeding this pulse even if it reopens.
         static constexpr int Bands=13;

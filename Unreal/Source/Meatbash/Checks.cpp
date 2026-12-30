@@ -563,6 +563,88 @@ static bool CheckPaneRelay(FStreet& Rig,V Base)
     return Valid;
 }
 
+// A casing that leaves its wall stops blocking the boom. The grille
+// still moves with the released bracket, independently of the old hit.
+static bool CheckCoilOrbit(FStreet& Rig,int Hz)
+{
+    auto& G=Rig.Player;
+    const V Root=G.Pos();
+    G.Hide=Rig.Component<Skin>();
+    G.Hide->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    G.Hide->SetWorldTransform(FTransform(FQuat::Identity,Root-Up*G.Radius(),V(G.Radius())));
+    const double R=G.Radius(),Back=4.65*R;
+    const float Dt=1.f/Hz;
+    const Rot Aim(-28.,16.,0.);
+    Rig.View=Rig.Lens=Aim;
+    Rig.Camera=StreetLens::Eye(Root,R,Aim,Back,0.);
+    auto* Deck=Rig.PrepareShape(TEXT("Cube"),TEXT("cement"),Root-Up*(R+10.),V(R*12.,R*12.,20.),Rot::ZeroRotator);
+    Rig.Solid(Deck,false);
+    FPart Unit;
+    Unit.Kind=FPart::Prop;Unit.Finish=TEXT("compressor");
+    Unit.Angle=Rot(0.,90.,0.);Unit.Size=V(59.,96.,66.);
+    Unit.Center=Root-V::RightVector*(R+31.);
+    auto* Case=Rig.Add(Unit);
+    const auto Hit=Rig.Trace(Root,Unit.Center,0.,G.Body);
+    const auto Attached=Case->GetComponentTransform();
+    const V Seat=Attached.InverseTransformPosition(Hit.ImpactPoint);
+    const V SeatNormal=Attached.InverseTransformVectorNoScale(Hit.ImpactNormal);
+    const bool Fixed=Hit.GetComponent()==Case&&!Case->IsSimulatingPhysics()&&
+        Case->GetCollisionResponseToChannel(ECC_Camera)==ECR_Block&&Hit.ImpactNormal.Y>.99;
+    if(Fixed) {
+        // 32 t at 312 cm/s delivered 2.40 MN over the 24 Hz step.
+        const V Stop=V(Hit.ImpactNormal)*(G.Body->GetMass()*312.);
+        Rig.Contacts.Add({G.Body,Hit,Stop,Stop.Size()/G.Body->GetMass()});
+        Rig.ProcessContacts(Dt);
+    }
+    const bool Released=Fixed&&Case->IsSimulatingPhysics()&&Case->GetCollisionResponseToChannel(ECC_Camera)==ECR_Ignore;
+    FCollisionQueryParams Ray;
+    Ray.AddIgnoredComponent(G.Body);
+    const auto Gauge=FCollisionShape::MakeSphere(StreetLens::ProbeRadius(R));
+    auto Clear=[&](V A,V B) {return !Rig.World->SweepTestByChannel(A,B,FQuat::Identity,ECC_Camera,Gauge,Ray);};
+    bool Safe=true;
+    double Peak=0.;
+    auto Tick=[&](Rot Input) {
+        const V Before=Rig.Camera;
+        const double PriorSide=Rig.Lens.UnrotateVector(Before-Root).Y;
+        Rig.Time+=Dt;
+        Rig.View=Input;
+        Rig.OrbitCamera(Dt,Back,V::ZeroVector);
+        const double Side=Rig.Lens.UnrotateVector(Rig.Camera-Root).Y;
+        Peak=FMath::Max(Peak,FMath::Abs(Side-PriorSide)/R/Dt);
+        FHitResult Centre;
+        const V RayAim=Rig.SightAim(Root,&Centre);
+        Safe&=Clear(Before,Rig.Camera)&&Clear(StreetLens::Shoulder(Root,R),Rig.Camera)&&
+            Rig.Lens.Equals(Input,.001)&&Rig.View.Equals(Input,.001)&&Centre.GetComponent()==Deck&&
+            RayAim.Equals((Centre.ImpactPoint-Root).GetSafeNormal(),.001);
+        return Side;
+    };
+    for(int k=1;k<=Hz/4;++k) {
+        const double U=4.*k/Hz;
+        Case->SetWorldLocationAndRotation(Unit.Center+V(-16.*U,-78.*U,-31.*U*U),Rot(0.,90.-4.*U,0.),
+            false,nullptr,ETeleportType::TeleportPhysics);
+        Tick(Aim);
+    }
+    const auto Pose=Case->GetComponentTransform();
+    const V At=Pose.TransformPosition(Seat),Out=Pose.TransformVectorNoScale(SeatNormal);
+    const V Wide=StreetLens::Eye(Root,R,Aim,Back,1.20);
+    auto Reveal=[&](V Eye) {
+        if(FMath::PointDistToSegment(Root,Eye,At)<=R||Rig.Trace(Eye,At+Out*2.,0.,G.Body).bBlockingHit) return -1.;
+        return (Eye-At).GetSafeNormal()|Out;
+    };
+    const double Seen=Reveal(Rig.Camera),Open=Reveal(Wide);
+    const bool Path=Clear(StreetLens::Shoulder(Root,R),Wide)&&Clear(StreetLens::Eye(Root,R,Aim,Back,0.),Wide);
+    const double HeldSide=Aim.UnrotateVector(Rig.Camera-Root).Y;
+    const double Away=Tick(Rot(Aim.Pitch,-Aim.Yaw,0.));
+    const bool Turn=FMath::Abs(Away)<=FMath::Max(.01,FMath::Abs(HeldSide)-.01);
+    UE_LOG(LogTemp,Display,TEXT("Coil orbit %d Hz fixed %d loose %d open %d %.4f shown %.4f rate %.4f safe %d turn %d"),
+        Hz,int(Fixed),int(Released),int(Path),Open,Seen,Peak,int(Safe),int(Turn));
+    Rig.Remove(Case);
+    Deck->DestroyComponent();
+    G.Hide->DestroyComponent();
+    G.Hide=nullptr;
+    return Released&&Path&&Open>.11&&Seen>=.10&&Safe&&Turn&&Peak<=4.801;
+}
+
 // A rising folded sheet meets the wing between the corners of its
 // triangles. The stationary, clear and reversed folds share the same stroke.
 static bool CheckFoldBacking(FStreet& Rig,V Base)
@@ -720,6 +802,42 @@ static bool CheckPaneReturn(Skin* Part)
         Released,Pressed,Delivered,Worst(Veto),Worst(Stop),V::Dist(Veto,Origin),V::Dist(Stop,Origin),int(Clears(Seat)));
     return !Probe.Faces.IsEmpty()&&!Clears(Tip)&&Clears(Seat)&&Released>.25&&Pressed<.001&&Delivered<.001&&
         Worst(Stop)<Worst(Veto)&&V::Dist(Stop,Origin)<V::Dist(Tip,Origin)&&Stop.Equals(Seat,.001)&&Cold.Equals(Stop,.001);
+}
+
+// A corner crosses around a moving pane's lower rim. Its free pose
+// is on the other side. Releasing to full draw would cut back through
+// glass and tear the loaded stitch that is still below the rim.
+static bool CheckRimWeld()
+{
+    const FBox Bounds(V(-.45,-96.75,-138.66),V(.45,96.75,138.66));
+    const Chaos::FAABB3 Hull(Bounds.Min,Bounds.Max);
+    constexpr double Draw=14.05;
+    bool Valid=true;
+    for(double Side:{-1.,1.}) {
+        const FLimbMotion Rail(FTransform::Identity,FTransform(FQuat::Identity,V(-4.75*Side,-7.56,2.36)));
+        auto P=[&](double X,double Y,double Z){return V(Side*X,Y,Bounds.Min.Z+Z);};
+        const V From[]={P(-.67,-82.52,-.13),P(-.66,-81.65,-.10),P(-.90,-83.12,-.56)};
+        const V Aim[]={P(4.84,-86.07,.27),P(-.83,-85.30,-.46),P(-1.01,-86.72,-.55)};
+        const V Bed=P(27.33,-86.07,85.05);
+        const V Paid=P(4.85,-86.07,-.22);
+        const double Reach[]={0.,49.,49.};
+        const FLimbMotion::FLoadedEdge Ties[]={{P(-.91,-86.03,-.33),49.}};
+        const V Loose=ReleaseFold(Hull,Bounds,Bed,Paid,Draw);
+        const V Seated[]={Paid,Aim[1],Aim[2]};
+        FSkinPlane Wall;
+        const bool Clean=!Rail.Hold(Hull,Bounds,From,Seated,Wall,{},{},0.);
+        const bool Cut=Rail.Hold(Hull,Bounds,MakeArrayView(From,1),MakeArrayView(&Loose,1),Wall,{},{},0.);
+        auto Release=[&](bool Clear) {
+            return Rail.ReleasePatch(Hull,Bounds,From,Aim,0,Bed,Paid,Draw,nullptr,Reach,Ties,
+                [](auto){},[&](){return Clear;});
+        };
+        const V Kept=Release(true),Refused=Release(false);
+        UE_LOG(LogTemp,Display,TEXT("Rim weld %.0f clear %d cuts %d free %.2f held %.2f veto %.2f"),
+            Side,int(Clean),int(Cut),V::Dist(Loose,Ties[0].Peer),V::Dist(Kept,Ties[0].Peer),V::Dist(Refused,Loose));
+        Valid&=Clean&&Cut&&V::Dist(Loose,Ties[0].Peer)>70.&&Kept.Equals(Paid,.001)&&
+            V::DistSquared(Kept,Ties[0].Peer)<=Ties[0].Limit2&&Refused.Equals(Loose,.001);
+    }
+    return Valid;
 }
 
 static bool CheckWeldReturn()
@@ -18728,6 +18846,61 @@ void FStreet::Verify(bool Write)
                 for(auto* Member:{RoofRunner.Hide,RoofRunner.Legs,RoofRunner.Ribbons,RoofRunner.Tendon,RoofRunner.Fibres})
                     Member->DestroyComponent();
                 RoofRunner.Body->DestroyComponent();
+            }
+            // The same running arc crosses a passing roof during a gap
+            // between prints. Keep the prior ankle and moving hip, but
+            // give neither stroke a reaction from another leg.
+            for(int CabHz:{24,60,120}) {
+                const float CabDt=1.f/CabHz;
+                FCreature CabRunner;
+                CabRunner.Mass=32000.f;
+                const double CabR=CabRunner.FreeRadius();
+                Spawn(CabRunner,DeckTop+Up*(1.074*CabR),0);
+                Animate(CabRunner,CabDt);
+                const V CabPace=V::ForwardVector*744.,CabDelta=CabPace*CabDt;
+                CabRunner.Phase=(2.f*PI-.48f)/2.35f;
+                CabRunner.LastSpeed=CabPace;
+                CabRunner.Body->SetPhysicsLinearVelocity(CabPace);
+                auto CabTick=[&]() {
+                    CabRunner.Body->SetWorldLocation(CabRunner.Pos()+CabDelta,false,nullptr,ETeleportType::TeleportPhysics);
+                    Animate(CabRunner,CabDt);
+                };
+                for(int Beat=0;Beat<CabHz/6;++Beat) CabTick();
+                const auto& CabHeel=CabRunner.Pads[2];
+                const V CabStart=CabRunner.Feet[8];
+                const double CabRest=LoadScan(CabRunner.Anatomy)[0].Pads[2].Z*CabR;
+                const V CabLevel=CabStart-Up*(CabRest+14.);
+                auto* CabTop=PrepareShape(TEXT("Cube"),TEXT("iron"),CabLevel-Up*6.,V(420.,360.,12.),Rot::ZeroRotator);
+                CabTop->SetMobility(EComponentMobility::Movable);
+                Solid(CabTop,false);
+                auto CabStroke=[&]() {
+                    CabRunner.Plants.Reset();
+                    CabRunner.SupportMask=0;
+                    for(auto& CabPad:CabRunner.Pads) CabPad.Support.Reset();
+                    CabTick();
+                };
+                const V CabAhead=CabStart+CabDelta;
+                const bool CabFree=!CabHeel.Support.IsValid()&&!CabHeel.StepTime&&CabLevel.Z>DeckTop.Z+3.&&
+                    Trace(CabAhead,CabAhead-Up*CabR,3.,CabRunner.Body).GetComponent()==CabTop;
+                CabStroke();
+                const V CabOver=CabRunner.Feet[8],CabRise=CabOver-CabAhead;
+                const bool CabAbove=!CabHeel.Support.IsValid()&&CabOver.Z-CabRest>CabLevel.Z&&
+                    !CabRunner.Plants.ContainsByPredicate([&](const auto& Seat){return Seat.Floor.Get()==CabTop;});
+                CabTop->SetWorldLocation(CabLevel-V::RightVector*CabR,false,nullptr,ETeleportType::TeleportPhysics);
+                const bool CabAway=Trace(CabOver,CabOver-Up*CabR,3.,CabRunner.Body).GetComponent()==BearingDeck;
+                CabStroke();
+                const V CabFall=CabRunner.Feet[8]-CabOver-CabDelta;
+                const double CabReach=CabRunner.PadSpeedLimit()*CabDt,CabLift=CabReach*CabRunner.LegSwingRate();
+                UE_LOG(LogTemp,Display,TEXT("Cab swing %d Hz free %d above %d road %d held %d rise %.2f drop %.2f of %.2f stroke %.2f of %.2f"),
+                    CabHz,int(CabFree),int(CabAbove),int(CabAway),int(CabHeel.Support.IsValid()),CabRise.Z,-CabFall.Z,
+                    CabLift,FMath::Max(CabRise.Size(),CabFall.Size()),CabReach);
+                Require(CabFree&&CabAbove&&CabAway&&!CabHeel.Support.IsValid()&&CabRise.Z>1.&&CabFall.Z< -1.&&
+                    FMath::Max(CabRise.Z,-CabFall.Z)<=CabLift+.1&&FMath::Max(CabRise.Size(),CabFall.Size())<=CabReach+.1,
+                    TEXT("A gap between prints cannot accelerate a free rear swing over a passing roof"));
+                CabTop->DestroyComponent();
+                for(auto* Member:{CabRunner.Hide,CabRunner.Legs,CabRunner.Ribbons,CabRunner.Tendon,CabRunner.Fibres})
+                    Member->DestroyComponent();
+                CabRunner.Body->DestroyComponent();
             }
             // Raise an unladen plate while the wrist is still returning.
             // The new rest height is reachable. The full arch above it
@@ -36868,6 +37041,44 @@ void FStreet::Verify(bool Write)
                 Remove(SecondFace);
             }
             Remove(Goods);
+            // Spawn real packaged stock in the same lane. The bare box
+            // used for the load test has no product surface or label.
+            Carton.UV=FLinearColor(.24f,.63f,1.f,1.f);
+            Goods=Add(Carton);
+            // A slab moves into an already scanned lane behind loose
+            // stock. Name only the first contact of the live belly sweep.
+            {
+                TGuardValue<FPassage> StockRoute(Passage,Around);
+                TGuardValue<float> StockClock(Time,2.f),StockClip(BurialClip,1.f),StockEnergy(Player.Energy,0.f);
+                FPart PathSlab=Stop;
+                PathSlab.Center=Player.Pos()+Around.Heading*(3.25*Slim);
+                auto* BackStop=Add(PathSlab);
+                StreetLens::FCrawlGuide StockGuide;
+                TOptional<V> StockArrow;
+                auto StockHint=[&]() {
+                    Time+=1.f/24.f;
+                    return StockGuide.Read(*this,StockArrow);
+                };
+                const auto FirstStock=StockHint();
+                StockHint();
+                const auto InPath=StockHint();
+                const bool NoShortcut=!StockArrow.IsSet()&&!StockGuide.Stand&&
+                    Trace(Player.Pos(),Around.Waypoint(),Slim-.12,Player.Body).GetComponent()==Goods;
+                Remove(Goods);
+                const auto ChangedPath=StockHint();
+                const bool DroppedStock=!StockArrow.IsSet()&&!ChangedPath.Contains(TEXT("CARTON"));
+                StockHint();
+                const auto FacingSlab=StockHint();
+                const bool SlabStops=!StockArrow.IsSet()&&!StockGuide.Stand&&
+                    Trace(Player.Pos(),Around.Waypoint(),Slim-.12,Player.Body).GetComponent()==BackStop;
+                Remove(BackStop);
+                UE_LOG(LogTemp,Display,TEXT("Stock lane first %d slab %d %s -> %s"),
+                    int(NoShortcut),int(SlabStops),*InPath,*FacingSlab);
+                Require(NoShortcut&&!FirstStock.Contains(TEXT("CARTON"))&&InPath.Contains(TEXT("CARTON IN PATH"))&&
+                    !InPath.Contains(TEXT("BLOCKED"))&&!InPath.Contains(TEXT("MASONRY"))&&
+                    DroppedStock&&SlabStops&&FacingSlab.Contains(TEXT("BLOCKED BY MASONRY")),
+                    TEXT("A loose carton hides a slab without promising a crawl or naming a hidden wall"));
+            }
             Cover->SetWorldLocation(Roof.Center,false,nullptr,ETeleportType::TeleportPhysics);
         }
         // A compressed animal has one live contact ahead of the chest.
@@ -39203,6 +39414,7 @@ void FStreet::Verify(bool Write)
             Require(CheckLoadedTissueCells(),TEXT("A sustained pressure pulse leaves the grid upright and preserves impulse, torque and kinetic work"));
             Require(CheckChipWeld(NewObject<Skin>(Pawn)),TEXT("A turning chip holds a shorter clear weld only where the other loaded edge would cut it"));
             Require(CheckPaneReturn(NewObject<Skin>(Pawn)),TEXT("A swept pressure on a turning pane keeps the shorter clear stop when the return cuts the weld"));
+            Require(CheckRimWeld(),TEXT("A short stop at a moving pane keeps a taut seam clear only when the full weld can follow"));
             Require(CheckWeldReturn(),TEXT("A taut heel keeps its shorter clear stop if release cuts the moving face and costs more across the whole weld"));
             Require(CheckShinFan(),TEXT("The pressure of a hook stops short of an isolated calf patch but carries the full contacting face through refill"));
             V NearSkin;
@@ -40657,6 +40869,10 @@ void FStreet::Verify(bool Write)
                 Require(Aligned&&Backtrack<.05&&Fastest<=1.5*StreetLens::LockOffset/StreetLens::ShoulderTime+.001&&Drift<.01*GiantRadius,
                     TEXT("The open giant shoulder travels once between free and locked views without crossing the goal"));
             }
+            GiantRig->Tune=Tune;
+            GiantRig->Materials=Materials;
+            Require(CheckCoilOrbit(*GiantRig,GiantHz),
+                TEXT("The giant keeps the torn compressor face visible through release and yields to a player turn"));
             OtherCore->DestroyComponent();
             Giant.Body->DestroyComponent();
         }
@@ -47546,6 +47762,9 @@ void FStreet::Verify(bool Write)
                 bool BothInSight=true,PairOpen=true;
                 int PairLost=0;
                 double PairPeak=0.;
+                TOptional<V> PairCarry;
+                double PairDetour=0.;
+                int PairQuiet=0;
                 for(int PairBeat=1;PairBeat<=14;++PairBeat) {
                     const double PairU=PairBeat<=5?PairBeat/5.:(PairBeat-5)/9.;
                     const V PairNext=PairBeat<=5?FMath::Lerp(PairStart,PairStop,PairU):
@@ -47582,14 +47801,34 @@ void FStreet::Verify(bool Write)
                     PairLane=PairWitness;
                     const V PairBefore=AwnRig->Camera;
                     AwnRig->OrbitCamera(AwnDt,539.,PairStep);
-                    PairPeak=FMath::Max(PairPeak,V::Dist(PairBefore+PairStep,AwnRig->Camera));
+                    const V PairHold=PairBefore+PairStep;
+                    const double PairMove=V::Dist(PairHold,AwnRig->Camera);
+                    PairPeak=FMath::Max(PairPeak,PairMove);
                     PairLost+=!PairFits(AwnRig->Camera,AwnRig->Lens,StreetLens::Aspect);
                     BothInSight&=PairChord(PairBefore,AwnRig->Camera)&&AwnRig->Targeting()&&AwnRig->View.Equals(PairAim,.001);
+                    // Could the last eye have travelled with the body for one
+                    // tick, then joined this exact shot on a clear chord?
+                    if(PairCarry.IsSet()) {
+                        const V PairSkip=PairCarry.GetValue();
+                        const double PairDirect=V::Dist(PairSkip+PairStep,AwnRig->Camera);
+                        if(PairDirect<=AwnStep+.01&&PairChord(PairSkip,AwnRig->Camera)) {
+                            ++PairQuiet;
+                            PairDetour=FMath::Max(PairDetour,V::Dist(PairSkip,PairBefore)+PairMove-PairDirect);
+                        }
+                    }
+                    PairCarry.Reset();
+                    if(PairFits(PairHold,AwnRig->Lens,StreetLens::Aspect)&&PairChord(PairBefore,PairHold)&&
+                       !World->SweepTestByChannel(PairRoot-Up*(.49*AwnR),PairHold,FQuat::Identity,ECC_Camera,AwnSight,AwnRay))
+                        PairCarry=PairHold;
                 }
                 UE_LOG(LogTemp,Display,TEXT("Awning pair lane %d lost %d clear %d peak %.3f budget %.3f low %d"),
                     int(PairOpen),PairLost,int(BothInSight),PairPeak,AwnStep,int(LowerEye));
                 Require(PairOpen&&BothInSight&&!PairLost&&PairPeak<=AwnStep+.01,
                     TEXT("A braking lock under two bays keeps both cores in shot along a clear swept path"));
+                UE_LOG(LogTemp,Display,TEXT("Awning reversal low %d clear %d detour %.3f budget %.3f"),
+                    int(LowerEye),PairQuiet,PairDetour,AwnStep);
+                Require(PairQuiet>0&&PairDetour<=AwnStep+.01,
+                    TEXT("The awning lock avoids reversing a full camera step when both cores remain visible on a clear shorter route"));
                 AwnRig->Player.Hide->DestroyComponent();
             }
             // The mast runs between the fist and cut even while both point
@@ -58254,6 +58493,9 @@ void FStreet::Verify(bool Write)
                     TEXT("A beam catches the folded cuff and a loose pane hits either shin without dragging a planted foot"));
                 Require(HindCuff,
                     TEXT("A supported crawling ankle clears an advancing cement edge above the sole and stays put beyond its rim"));
+                extern bool CheckLooseMast(FStreet&,V);
+                Require(CheckLooseMast(*FanRig,TestBase+Up*2300.),
+                    TEXT("A rolling steel arm clears the swinging ankle without towing a planted heel or treating cable as a mast"));
                 extern bool CheckRailSweep(FStreet&,V);
                 Require(CheckRailSweep(*FanRig,TestBase+Up*2300.),
                     TEXT("The outer toe and shin steer together around a loose upright and release above its end"));

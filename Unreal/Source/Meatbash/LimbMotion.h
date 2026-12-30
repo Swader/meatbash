@@ -1354,7 +1354,8 @@ struct FLimbMotion
         // short stroke to seat the whole triangle against a broad
         // support. A free point alone can miss that support. Compare
         // both sweeps before returning the adjacent stitch's pull.
-        if(!TautStop&&!Reach2.IsEmpty()&&Bounds.GetSize().GetMin()>Draw&&
+        const bool Thin=Bounds.GetSize().GetMin()<=Draw;
+        if(!TautStop&&!Reach2.IsEmpty()&&(!Thin||!Loaded.IsEmpty())&&
            V::DistSquared(Aim[Corner],Bed)>Draw*Draw&&V::DistSquared(Pulled,Aim[Corner])<=Draw*Draw&&
            V::DistSquared(Pulled,Free)>Draw*Draw) {
             const V Before=End.InverseTransformPosition(Start.TransformPosition(Old[Corner]));
@@ -1362,14 +1363,20 @@ struct FLimbMotion
                 V Face[3]={Aim[0],Aim[1],Aim[2]};
                 FSkinPlane Wall;
                 Face[Corner]=Free;
-                if(Hold(Hull,Bounds,Old,Face,Wall,{},{},0.,Knots)) {
+                // The end of a thin sheet can pass between old and new
+                // poses. Keep the short stop only if this very corner
+                // crosses the sheet and the whole welded fan clears.
+                const bool Crosses=Thin?
+                    Hold(Hull,Bounds,MakeArrayView(Old+Corner,1),MakeArrayView(&Free,1),Wall,{},{},0.,Knots):
+                    Hold(Hull,Bounds,Old,Face,Wall,{},{},0.,Knots);
+                if(Crosses) {
                     Face[Corner]=Pulled;
-                    TautStop=!Hold(Hull,Bounds,Old,Face,Wall,{},{},0.,Knots);
+                    TautStop=!Hold(Hull,Bounds,Old,Face,Wall,{},{},0.,Knots)&&(!Thin||ClearFan());
                 }
             }
         }
         // A thin chip can roll between two faces of a taut weld.
-        if(!TautStop&&!Loaded.IsEmpty()&&!Reach2.IsEmpty()&&Bounds.GetSize().GetMin()<=Draw&&
+        if(!TautStop&&!Loaded.IsEmpty()&&!Reach2.IsEmpty()&&Thin&&
            V::DistSquared(Aim[Corner],Bed)>Draw*Draw&&V::DistSquared(Pulled,Free)>Draw*Draw) {
             const bool Radial=Free.Equals(Bed+(Pulled-Bed).GetClampedToMaxSize(Draw),.001);
             const V Before=End.InverseTransformPosition(Start.TransformPosition(Old[Corner]));

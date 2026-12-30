@@ -14,6 +14,7 @@ float FFlood::RunoutFraction(int Cell) const
 namespace {
 constexpr int FilmRows=FFlood::FBreaker::Rows;
 constexpr double FilmFree=.61;
+constexpr double FilmSpan=1.72;
 constexpr double FilmEnd=.89;
 constexpr double SlitShear=.32;
 
@@ -198,7 +199,7 @@ void FFlood::PeelCrests()
             if(Landing<=Duration) break;
             Duration=Landing;
         }
-        if(!ClearCrestRun(*this,Peak.Root,Run,Duration,(Up^Peak.Axis)*(1.72*Peak.Radius))) continue;
+        if(!ClearCrestRun(*this,Peak.Root,Run,Duration,(Up^Peak.Axis)*(FilmSpan*Peak.Radius))) continue;
         const int Before=Breakers.Num();
         BreakSurface(Peak.Root,Run*.42,Run*.58+Up*Peak.Lift,float(Peak.Radius));
         if(Breakers.Num()>Before) {
@@ -210,10 +211,13 @@ void FFlood::PeelCrests()
             // log. Only the exposed column can leave the water there.
             // Neither edge may draw more head than the source.
             double ForwardSpeed[2]{};
+            const int SourceCell=CellAt(Peak.Root);
+            bool Distinct=true;
             for(int j=0;j<2;++j) {
                 const V From=Peak.Root+(Up^Peak.Axis)*(j?Peak.Radius:-Peak.Radius);
                 const V To=From+Peak.Axis*Width;
                 const int Start=CellAt(From),End=CellAt(To);
+                Distinct&=Start!=SourceCell;
                 const double Bottom=Peak.Root.Z-Peak.Depth;
                 double Level=Bottom,Column=0.;
                 if(Start>=0&&End>=0&&H[Start]>.7f) {
@@ -225,6 +229,20 @@ void FFlood::PeelCrests()
                 Face.Inlet[j]={float(Peak.Root.Z-Level),float(Column/Peak.Depth)};
             }
             Face.BankShear=float(FMath::Clamp((ForwardSpeed[1]-ForwardSpeed[0])/Peak.Speed,-1.,1.));
+            // Shear alone loses the current common to both shoulders.
+            // Reserve the largest allowed sideways speed, then solve
+            // |Flow + q Throw|^2 for the slower bank. A shallower inlet
+            // can still reduce lift. Never borrow the centre sample twice.
+            if(Distinct&&Face.Inlet[0].Head>0.f&&Face.Inlet[1].Head>0.f) {
+                const double Common=FMath::Min3(Peak.Speed,ForwardSpeed[0],ForwardSpeed[1]);
+                const double Out=(FilmSpan-1.)*Face.HalfWidth/Face.Life;
+                const double Budget=Common*Common-Out*Out-Face.Flow.SizeSquared();
+                if(Budget>0.) {
+                    const double Along=Face.Flow|Face.Throw;
+                    const double Scale=Budget/(Along+FMath::Sqrt(Along*Along+Face.Throw.SizeSquared()*Budget));
+                    Face.SharedHead=float(FMath::Min(1.,Scale*Scale));
+                }
+            }
             ++Added;
         }
     }
@@ -425,6 +443,55 @@ bool CheckMovingFeed(UProceduralMeshComponent* Sheet)
 {
     if(!Sheet) return false;
     bool Good=true;
+    // Same 40 cm drop across three columns. Equal forward currents
+    // have zero shear, just like still or retreating water.
+    for(int Rate:{24,60,120}) for(int Sign:{-1,1}) {
+        V Quiet[2]{},Tip{};
+        for(int Current:{0,-640,640}) {
+            FFlood Lane;
+            Lane.Sheet=Sheet;
+            Lane.H.Init(210.f,FFlood::Cells);
+            Lane.Bed.Init(0.f,FFlood::Cells);
+            Lane.Qx=Lane.Qy=Lane.Froth=Lane.Bed;
+            for(int j:{-1,0,1}) {
+                const int Cell=FFlood::Source+j*FFlood::N;
+                Lane.H[Cell]=250.f;
+                Lane.Qx[Cell]=Sign*(j?Current:650)*Lane.H[Cell];
+            }
+            const double Before=Lane.Volume();
+            const auto Flow=Lane.Qx;
+            Lane.PeelCrests();
+            for(int n=0;n<Rate/4;++n) Lane.Curl(1.f/Rate);
+            if(Lane.Breakers.Num()!=1) return false;
+            const auto& Arc=Lane.Breakers[0];
+            Lane.DrawBreakers();
+            const auto* Mesh=Sheet->GetProcMeshSection(2);
+            constexpr int Bands=FFlood::FBreaker::Bands,Mid=(FilmRows-1)*Bands+Bands/2;
+            if(!Mesh||!Mesh->bSectionVisible||!Mesh->ProcVertexBuffer.IsValidIndex(Mid+4)) return false;
+            const auto& Centre=Mesh->ProcVertexBuffer[Mid];
+            if(!Current) Tip=Centre.Position;
+            Good&=Centre.Color.A>0&&Centre.Position.Equals(Tip,.001)&&Arc.Foot.Equals(Up*250.,.001)&&
+                Lane.Qx==Flow&&Lane.Qy==Lane.Bed&&Lane.Volume()==Before&&Lane.Bows.IsEmpty();
+            // Trace two visible leading knots to their inlets, undoing
+            // gravity. Even at maximum allowed spread the common current
+            // can still carry the rest of its speed down the face.
+            const double Out=.72*Arc.HalfWidth/Arc.Life;
+            double Speed[2]{};
+            for(int j=0;j<2;++j) {
+                const int Offset=j?4:-4;
+                const auto& Knot=Mesh->ProcVertexBuffer[Mid+Offset];
+                const V From=Arc.Foot+V(0.,Sign*Offset*double(Arc.HalfWidth)/(Bands/2),0.);
+                const V Launch=(Knot.Position-From)/Arc.Age+Up*(.5*Lane.Gravity*Arc.Age);
+                Speed[j]=Launch.Size();
+                if(!Current) Quiet[j]=Launch;
+                Good&=Knot.Color.A>0&&Launch.X*Sign>0.&&Launch.Z>0.&&
+                    (Current>0?(FMath::Square(Launch.X)+FMath::Square(Launch.Z)+Out*Out>=640.*640.-1.&&
+                        Speed[j]<=640.001&&Speed[j]>Quiet[j].Size()):Launch.Equals(Quiet[j],.001));
+            }
+            UE_LOG(LogTemp,Display,TEXT("Common bank %d Hz sign %d current %d launch %.3f %.3f cm/s spread bound %.3f"),
+                Rate,Sign,Current,Speed[0],Speed[1],Out);
+        }
+    }
     for(int Rate:{24,60,120}) for(int Sign:{-1,1}) for(int Mode:{0,1,2}) {
         FFlood Pool;
         Pool.Sheet=Sheet;
@@ -581,6 +648,59 @@ bool CheckMovingFeed(UProceduralMeshComponent* Sheet)
             }
             Good&=Paid.Num()==1&&Lane.Bows.Num()==2&&Lane.Volume()==Before;
         }
+        // Stop the tip at 59.7 ms. The feed is still filling at impact.
+        // Row seven crosses a raised receiver with two different parcels.
+        FFlood Run;
+        Run.Sheet=Sheet;
+        Run.H.Init(Level,FFlood::Cells);
+        Run.Bed.Init(0.f,FFlood::Cells);
+        Run.Froth=Run.Qx=Run.Qy=Run.Bed;
+        const int BankCell=FFlood::Source+2*Sign;
+        Run.H[FFlood::Source]=100.f;
+        Run.H[BankCell]=118.5f;
+        const double Water=Run.Volume();
+        auto Pulse=Lip;
+        Pulse.Foot=Up*Run.H[FFlood::Source];
+        Pulse.Flow=V(Sign*600.*.42,0.,0.);
+        Pulse.MetFeed=Pulse.MetAt=.0597;
+        Pulse.Throw=V(Sign*600.*.58,0.,Run.Gravity*Pulse.MetAt+220.84);
+        Pulse.KickZ=-220.84;
+        Pulse.MeanKickZ=Pulse.KickZ/(Bands-1);
+        Pulse.SupplyLine->Braking[Bands/2]=float(Pulse.KickZ);
+        Pulse.HalfWidth=79.9f; Pulse.FeedDepth=39.8f;
+        Pulse.Age=1.f/12.f; Pulse.Life=float(2.*Pulse.Throw.Z/Run.Gravity);
+        Run.Breakers.Add(Pulse);
+        FFlood::FReturnAir Returns;
+        const int Last=(7*Rate+23)/24;
+        for(int n=Rate/12+1;n<=Last;++n) {
+            Run.Curl(1.f/Rate,&Returns);
+            if(n!=Rate/4&&n!=Last) continue;
+            Run.DrawBreakers();
+            const auto* Mesh=Sheet->GetProcMeshSection(2);
+            constexpr int Mid=7*Bands+Bands/2;
+            if(Run.FallingFilm.Num()!=1||!Mesh||!Mesh->bSectionVisible||
+               !Mesh->ProcVertexBuffer.IsValidIndex(Mid)) return false;
+            const auto& Knot=Mesh->ProcVertexBuffer[Mid];
+            const double Clock=double(n)/Rate,Shed=Clock/8.;
+            // Recover release independently from horizontal travel and
+            // the published texture label. Both parcels predate the hit.
+            const double Travel=(600.*Clock-Sign*Knot.Position.X)/348.;
+            const double Label=-Sign*Knot.UV0.X*(4.*Pulse.HalfWidth)/Pulse.Throw.Size();
+            const double Entry=(1.5*FFlood::Width+348.*Shed)/600.;
+            const double T=Entry-Shed;
+            const double Rim=Pulse.Foot.Z+T*(Pulse.Throw.Z-.5*Run.Gravity*T)+
+                Pulse.KickZ*(Entry-Pulse.MetAt)*(1.-Shed/Pulse.MetAt)-Run.H[BankCell];
+            const double Gap=Knot.Position.Z-Run.H[BankCell];
+            const bool Clear=n==Last;
+            UE_LOG(LogTemp,Display,TEXT("Parcel feed %d Hz sign %d travel %.5f label %.5f rim %.3f gap %.3f cover %d film %.4f"),
+                Rate,Sign,Travel,Label,Rim,Gap,int(Knot.Color.A),Knot.UV2.Y);
+            Good&=Shed<Pulse.MetAt&&Clock*Pulse.Throw.Size()<2.*Pulse.HalfWidth&&
+                FMath::Abs(Travel-Shed)<.00001&&FMath::Abs(Label-Shed)<.00001&&
+                Run.CellAt(Knot.Position+Run.Origin)==BankCell&&
+                (Clear?Rim>2.&&Gap>.8:Rim<-.5&&Gap<-.5)&&
+                (Knot.Color.A>0)==Clear&&(Knot.UV2.Y>0.)==Clear;
+        }
+        Good&=Returns.Num()==1&&Run.Bows.Num()==2&&Run.Volume()==Water;
     }
     return Good;
 }
@@ -940,7 +1060,8 @@ struct FFilmBend {
         Returned/=FilmBands*MeanSquare;
     }
     double EndSpan(int x) const { return (1.+FilmSpread)*(1.+.037*Ridges[x]); }
-    double Fraction(int x,double S,double Shear) const {
+    double Fraction(int x,double S,const FFlood::FBreaker& Face) const {
+        const double Shear=Face.BankShear;
         double Head=1.-S*S*(.74-.11*(Ridges[x]+Returned));
         if(Shear!=0.) {
             // Trade head only between matching lanes. Neither may pass
@@ -950,7 +1071,7 @@ struct FFilmBend {
             const double Room=Share>0.?FMath::Min(1.-Head,Opposite):FMath::Min(1.-Opposite,Head);
             Head+=Share*FMath::Max(.0,Room);
         }
-        return Head;
+        return FMath::Max(Head,double(Face.SharedHead));
     }
 };
 
@@ -970,10 +1091,10 @@ struct FFilmCrossing {
         // Bound the candidate lanes by the same fan as ClearCrestRun.
         const double Begin=(From|Side)/Face.HalfWidth,End=(To|Side)/Face.HalfWidth;
         const double Left=FMath::Min(Begin,End),Right=FMath::Max(Begin,End);
-        if(Left>1.72||Right<-1.72) return;
+        if(Left>FilmSpan||Right<-FilmSpan) return;
         constexpr double Half=.5*(FilmBands-1);
-        const int First=FMath::Max(0,FMath::CeilToInt(Half*(1.+FMath::Min(Left,Left/1.72)))-1);
-        const int Last=FMath::Min(FilmBands-1,FMath::FloorToInt(Half*(1.+FMath::Max(Right,Right/1.72)))+1);
+        const int First=FMath::Max(0,FMath::CeilToInt(Half*(1.+FMath::Min(Left,Left/FilmSpan)))-1);
+        const int Last=FMath::Min(FilmBands-1,FMath::FloorToInt(Half*(1.+FMath::Max(Right,Right/FilmSpan)))+1);
         struct FParcel { V D,Rate; double Lane,Shed; V AtTime(double T) const { return D+Rate*T; } };
         const bool Descending=Slip.Z<0.;
         auto Cross=[&](const FParcel& A,const FParcel& B,const FParcel& C) {
@@ -1029,7 +1150,7 @@ struct FFilmCrossing {
                 const auto& Bank=Face.Inlet[S>0.?1:0];
                 const double Lower=Flank*Bank.Drop-(1.-Flank)*Rise;
                 const V Offset=Side*(Face.HalfWidth*S);
-                V Launch=Face.Throw*FMath::Sqrt(Bend.Fraction(x,S,Face.BankShear))+
+                V Launch=Face.Throw*FMath::Sqrt(Bend.Fraction(x,S,Face))+
                     Offset*((Bend.EndSpan(x)-1.)/Face.Life);
                 Launch.Z*=FMath::Sqrt(FMath::Lerp(1.,double(Bank.Head),Flank));
                 Row[x]={Offset+Launch*Time-Up*(.5*G*Time*Time+Lower)-From,
@@ -1104,7 +1225,7 @@ static void MeetCrests(FFlood& Pool,double Dt)
             const double Flank=FMath::SmoothStep(.0,1.,FMath::Abs(S));
             const int Edge=S>0.?1:0;
             const double Head[]={1.-Flank*(1.-A.Inlet[Edge].Head),1.-Flank*(1.-B.Inlet[Edge].Head)};
-            const double Speed=B.Throw.Z*FMath::Sqrt(FMath::Max(.0,Head[1]*Bend.Fraction(x,S,B.BankShear)));
+            const double Speed=B.Throw.Z*FMath::Sqrt(FMath::Max(.0,Head[1]*Bend.Fraction(x,S,B)));
             Active[x]=FMath::Clamp((Speed-G*Tb)/Rise,0.,1.);
             for(int k:{0,1}) {
                 const double Area=Head[k]*((x==0||x==FilmBands-1)?.5:1.);
@@ -1168,7 +1289,7 @@ void FFlood::AdvanceBreakers(float Dt,int First,FReturnAir* AfterFlow)
                 // the receiving column the surface is independent, and
                 // the expired sheet cannot seed another pressure pulse.
                 const double Extra=A.Age-A.Life+Left;
-                const V Edge=(Up^Dir(Run))*(1.72*A.HalfWidth);
+                const V Edge=(Up^Dir(Run))*(FilmSpan*A.HalfWidth);
                 if((Run*Extra).SizeSquared()<=FMath::Square(Width)&&
                    ClearCrestRun(*this,A.Foot+Run*A.Life,Run,Extra,Edge))
                     A.Life=float(A.Age+Left);
@@ -1562,7 +1683,7 @@ void FFlood::DrawBreakers()
                     const double PanelSpeed=VariableHead?JetSpeed[WingIndex][x].AcrossPanels:SpeedRatio;
                     Delivery[y*Across+x]=BandFeed[x]*Through*(2.*A.HalfHeight)*PanelSpeed*FeedWeight/((Along-1)*(Across-1));
                 }
-                const double Fraction=Bend.Fraction(x,S,A.BankShear);
+                const double Fraction=Bend.Fraction(x,S,A);
                 const double Deflection=Slit?0.:A.MeetRise(A.Age,ReleasedAt,x);
                 V D;
                 if(Slit) {
@@ -1613,8 +1734,11 @@ void FFlood::DrawBreakers()
                 if(!Spent&&A.ReturnedAt>0.f&&Time>=A.ReturnedAt&&A.SupplyLine) {
                     auto& Entered=A.SupplyLine->Entered[y];
                     const uint16 Strand=uint16(1u<<x);
-                    if(Clearance<=0.||RunoutFraction(Cell)<=0.f) Entered|=Strand;
-                    Spent=(Entered&Strand)!=0;
+                    // Until one source diameter has passed the lip, this
+                    // row samples a later release on each successive draw.
+                    Spent=Clearance<=0.||RunoutFraction(Cell)<=0.f;
+                    if(Spent&&A.Age*Speed>=2.*A.HalfWidth) Entered|=Strand;
+                    Spent|=(Entered&Strand)!=0;
                 }
                 if(Spent) Cohesion=Connected=0.;
                 MeshPoints[Id]=Pt;

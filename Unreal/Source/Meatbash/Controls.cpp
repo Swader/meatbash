@@ -585,6 +585,30 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                         Pedestal+=Vertical*(City*R*Follow*(High-RestLevel)*AcrossLane);
                     }
                 }
+                // A freed mount no longer stops the boom. Keep its loaded
+                // face on the open flank while it still faces the player.
+                // A live sill and the existing print and body checks win.
+                if(!EdgeView&&!CameraLoad()&&ReleasedBracket.Bearing.IsValid()) {
+                    FHitResult Face;
+                    const double Weight=ReleasedBracket.Follow(Time,Root,R,Face);
+                    if(Weight>0.&&(Face.ImpactNormal|Dir(View.Vector()))>0.) {
+                        const V Seat=Face.ImpactPoint,Normal=Face.ImpactNormal;
+                        auto ClearSeat=[&](V Eye) {
+                            return ((Eye-Seat).GetSafeNormal()|Normal)>=.11&&
+                                FMath::PointDistToSegment(Root,Eye,Seat)>R&&
+                                !World->LineTraceTestByChannel(Eye,Seat+Normal*2.,ECC_Visibility,Query);
+                        };
+                        const double Open=FMath::Sign(Right|Normal)*OpenLimit;
+                        const V WideEye=StreetLens::Eye(Root,R,View,Back,Open)+Pedestal;
+                        if(!ClearSeat(StreetLens::Eye(Root,R,View,Back,SideGoal)+Pedestal)&&
+                           ClearSeat(WideEye)&&HiddenPoints(Open)<=Best&&
+                           !World->SweepTestByChannel(Pivot,WideEye,FQuat::Identity,ECC_Camera,
+                               FCollisionShape::MakeSphere(StreetLens::ProbeRadius(R)),Query)) {
+                            SideGoal=FMath::Lerp(SideGoal,Open,Weight);
+                            PanFollow=FMath::Max(PanFollow,Weight);
+                        }
+                    }
+                }
             }
             // A single bracing forepaw can pass behind the chest even
             // with an unobstructed roof ray. Try the low centre of the
@@ -3061,6 +3085,23 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                             else OpenSide=Mid;
                         }
                         ResolveStep(PriorEye+OpenSide*MaxSlew,true);
+                    }
+                }
+                // A shortened lock can be threading a gap between a
+                // post and the awning. A full lateral step can trade
+                // two clear rays for two blocked ones on the return.
+                // Keep the closest equally good lane along this chord.
+                if(FramePair&&Cropped&&Error<DBL_MAX) {
+                    const V Pan=Goal-PriorEye;
+                    // Preserve the reach of a boom extension. Only refine a pan.
+                    if(2.*FMath::Square(Pan|Right)>Pan.SizeSquared()&&Pan.SizeSquared()>FMath::Square(StreetLens::SightRadius(R))) {
+                        V From=PriorEye;
+                        for(int Split=0;Split<4;++Split) {
+                            const V Mid=(From+Goal)*.5;
+                            const double PriorCost=Error;
+                            ResolveStep(Mid);
+                            if(Error==PriorCost) From=Mid;
+                        }
                     }
                 }
                 // Keep the open side of the bracket. A few centimetres

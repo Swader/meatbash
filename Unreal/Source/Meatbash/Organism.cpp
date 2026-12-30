@@ -616,7 +616,8 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
             const FStreet::FReceiverPose* Moving=nullptr;
             const FCoachwork* Car=nullptr;
             bool Yielding=false,Shell=false,Timber=false,SweepToe=false,ToeOnly=false;
-            bool PaidToe=false;
+            bool PaidToe=false,FreeShaft=false;
+            const bool FreePad=!Anchored&&!G.Pads[Leg].Support.IsValid();
             const auto* Fixture=Street.Parts.Find(Object);
             // A broad broken floor can catch a crawling pad on its
             // incoming face. Test the actual printed toes before
@@ -688,8 +689,9 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                 // rolling cut. Keep that bearing through the remaining
                 // geometry passes without paying a second reaction.
                 PaidToe=SweepToe&&Soft.ContainsByPredicate([&](const auto& Seat){return Seat.Cut==Object;});
+                FreeShaft=FreePad&&ToeOnly&&SweepToe&&Fixture&&Fixture->RoundShaft();
                 if(PaidToe&&(Car||!Fixture->LooseCut())) SweepToe=false;
-                if(ToeOnly&&!SweepToe) continue;
+                if(ToeOnly&&!SweepToe&&!FreeShaft) continue;
                 Moving=Street.RigidReceivers.Find(Object);
                 if(!Moving||!Moving->Continuous||Moving->Step!=Street.Frame) {
                     // A panel recook replaces the old shape. Keep contact
@@ -706,7 +708,6 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
             if(Anchored&&(!SweepToe||!Moving||Moving->Start.Equals(Moving->End))) continue;
             auto* Rigid=Object->GetBodyInstance(NAME_None,true,Hit.GetItemIndex());
             if(!Rigid) continue;
-            const bool FreePad=!Anchored&&!G.Pads[Leg].Support.IsValid();
             bool Rail=FreePad&&Fixture&&Fixture->MountedRail();
             if(FreePad&&Object==Street.FrameTrim) {
                 const auto* Owners=Street.Buildings.Find(Object);
@@ -952,7 +953,7 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                     }
                     WholeSole=MovingFace.Intersect(JointStroke);
                 }
-                if((ToeOnly||Anchored)&&!WholeSole&&!ShinHit) return;
+                if((ToeOnly||Anchored)&&!WholeSole&&!ShinHit&&!FreeShaft) return;
                 if(Post||Rooted) {
                     // Redirect the core first. The ordinary full sole
                     // sweep checks the result against the shaft and
@@ -968,7 +969,18 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                         for(const V& At:Target) Path+=At+Shift;
                     }
                 }
-                if(!WholeSole) {
+                if(FreeShaft) {
+                    // A fallen mast can enter the joint between printed toes.
+                    // Keep the toe impulse, but seat the free ankle on its
+                    // incoming side only when the actual hull contains it.
+                    const V Aim=Frame.InverseTransformPosition(Ankle+Shift);
+                    Chaos::FVec3 Gauge;
+                    if(!Bounds.IsInside(Aim)||Hull.PhiWithNormal(Aim,Gauge)>=0.) return;
+                    From.Reset();To.Reset();
+                    const V Earlier=Before.TransformPosition(G.Pads[Leg].Joint.TransformPositionNoScale(Home));
+                    From.Add(Prior.InverseTransformPosition(Earlier));
+                    To.Add(Aim);
+                } else if(!WholeSole) {
                     const V Centre=Frame.InverseTransformPosition(Pivot+Shift);
                     Chaos::FVec3 Out;
                     const double Gap=Hull.PhiWithNormal(Centre,Out);
@@ -1001,8 +1013,8 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                 if(Moving||PreviousPost||CrawlPier) {
                     // Seat the joint on the actual cut. The subsequent
                     // skin sweep adds the surface clearance once.
-                    Push=Track.HoldPad(Hull,Bounds,From,To,Wall,Deepest,Travel,
-                                       Yielding?0.:FSkinPlane::Clearance,(WholeSole||ShinHit)?ClosingTip:INDEX_NONE);
+                    const double Gap=Yielding?0.:FSkinPlane::Clearance+(FreeShaft?AnkleGauge(G,Home):0.);
+                    Push=Track.HoldPad(Hull,Bounds,From,To,Wall,Deepest,Travel,Gap,(WholeSole||ShinHit)?ClosingTip:INDEX_NONE);
                 } else {
                     if(!HoldSkinPatch(Hull,Bounds,From,To,Wall,Rooted?0.:FSkinPlane::Clearance)) return;
                     for(int j=0;j<To.Num();++j) {
@@ -1146,7 +1158,7 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                     Retreat=Along*FLimbMotion::WireTravel(Shift,Along,Recovery,Retreat.Size());
                     if(Retreat.IsNearlyZero()) return;
                 }
-                if(FreeBlock||ShinHit||CuffHit) {
+                if(FreeBlock||ShinHit||CuffHit||FreeShaft) {
                     // Before rejecting a downward shove, try the nearest
                     // point on the fixed bed along the fragment's tangent.
                     // A vertical pin has no tangent that can pay both.
@@ -1892,6 +1904,85 @@ bool CheckCrawlShin(FStreet& Rig,V Base,bool& HindCuff)
         Foot.SupportMask=0;
         Foot.Plants.Reset();
         Deck->DestroyComponent();
+    }
+    Foot.Hide->SetWorldTransform(Previous);
+    Foot.Body->SetSphereRadius(Radius);
+    return Valid;
+}
+
+// A loose signal arm runs between the printed points of the rear foot.
+// Take the measured transverse closure in the ankle frame. The support
+// and cable controls see the same geometric crossing.
+bool CheckLooseMast(FStreet& Rig,V Base)
+{
+    const auto& Scan=Rig.LoadScan(TEXT("brute"))[0];
+    FCreature Foot;
+    Foot.Body=Rig.Player.Body;
+    Foot.Hide=Rig.Player.Hide;
+    Foot.Mass=32000.f;
+    Foot.Rest=Scan.P;
+    Foot.Pose=Foot.Rest;
+    const auto Previous=Foot.Hide->GetComponentTransform();
+    const float Radius=Foot.Body->GetUnscaledSphereRadius();
+    const double Scale=Foot.FreeRadius();
+    const V Home=Scan.Pads[3];
+    const FTransform Basis(FQuat::Identity,Base-Flat(Home)*Scale,V(Scale));
+    Foot.Body->SetSphereRadius(Foot.FreeRadius());
+    Foot.Hide->SetWorldTransform(Basis);
+    Foot.Pads[3].Joint=FTransform::Identity;
+    const V Ankle=Basis.TransformPosition(Home);
+    bool Valid=true;
+    enum class EArmPass { Free, Cable, End, Short, Planted };
+    for(auto Lane:{EArmPass::Free,EArmPass::Cable,EArmPass::End,EArmPass::Short,EArmPass::Planted}) {
+        ++Rig.Frame;
+        const bool Braced=Lane==EArmPass::Planted,Past=Lane==EArmPass::End;
+        FHitResult Bed;
+        if(Braced) {
+            auto* Deck=Rig.PrepareShape(TEXT("Cube"),TEXT("cement"),Base-Up*5.,V(600.,600.,10.),Rot::ZeroRotator);
+            Rig.Solid(Deck,false);
+            Bed=Rig.Trace(Ankle,Base-Up*5.,0.,Foot.Body);
+            Valid&=Bed.IsValidBlockingHit()&&Bed.GetComponent()==Deck;
+            Foot.Pads[3].Support=Deck;
+            Foot.Pads[3].Instance=Bed.Item;
+            Foot.Pads[3].Local=Deck->GetComponentTransform().InverseTransformPosition(Ankle);
+            Foot.Plants.Add({Deck,Bed.ImpactPoint,Bed.ImpactNormal,9,Bed.Item});
+            Foot.SupportMask|=1<<9;
+        }
+        FPart Arm;
+        Arm.Kind=FPart::Loose;
+        Arm.Finish=Lane==EArmPass::Cable?TEXT("rubber"):TEXT("iron");
+        Arm.Size=V(13.,13.,1002.);
+        Arm.BulkDensity=83./(Arm.Size.X*Arm.Size.Y*Arm.Size.Z);
+        Arm.Angle=FRotationMatrix::MakeFromZ(V::ForwardVector).Rotator();
+        Arm.Center=Ankle+V(Past?501.+AnkleGauge(Foot,Home)+2.:32.,47.,0.);
+        auto* Piece=Rig.Add(Arm);
+        Rig.CaptureRelease(MakeArrayView(&Piece,1));
+        Piece->SetWorldLocation(Arm.Center-V::RightVector*42.,false,nullptr,ETeleportType::TeleportPhysics);
+        Rig.ReadReceivers();
+        const auto& Track=Rig.RigidReceivers.FindChecked(Piece);
+        FSoftTreads Touch;
+        FStreet::FHeelStrike Blow{};
+        const V Hip=Ankle+V::RightVector*Scale;
+        const V Shift=CarryPad(Rig,Foot,Scan,3,Basis,FQuat::Identity,Home,FCollisionQueryParams(),
+            Lane==EArmPass::Short?&Hip:nullptr,Scale,FQuat::Identity,false,Touch,Blow,Bed,1./24.,Braced,nullptr,V::ZeroVector);
+        double Prior=DBL_MAX,Raw=DBL_MAX,Kept=DBL_MAX;
+        VisitContactHulls(Piece->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox&) {
+            Chaos::FVec3 Normal;
+            const V A=Track.Start.InverseTransformPosition(Ankle),B=Frame.InverseTransformPosition(Ankle+Shift);
+            Prior=Hull.PhiWithNormal(A,Normal);
+            Raw=Hull.PhiWithNormal(Frame.InverseTransformPosition(Ankle),Normal);
+            for(int j=0;j<=96;++j)
+                Kept=FMath::Min(Kept,double(Hull.PhiWithNormal(FMath::Lerp(A,B,j/96.),Normal)));
+        });
+        const double Paid=Touch.IsEmpty()?0.:Touch[0].Blocked;
+        UE_LOG(LogTemp,Display,TEXT("Loose mast %d prior %.4f raw %.4f kept %.4f shift %s contacts %d stroke %.4f"),
+            int(Lane),Prior,Raw,Kept,*Shift.ToCompactString(),Touch.Num(),Paid);
+        Valid&=Track.Continuous&&Track.Cable==(Lane==EArmPass::Cable)&&Piece->IsSimulatingPhysics()&&
+            Prior>0.&&Prior<DBL_MAX&&(Past?Raw>0.:Raw< -1.3)&&Blow.Depth==0.&&
+            (Touch.IsEmpty()||(Touch.Num()==1&&Touch[0].Cut==Piece&&Paid>0.&&Paid<=42.001))&&
+            (Lane==EArmPass::Free?Kept>=0.&&Shift.Y<0.&&Shift.Size()<=Foot.PadSpeedLimit()/24.:Shift.IsNearlyZero());
+        Rig.Remove(Piece);
+        if(Braced) Foot.Pads[3].Support->DestroyComponent();
     }
     Foot.Hide->SetWorldTransform(Previous);
     Foot.Body->SetSphereRadius(Radius);
@@ -3721,7 +3812,11 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
         // arch above it is not. Charge the complete free swing from
         // the carried ankle, including the return when the roof leaves.
         // A directed catch or a landing retains its own stroke.
-        const bool RunningSwing=UnloadedStep&&InStride&&SwingPhase&&!Brace&&!Plant&&Hold.CatchShift.IsZero();
+        // A brief gap between prints removes InStride, but the free
+        // diagonal is still swinging over the sampled tread. The
+        // ballistic tuck and impact recoil keep their own motion.
+        const bool BetweenPrints=Airborne&&HasTread&&!Falling&&!FreeHeel&&!G.Preload&&!G.WadeCourse.IsSet();
+        const bool RunningSwing=UnloadedStep&&(InStride||BetweenPrints)&&SwingPhase&&!Brace&&!Plant&&Hold.CatchShift.IsZero();
         // A running step can outlast the ledge. Limit the free stroke
         // through web deployment until a catch or impact redirects it.
         const bool SailRecovery=Unseated&&OffGround&&Glide>0.&&(!Catch||(FreePad&&FreeRebound&&FreeHeel<=0.));

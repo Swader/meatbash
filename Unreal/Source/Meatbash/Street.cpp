@@ -4150,8 +4150,11 @@ TOptional<V> FStreet::FPassage::CrawlPoint(const FStreet& Street,FString* Reason
             // Name only the first direct contact, never a hidden
             // object beyond the corner or an ambiguous initial overlap.
             const auto* Piece=!Turn&&Hit.IsValidBlockingHit()?Street.Parts.Find(Hit.GetComponent()):nullptr;
-            if(Piece) *Reason=FString::Printf(TEXT("BLOCKED BY %s"),StreetLens::PartLabel(*Piece));
-            else *Reason=Turn?TEXT("TURN BLOCKED"):TEXT("PATH BLOCKED");
+            if(Piece) {
+                const TCHAR* Name=StreetLens::PartLabel(*Piece);
+                *Reason=Piece->CanNudge(Hit.GetComponent(),Body.PhysicalMass())?
+                    FString::Printf(TEXT("%s IN PATH"),Name):FString::Printf(TEXT("BLOCKED BY %s"),Name);
+            } else *Reason=Turn?TEXT("TURN BLOCKED"):TEXT("PATH BLOCKED");
         }
         return Hit.bBlockingHit;
     };
