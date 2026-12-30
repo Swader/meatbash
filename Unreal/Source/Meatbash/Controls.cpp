@@ -276,11 +276,29 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         // down the nearer flank as it approaches a wall. Equally close
         // walls cancel. The existing boom sweep still owns clearance.
         FHitResult LeftEdge,RightEdge;
+        double RimSide=0.;
         auto Flank=[&](double Side,FHitResult& Edge) {
             const V From=Root+Up*(.28*R),Out=Right*Side;
-            if(!World->LineTraceSingleByChannel(Edge,From,From+Out*(1.55*R),ECC_Camera,Query)||
-               Edge.bStartPenetrating) return 0.;
-            return (1.-FMath::SmoothStep(1.,1.55,Edge.Distance/R))*FMath::Max(.0,-(Out|Edge.ImpactNormal));
+            if(World->LineTraceSingleByChannel(Edge,From,From+Out*(1.55*R),ECC_Camera,Query))
+                return Edge.bStartPenetrating?0.:(1.-FMath::SmoothStep(1.,1.55,Edge.Distance/R))*FMath::Max(.0,-(Out|Edge.ImpactNormal));
+            // When the wall above a sill is gone, the flank ray can
+            // pass above the last course. Probe the leading shoulder
+            // below that ray as the giant turns into the exposed edge.
+            if(!Player.UsesPads()||View.Pitch>=0.||Strand.Stuck||Strand.Grip>0.||(Player.Facing|Out)<=.48) return 0.;
+            TArray<FHitResult> Lips;
+            World->SweepMultiByChannel(Lips,Root,Root+Player.Facing*(.55*R),FQuat::Identity,
+                ECC_Camera,FCollisionShape::MakeSphere(R),Query,FCollisionResponseParams(ECR_Overlap));
+            double Nearest=DBL_MAX;
+            for(const auto& Hit:Lips) {
+                if(Hit.bStartPenetrating||Hit.Distance>=Nearest||Hit.ImpactPoint.Z<=Root.Z||Hit.ImpactPoint.Z>=From.Z||
+                   (Hit.Normal|Out)>-.48||(Hit.Normal|Dir(View.Vector()))<=0.||!Hit.GetComponent()||
+                   Hit.GetComponent()->GetCollisionResponseToChannel(ECC_Camera)!=ECR_Block) continue;
+                Nearest=Hit.Distance;
+                Edge=Hit;
+            }
+            if(Nearest==DBL_MAX) return 0.;
+            RimSide=Side;
+            return (1.-FMath::SmoothStep(.0,.55,Nearest/R))*-(Out|Edge.Normal);
         };
         const double LeftWall=Flank(-1.,LeftEdge),RightWall=Flank(1.,RightEdge);
         const double Bias=FlankLimit*(RightWall-LeftWall);
@@ -324,7 +342,8 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 FHitResult LipProbe;
                 TOptional<V> LowerBearing;
                 const bool Closing=(Player.Facing|Facade.ImpactNormal)<0.;
-                if(Favoured&&(Closing||Oblique)&&(Facade.ImpactNormal|Dir(View.Vector()))>0.) {
+                if(Favoured&&RimSide*Bias>0.) LipProbe=Facade;
+                else if(Favoured&&(Closing||Oblique)&&(Facade.ImpactNormal|Dir(View.Vector()))>0.) {
                     // A lower ledge can reach the sweep first, while
                     // the upper rim is taking the shoulder. Visit the
                     // camera blockers in order without stopping below it.

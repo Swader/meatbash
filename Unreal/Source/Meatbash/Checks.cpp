@@ -643,6 +643,85 @@ static bool CheckShoulderLag(FStreet& Rig)
     return Valid;
 }
 
+// The remaining 187 x 33 x 13 cm strip can meet a rising shoulder
+// below the eye's wall ray. Approach the observed bottom edge without
+// moving the solved giant or advancing the physics scene.
+static bool CheckGlancingTrim(FStreet& Rig,UPrimitiveComponent* Deck,double Side,int Hz)
+{
+    extern const TCHAR* SkinBlocker(const FCreature&,V,V,double*);
+    auto& G=Rig.Player;
+    const V Root=G.Pos(),Toward(0.,Side,0.);
+    const double R=G.Radius(),Back=4.65*R;
+    const Rot Aim(-28.,-16.*Side,0.);
+    // Use the f145 impulse axis and eye relative to the contact. Leave
+    // .06 radius before impact so the entire camera chord can be tested.
+    const V Out=(-Toward*6798832.53-Up*1071728.70).GetSafeNormal();
+    const V Edge=Root+Toward*(.06*R)-Out*R;
+    auto* Trim=Rig.PrepareShape(TEXT("Cube"),TEXT("cement"),Edge+Toward*16.5+Up*6.5,
+        V(187.,33.,13.),Rot::ZeroRotator);
+    Rig.Solid(Trim,false);
+    const auto Hit=Rig.Trace(Root,Root+Toward*(.14*R),R,G.Body,Deck);
+    const V At=Hit.ImpactPoint,Axis=(Hit.Location-At).GetSafeNormal();
+    const V Start=Edge+V(-2818.20,-Side*484.69,1268.38);
+    const V Vertical=Aim.RotateVector(Up),Right=Up^Dir(Aim.Vector());
+    const V Wide=StreetLens::Eye(Root,R,Aim,Back,-1.32*Side)-Vertical*((.17+.88*Vertical.Z)*R);
+    TGuardValue<Rot> Input(Rig.View,Aim),Sight(Rig.Lens,Aim);
+    TGuardValue<V> Place(Rig.Camera,Start),Facing(G.Facing,Toward);
+    TGuardValue<double> Full(Rig.ArmFraction,1.),TrimAngle(Rig.OrbitTrim,0.);
+    FCollisionQueryParams Query;
+    Query.AddIgnoredComponent(G.Body);
+    const auto Gauge=FCollisionShape::MakeSphere(StreetLens::ProbeRadius(R));
+    const V Pivot=StreetLens::Shoulder(Root,R);
+    auto Lane=[&](V A,V B) {
+        return !Rig.World->SweepTestByChannel(A,B,FQuat::Identity,ECC_Camera,Gauge,Query);
+    };
+    auto Safe=[&](V From,V Eye) {
+        const V Core=Aim.UnrotateVector(Root-Eye);
+        return Lane(From,Eye)&&Lane(Pivot,Eye)&&StreetLens::CoreFits(Core,R,StreetLens::OrbitFOV(Core,R))&&
+            V::Dist(From,Eye)*Hz<.23*24.*R&&FMath::Abs((Eye-From)|Right)*Hz<=4.801*R;
+    };
+    auto Angle=[&](V Eye) {return (Eye-At).GetSafeNormal()|Axis;};
+    auto Seen=[&](V Eye) {
+        const V Point=At+Axis*2.,Ray=Aim.UnrotateVector(Point-Eye);
+        return FMath::Abs(Ray.Y)<.70*Ray.X&&FMath::Abs(Ray.Z)<.39*Ray.X&&
+            FMath::PointDistToSegment(Root,Eye,At)>R&&!Rig.Trace(Eye,Point,0.,G.Body).bBlockingHit&&
+            !SkinBlocker(G,Eye,Point,nullptr);
+    };
+    const V High=Root+Up*(.28*R);
+    const bool Loaded=Hit.IsValidBlockingHit()&&Hit.GetComponent()==Trim&&At.Equals(Edge,1.)&&
+        Hit.Location.Equals(Root+Toward*(.06*R),1.)&&
+        (Axis|Out)>.999&&Angle(Start)>.08&&Angle(Start)<.10&&
+        !Rig.World->LineTraceTestByChannel(High,High+Right*(Side*1.55*R),ECC_Camera,Query);
+    // Prove the alternative before requiring it. Allow two 24 Hz
+    // frames to recover and check the remainder of the quarter second.
+    const int Steps=Hz/12;
+    bool Path=Lane(Pivot,Start)&&Seen(Start)&&Angle(Wide)>.11;
+    V Prior=Start;
+    for(int k=1;k<=Steps;++k) {
+        const V Next=FMath::Lerp(Start,Wide,double(k)/Steps);
+        Path&=Safe(Prior,Next)&&Seen(Next);
+        Prior=Next;
+    }
+    bool Kept=true,Visible=true;
+    double Worst=1.,Peak=0.;
+    for(int k=1;k<=Hz/4;++k) {
+        const V Before=Rig.Camera;
+        Rig.OrbitCamera(1.f/Hz,Back,V::ZeroVector);
+        Peak=FMath::Max(Peak,V::Dist(Before,Rig.Camera)*Hz/R);
+        Kept&=Safe(Before,Rig.Camera)&&Rig.View.Equals(Aim,.0001)&&Rig.Lens.Equals(Aim,.0001);
+        if(k>=Steps) {
+            Visible&=Seen(Rig.Camera);
+            Worst=FMath::Min(Worst,Angle(Rig.Camera));
+        }
+    }
+    const auto Focus=Rig.Trace(Rig.Camera,Rig.Camera+Rig.Lens.Vector()*12000.,0.,G.Body);
+    Kept&=Focus.bBlockingHit&&Rig.SightAim(Root).Equals((Focus.ImpactPoint-Root).GetSafeNormal(),.001);
+    UE_LOG(LogTemp,Display,TEXT("Glancing trim %d Hz side %.0f hit %d path %d angle %.5f wide %.5f worst %.5f shown %d safe %d peak %.3f"),
+        Hz,Side,int(Loaded),int(Path),Angle(Start),Angle(Wide),Worst,int(Visible),int(Kept),Peak);
+    Trim->DestroyComponent();
+    return Loaded&&Path&&Kept&&Visible&&Worst>=.10;
+}
+
 // A casing that leaves its wall stops blocking the boom. The grille
 // still moves with the released bracket, independently of the old hit.
 static bool CheckCoilOrbit(FStreet& Rig,int Hz)
@@ -5722,6 +5801,54 @@ void FStreet::Verify(bool Write)
             UE_LOG(LogTemp,Display,TEXT("Ground powder dry %.5f saturated %.5f"),DryPowder,DrenchedPowder);
             Require(DrenchedPowder>0.&&DrenchedPowder<DryPowder,
                 TEXT("A saturated road retains the fresh fracture aerosol without supplying loose street powder"));
+        }
+        {
+            // The same impulse from the end or side of the shop post
+            // and a plate of equal mass. At this pressure the three
+            // launch discs fit between their angular bisectors.
+            FHitResult DustBed;
+            DustBed.Component=Asphalt;
+            DustBed.Normal=DustBed.ImpactNormal=Up;
+            DustBed.Location=DustBed.ImpactPoint=V::ZeroVector;
+            for(int PostLanding=0;PostLanding<3;++PostLanding) {
+                auto PostRig=MakeUnique<FStreet>(Pawn);
+                PostRig->Materials=Materials;
+                PostRig->Tune=Tune;
+                PostRig->Asphalt=Asphalt;
+                PostRig->Wet=0.f;
+                FPart Fallen;
+                Fallen.Kind=FPart::Loose; Fallen.Finish=TEXT("cement");
+                Fallen.Size=PostLanding==2?V(224.,224.,8.375):V(56.,56.,134.);
+                Fallen.Center=DustBed.ImpactPoint+Up*(PostLanding==1?28.:.5*Fallen.Size.Z);
+                auto* FallenBody=PostRig->Add(Fallen);
+                // The live body has turned since it left its socket.
+                FallenBody->SetWorldRotation(Rot(PostLanding==1?90.:0.,37.,0.),false,nullptr,ETeleportType::TeleportPhysics);
+                constexpr double Shock=362674.88;
+                PostRig->DustNoise.Initialize(4613);
+                PostRig->DustFront(DustBed.ImpactPoint,Shock,FallenBody->GetMass());
+                auto FreeRing=MoveTemp(PostRig->Plumes);
+                PostRig->DustNoise.Initialize(4613);
+                PostRig->Contacts.Add({FallenBody,DustBed,Up*Shock,549.69});
+                PostRig->ProcessContacts(1.f/24.f);
+                double FullArea=0.,Pickup=0.;
+                for(const auto& P:FreeRing) FullArea+=UE_DOUBLE_PI*FMath::Square(.205*P.Radius);
+                int Launched=0;
+                bool SamePressure=FreeRing.Num()==3&&FMath::Abs(FallenBody->GetMass()-672.3584)<.02;
+                for(const auto& P:PostRig->Plumes) if(P.Surge>0.f) {
+                    Pickup+=UE_DOUBLE_PI*FMath::Square(.205*P.Radius);
+                    SamePressure&=FreeRing.IsValidIndex(Launched)&&P.Velocity.Equals(FreeRing[Launched].Velocity,.001)&&
+                        P.Surge==FreeRing[Launched].Surge&&P.Grains==FreeRing[Launched].Grains;
+                    ++Launched;
+                }
+                const double Face=PostLanding==0?56.*56.:PostLanding==1?56.*134.:224.*224.;
+                UE_LOG(LogTemp,Display,TEXT("Post pickup %d jets %d bed %.2f face %.2f free %.2f pressure %d"),
+                    PostLanding,Launched,Pickup,Face,FullArea,int(SamePressure));
+                Require(SamePressure&&Launched==3&&FullArea>56.*134.&&FullArea<224.*224.&&
+                    FMath::Abs(Pickup-FMath::Min(Face,FullArea))<.1,
+                    TEXT("Bed jets launch from the falling section's live footprint and keep the pressure of the arrest"));
+                PostRig->Remove(FallenBody);
+                for(auto* PoolMesh:PostRig->ChipPools) if(PoolMesh) PoolMesh->DestroyComponent();
+            }
         }
         {
             // The first shop post drove a partial pressure front. Compare
@@ -17118,6 +17245,9 @@ void FStreet::Verify(bool Write)
                     if(StandingKg==32000.f)
                         Require(CheckTitanLanding(*this,BearingDeck),
                             TEXT("A giant can see the loaded sill past the end of the fire escape at unchanged aim"));
+                    if(StandingKg==32000.f) for(double TrimSide:{-1.,1.}) for(int TrimHz:{24,60})
+                        Require(CheckGlancingTrim(*this,BearingDeck,TrimSide,TrimHz),
+                            TEXT("A lone course keeps a visible shoulder contact through a swept, aimed orbit"));
                     // The last planted forepaw lies just inside the projected
                     // shoulder. A narrow roof can block the lower sightline
                     // without touching the camera boom itself.
@@ -18974,6 +19104,71 @@ void FStreet::Verify(bool Write)
                 for(auto* Member:{HeelCoast.Hide,HeelCoast.Legs,HeelCoast.Ribbons,HeelCoast.Tendon,HeelCoast.Fibres})
                     if(Member) Member->DestroyComponent();
                 HeelCoast.Body->DestroyComponent();
+            }
+            // Same free heel, print, speed and road. Match the return
+            // phase at release and the spring state supplied by Move.
+            // The core has already travelled the first slice when the
+            // ankle picks a point and spends that slice of its clock.
+            {
+                V CruiseGoal=V::ZeroVector;
+                for(int CruiseHz:{24,60,120}) {
+                    FCreature ShuttleRig;
+                    ShuttleRig.Mass=100.f;
+                    const double CruiseSize=ShuttleRig.FreeRadius();
+                    const float CruiseDt=1.f/CruiseHz;
+                    Spawn(ShuttleRig,DeckTop+Up*CruiseSize,0);
+                    Animate(ShuttleRig,CruiseDt);
+                    const auto& CruisePad=ShuttleRig.Pads[3];
+                    const V CruiseStart=ShuttleRig.Feet[9],CruiseSpeed=ShuttleRig.Facing*(4.4*CruiseSize);
+                    const auto* CruiseSeat=ShuttleRig.Plants.FindByPredicate([&](const FCreature::FPlant& Foot) {
+                        return Foot.Index==9&&Foot.Floor.Get()==BearingDeck;
+                    });
+                    const bool CruiseFree=CruiseSeat&&CruiseSeat->NormalForce==0.&&CruisePad.Support.Get()==BearingDeck;
+                    ShuttleRig.LandingLoad=.37f;
+                    ShuttleRig.Balance(.3f);
+                    ShuttleRig.LandingLoad=0.f;
+                    ShuttleRig.Balance(.26f);
+                    ShuttleRig.LastSpeed=CruiseSpeed;
+                    ShuttleRig.Body->SetPhysicsLinearVelocity(CruiseSpeed);
+                    ShuttleRig.Phase=float(1.16*UE_DOUBLE_PI/2.35-CruiseSpeed.Size()*CruiseDt/CruiseSize);
+                    ShuttleRig.Body->SetWorldLocation(ShuttleRig.Pos()+CruiseSpeed*CruiseDt,false,nullptr,ETeleportType::TeleportPhysics);
+                    Animate(ShuttleRig,CruiseDt,CruiseDt);
+                    const V CruiseLead=CruisePad.Release+CruisePad.CatchShift;
+                    if(CruiseHz==24) CruiseGoal=CruiseLead;
+                    const float CruiseSpan=FCreature::FPad::Duration(3);
+                    const bool CruiseCast=CruisePad.Release.Equals(CruiseStart,.01)&&!CruisePad.Support.IsValid()&&
+                        FMath::IsNearlyEqual(CruisePad.StepTime,CruiseSpan-CruiseDt)&&
+                        (CruisePad.CatchShift|ShuttleRig.Facing)>CruiseSpan*CruiseSpeed.Size();
+                    const auto& CruiseScan=LoadScan(ShuttleRig.Anatomy)[0];
+                    double CruisePeak=-DBL_MAX,CruiseDrop=0.;
+                    int CruisePoints=0;
+                    for(int Tick=1;Tick<=FMath::CeilToInt(CruiseSpan/CruiseDt);++Tick) {
+                        double CruiseThigh=0.;
+                        CruisePoints=0;
+                        for(int v=0;v<CruiseScan.P.Num();++v) {
+                            if(CruiseScan.Bones[v].B!=10||CruiseScan.Weights[v].B<128||CruiseScan.P[v].Z<.75) continue;
+                            CruiseThigh+=ShuttleRig.Hide->GetComponentTransform().TransformPosition(ShuttleRig.Pose[v]).Z;
+                            ++CruisePoints;
+                        }
+                        CruiseThigh/=FMath::Max(1,CruisePoints);
+                        if(CruisePad.Support.IsValid()||CruisePad.StepTime<=0.f) break;
+                        CruisePeak=FMath::Max(CruisePeak,CruiseThigh);
+                        CruiseDrop=FMath::Max(CruiseDrop,CruisePeak-CruiseThigh);
+                        ShuttleRig.Body->SetWorldLocation(ShuttleRig.Pos()+CruiseSpeed*CruiseDt,false,nullptr,ETeleportType::TeleportPhysics);
+                        Animate(ShuttleRig,CruiseDt);
+                    }
+                    const bool CruiseDown=CruisePad.Support.Get()==BearingDeck;
+                    UE_LOG(LogTemp,Display,TEXT("Hock lead %d ready %d cast %d down %d shift %.4f spread %.4f miss %.4f free thigh %.4f cm"),
+                        CruiseHz,int(CruiseFree),int(CruiseCast),int(CruiseDown),V::Dist2D(CruiseLead,CruiseStart),
+                        V::Dist2D(CruiseLead,CruiseGoal),V::Dist2D(CruiseLead,ShuttleRig.Feet[9]),CruiseDrop);
+                    Require(CruiseFree&&CruiseCast&&CruisePoints>0&&CruiseDown&&V::Dist2D(CruiseLead,ShuttleRig.Feet[9])<.1,
+                        TEXT("The free rear step leaves a real tread and reaches its intended road print on the running clock"));
+                    Require(V::Dist2D(CruiseLead,CruiseGoal)<.1,
+                        TEXT("A returning heel at the same stride phase does not get another tick of travel ahead of the moving hip"));
+                    for(auto* Member:{ShuttleRig.Hide,ShuttleRig.Legs,ShuttleRig.Ribbons,ShuttleRig.Tendon,ShuttleRig.Fibres})
+                        if(Member) Member->DestroyComponent();
+                    ShuttleRig.Body->DestroyComponent();
+                }
             }
             // A crosswise landing can carry the hip past the free
             // foot's spread limit while the other heel is in flight.
@@ -33931,6 +34126,19 @@ void FStreet::Verify(bool Write)
                         const double WideStart=Web.Opening;
                         Membrane(FInputFrame{},BraceDt,true);
                         const double WideRate=(WideStart-Web.Opening)/BraceDt;
+                        // From equal payout and a single loaded wrist, the two
+                        // ribs share the same stroke. Neither tendon can stop.
+                        const double TuckAdvance=WideStart-Web.Opening;
+                        const double HeldDraw=WideStart-Web.Extension[WristSide];
+                        const double FreeAdvance=WideStart-Web.Extension[1-WristSide];
+                        UE_LOG(LogTemp,Display,TEXT("First tuck %d Hz side %d start %.6f draw %.6f common %.6f other %.6f"),
+                            BraceHz,WristSide,WideStart,HeldDraw,TuckAdvance,FreeAdvance);
+                        Require(FMath::Abs(RestingWeb->Extension[0]-WideStart)<1.e-6&&
+                            FMath::Abs(RestingWeb->Extension[1]-WideStart)<1.e-6&&
+                            HeldDraw>0.&&HeldDraw<TuckAdvance&&TuckAdvance<FreeAdvance&&
+                            FreeAdvance<=FWeb::ReelRate*BraceDt+1.e-6&&
+                            FMath::Abs(HeldDraw+FreeAdvance-2.*TuckAdvance)<1.e-6,
+                            TEXT("A planted wrist still takes in its first share while the free wrist gathers the balance"));
                         for(int Step=1;Step<BraceHz/12;++Step) Membrane(FInputFrame{},BraceDt,true);
                         const double TightStart=Web.Opening;
                         Membrane(FInputFrame{},BraceDt,true);
@@ -34015,6 +34223,25 @@ void FStreet::Verify(bool Write)
                                 if(Tick&&Web.Opening>0.f)
                                     PeakTip=FMath::Max(PeakTip,V::Dist(LastTip[SideId],LocalTip)/(TuckR*BraceDt));
                                 LastTip[SideId]=LocalTip;
+                                // Sample the same dorsal vertices at equal times in all three runs.
+                                if(Tick==BraceHz/12||Tick==BraceHz/6||!Web.Opening) {
+                                    const double TuckCm=TuckSeat.GetScale3D().X,TuckSign=SideId?1.:-1.;
+                                    double TuckOuter=-DBL_MAX,TuckCeiling=-DBL_MAX;
+                                    int TuckAbove=0,TuckNodes=0;
+                                    for(int Id=0;Id<TuckScan.P.Num();++Id) {
+                                        const V& Site=TuckScan.P[Id];
+                                        if(Site.X>.69||Site.Z<1.17||Site.Y*TuckSign<.2) continue;
+                                        const V Live=Player.Pose[Id]*TuckCm;
+                                        TuckOuter=FMath::Max(TuckOuter,Live.Y*TuckSign);
+                                        TuckCeiling=FMath::Max(TuckCeiling,Live.Z);
+                                        TuckAbove+=int(Live.Y*TuckSign>TuckR);
+                                        ++TuckNodes;
+                                    }
+                                    TuckFinite&=TuckNodes>0&&FMath::IsFinite(TuckOuter)&&FMath::IsFinite(TuckCeiling);
+                                    UE_LOG(LogTemp,Display,TEXT("Tuck fan %d Hz loaded %d turn %d tick %d side %d open %.5f ext %.5f outer %.2f peak %.2f beyond %d of %d"),
+                                        BraceHz,TuckSide,int(Pivoting),Tick,SideId,double(Web.Opening),Web.Opening?Web.Extension[SideId]:0.,
+                                        TuckOuter,TuckCeiling,TuckAbove,TuckNodes);
+                                }
                             }
                             if(Tick) for(int Id=0;Id<TuckLast.Num();++Id) {
                                 const V& Site=TuckScan.P[Id];
@@ -49371,6 +49598,41 @@ void FStreet::Verify(bool Write)
                     UE_LOG(LogTemp,Display,TEXT("Awning rims %d cut %d clear %d safe %d lane %.2f actual %.2f %.2f boom %.2f"),
                         FringeBeat,int(FringeClipped),int(FringeClear),int(FringeSafe),FringeRoom,LiveRims.X-AwnR,LiveRims.Y-FringeRadius,
                         V::Dist(FringeCore,AwnRig->Camera));
+                    if(FringeBeat!=3) continue;
+
+                    // Leave both bodies, the published hide and lock input still.
+                    // The lane that reached both full rims can stay there unchanged.
+                    const bool FringePark=FringeClear&&FringeRoom>=0.&&
+                        !World->OverlapBlockingTestByChannel(FringeLane,FQuat::Identity,ECC_Camera,AwnBall,AwnRay);
+                    int FringeSign=0,FringeRun=0,FringePeak=0;
+                    bool FringeOpen=true;
+                    double FringeSpare=FringeLeft;
+                    // As in CheckStride, allow an impact, rebound and settle.
+                    // The native eye positions do not have the film log's rounding.
+                    const double FringeRapid=.5*StreetLens::OrbitStep(88.,AwnDt)+.01;
+                    for(int FringeRest=1;FringeRest<=12;++FringeRest) {
+                        const V FringePrior=AwnRig->Camera;
+                        AwnRig->OrbitCamera(AwnDt,539.,V::ZeroVector);
+                        const V FringeAt=AwnRig->Camera;
+                        const double FringeBoom=V::Distance(FringeCore,FringeAt);
+                        const double FringeDelta=FringeBoom-V::Distance(FringeCore,FringePrior);
+                        const int FringeSide=FMath::Abs(FringeDelta)>FringeRapid?(FringeDelta>0.?1:-1):0;
+                        FringeRun=!FringeSide?0:FringeSide==-FringeSign?FringeRun+1:1;
+                        FringeSign=FringeSide;
+                        FringePeak=FMath::Max(FringePeak,FringeRun);
+                        const auto FringeEdges=FringeDistances(FringeAt,AwnRig->Lens);
+                        FringeSpare=FMath::Min3(FringeSpare,FringeEdges.X-AwnR,FringeEdges.Y-FringeRadius);
+                        FringeOpen&=FringeChord(FringePrior,FringeAt)&&V::Dist(FringePrior,FringeAt)<=AwnStep+.01&&
+                            !World->OverlapBlockingTestByChannel(FringeAt,FQuat::Identity,ECC_Camera,AwnBall,AwnRay)&&
+                            AwnRig->Targeting()&&AwnRig->View.Equals(FringeLook,.001);
+                        UE_LOG(LogTemp,Display,TEXT("Awning hold %d lane %d clear %d boom %.2f delta %.2f run %d rims %.2f %.2f pitch %.3f eye %s"),
+                            FringeRest,int(FringePark),int(FringeOpen),FringeBoom,FringeDelta,FringeRun,
+                            FringeEdges.X-AwnR,FringeEdges.Y-FringeRadius,AwnRig->Lens.Pitch,*(FringeAt-AwnBase).ToCompactString());
+                    }
+                    Require(FringePark&&FringeOpen&&FringeSpare>=0.,
+                        TEXT("The stationary lock retains both recovered core rims on a clear swept path under the canopy"));
+                    Require(FringePeak<4,
+                        TEXT("A stationary lock under the canopy avoids two rapid back-and-forth cycles of the boom"));
                 }
                 Require(FringeClipped&&FringeClear&&FringeRoom>=0.&&FringeSafe&&FringeLeft>=0.,
                     TEXT("The lock recovers both vertical core rims when three clear steps fit under the canopy"));

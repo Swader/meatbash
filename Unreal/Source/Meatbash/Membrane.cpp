@@ -1133,7 +1133,8 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
     // shortens. Use the tangent angle from the paid tip to the socket.
     // Only resistance on a bearing pad is amplified by the wrap.
     const double WrapAngle=FMath::Asin(1./(FWeb::RibLength*Lever));
-    const double ReelDrag=(Bearing[0]+Bearing[1])*FMath::Exp(.61*WrapAngle);
+    const double WrapGain=FMath::Exp(.61*WrapAngle);
+    const double ReelDrag=(Bearing[0]+Bearing[1])*WrapGain;
     const float TakeUpRate=FWeb::ReelRate/(1.f+2.f*float(ReelDrag/Lever));
     const float BeforeReel=Web.Opening;
     Web.Opening=FMath::FInterpConstantTo(Web.Opening,Open?1.f:0.f,Open?Dt:ReelDt,Open?3.7f:TakeUpRate);
@@ -1157,6 +1158,11 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
     // throughout this step. The hold curve is concave in opening.
     const double ReelBudget=FWeb::ReelRate*ReelDt;
     if(!Open) {
+        // Split the fraction of free speed lost to the loaded sockets.
+        // Their shares sum to 1 - TakeUpRate/ReelRate. Wind acts on
+        // the exposed sheet after the tendon turns over the shoulder.
+        const double RibShare=2.*WrapGain/(Lever+2.*ReelDrag);
+        for(double& Reaction:Bearing) Reaction*=RibShare;
         // The wrist already supports the weight of the exposed sheet.
         // A breeze below that preload bends the fabric but cannot stall
         // the tendon. Stronger crossflow spends the remaining slack on
@@ -1330,11 +1336,20 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
         // other wrist folds. Allow the tendon to yield, never pay out
         // new length on impact. The allowance vanishes at full tuck.
         const double Room=HoldShare*OpenArea*(1.-OpenArea);
-        const double Hold=FMath::Min(FMath::Max(.0,Stroke-OpenArea),Room*Bearing[w]);
+        double Hold=FMath::Min(FMath::Max(.0,Stroke-OpenArea),Room*Bearing[w]);
         // A compressed shoulder slows the common root. A wrist on
         // the other side can still gather its own share of the fold.
         // Equal pressures cancel and neither side can overrun its reel.
-        const double Lead=Room*FMath::Max(.0,Bearing[1-w]-Bearing[w]);
+        const double LeadShare=FMath::Max(.0,Bearing[1-w]-Bearing[w]);
+        double Lead=Room*LeadShare;
+        if(ReelDrag>0.) {
+            // Start from the offset already wound onto this rib. Transfer
+            // only its share of the stroke actually taken in this step.
+            const double Gathered=BeforeReel-OpenArea;
+            const double OffsetDraw=Stroke-BeforeReel;
+            Hold=FMath::Min(Hold,FMath::Max(.0,OffsetDraw+Gathered*Bearing[w]));
+            Lead=FMath::Min(Lead,FMath::Max(.0,Gathered*LeadShare-OffsetDraw));
+        }
         // At short time steps a lifted wrist can still overhang the
         // previous opening. Take up its slack without reopening the back.
         const double Paid=Open?OpenArea:FMath::Max(OpenArea+Hold-Lead,Stroke-ReelBudget);

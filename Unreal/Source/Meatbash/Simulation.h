@@ -2394,8 +2394,8 @@ struct FStreet
     void BreakRoad(const FPart& Bed,V At,V Kick,double WorkJ,UPrimitiveComponent* RoadReceiver,int Tile=INDEX_NONE);
     void ExposeSubgrade(int Tile);
     TArray<FTransform> StripSurface(V At,double Extent);
-    void ImpactFront(V At,double Momentum,double Down,double Mass);
-    void DustFront(V At,double Momentum,double Mass);
+    void ImpactFront(V At,double Momentum,double Down,double Mass,double DriverArea);
+    void DustFront(V At,double Momentum,double Mass,double DriverArea=DBL_MAX);
     void BuildCity();
     void StockShops();
     // Each packed product retains its pose on the fixture until its

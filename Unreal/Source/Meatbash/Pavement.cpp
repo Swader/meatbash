@@ -178,7 +178,7 @@ TArray<FTransform> FStreet::StripSurface(V At,double Extent)
     return Unseated;
 }
 
-void FStreet::ImpactFront(V At,double Momentum,double Down,double Mass)
+void FStreet::ImpactFront(V At,double Momentum,double Down,double Mass,double DriverArea)
 {
     const double Strength=FMath::Clamp(Momentum/2600000.,.03,1.);
     for(auto* Hull:Vehicles) {
@@ -188,10 +188,10 @@ void FStreet::ImpactFront(V At,double Momentum,double Down,double Mass)
         V Push=(Dir(Delta)+Up*.39)*Strength*Reach*146;
         Hull->AddImpulseAtLocation(Push*Hull->GetMass(),Hull->GetComponentLocation()-Up*55);
     }
-    DustFront(At,Momentum*FMath::Max(0.,Down),Mass);
+    DustFront(At,Momentum*FMath::Max(0.,Down),Mass,DriverArea);
 }
 
-void FStreet::DustFront(V At,double Momentum,double Mass)
+void FStreet::DustFront(V At,double Momentum,double Mass,double DriverArea)
 {
     // Fast ground flow followed by a rising, slower roll of mortar.
     const double Strength=FMath::Clamp(Momentum/(100000.*Tune.SurgeImpulse),0.,1.);
@@ -254,6 +254,11 @@ void FStreet::DustFront(V At,double Momentum,double Mass)
     }
     const double Requested=UE_DOUBLE_PI*(Surge*JetR*JetR+RollPower*CapR*CapR);
     const double BedShare=FMath::Clamp((Surge*JetArea+RollPower*CoreArea)/Requested,0.,1.);
+    // Air spreads beyond the driver after launch. Only the bed under
+    // the falling section feeds the initial ring. Scale its arms and
+    // widths together so each lobe keeps the same share of fresh bed.
+    const double RingArea=Sectors*(JetArea+CoreArea);
+    const double ScaleAtBed=DriverArea<RingArea?FMath::Sqrt(DriverArea/RingArea):1.;
     // Impulse drives the spreading sheet. Limit the initial height
     // and upward speed by the specific energy of the normal arrest.
     // A slow heavy deck can push a wide sheet along the road without
@@ -272,9 +277,9 @@ void FStreet::DustFront(V At,double Momentum,double Mass)
         const double Angle=Phase+2.*PI*i/Count+DustNoise.FRandRange(-.19,.19);
         const V Ray(FMath::Cos(Angle),FMath::Sin(Angle),0.);
         const V Front=Ray*DustNoise.FRandRange(.82,1.11)*(563.+826.*Strength);
-        Plume(At+Ray*JetArm+Up*Nose.X,Front+Up*Nose.Y,JetSize*SectorScale,Surge,JetFines,FPlume::Mortar,BedShare);
-        if(Excess>0.) Plume(At+Ray*CapArm+Up*Cap.X,Front*(.72*Spread)+Up*Cap.Y,
-            CapSize*SectorScale,RollPower,RollFines,FPlume::Mortar,BedShare);
+        Plume(At+Ray*(JetArm*ScaleAtBed)+Up*Nose.X,Front+Up*Nose.Y,JetSize*SectorScale*ScaleAtBed,Surge,JetFines,FPlume::Mortar,BedShare);
+        if(Excess>0.) Plume(At+Ray*(CapArm*ScaleAtBed)+Up*Cap.X,Front*(.72*Spread)+Up*Cap.Y,
+            CapSize*SectorScale*ScaleAtBed,RollPower,RollFines,FPlume::Mortar,BedShare);
     }
     if(Review&&Demolition) UE_LOG(LogTemp,Display,TEXT("Ground front at %.2f kNs %.2f %s"),
         Time,Momentum*.00001,*At.ToCompactString());

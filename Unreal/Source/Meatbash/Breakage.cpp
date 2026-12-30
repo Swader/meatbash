@@ -5400,6 +5400,13 @@ void FStreet::ProcessContacts(float Dt)
            Kg>185.&&J.SizeSquared()*.00005>23000.*Kg&&V::DistSquared2D(H.ImpactPoint,FallCenter)<1900.*1900.) {
             FallUntil=FMath::Max(FallUntil,FMath::Min(FallStart+6.25f,Time+.89f));
         }
+        // Project the live section on the road. Its enclosing box gives
+        // an upper bound even for a chipped slab or a curved shell.
+        auto BedProjection=[&]() {
+            const V Axis=M->GetComponentQuat().UnrotateVector(Up).GetAbs();
+            const V Span=M->CalcBounds(FTransform::Identity).BoxExtent*M->GetComponentScale().GetAbs()*2.;
+            return Axis.X*Span.Y*Span.Z+Axis.Y*Span.Z*Span.X+Axis.Z*Span.X*Span.Y;
+        };
         if(Part&&Part->Kind==FPart::FallingSpan) {
             // Several contacts across a long span share its stopping impulse.
             // Account for their combined effect, including leverage at the ends.
@@ -5424,7 +5431,7 @@ void FStreet::ProcessContacts(float Dt)
                     Eject(H.ImpactPoint+H.ImpactNormal*5+Up*17,SprayOut*.71,24,Part->Spall());
                 }
                 if(H.ImpactPoint.Z<122&&J.Size()>425000) {
-                    ImpactFront(H.ImpactPoint,J.Size(),H.ImpactNormal.Z,Kg);
+                    ImpactFront(H.ImpactPoint,J.Size(),H.ImpactNormal.Z,Kg,BedProjection());
                     if(H.GetComponent()==Asphalt&&J.Size()>1490000)
                         Crater(H.Item,H.ImpactPoint,FallingSpeed,FMath::Min(49400.,.00005*FMath::Abs(J|H.ImpactNormal)*Approach));
                 }
@@ -5508,7 +5515,7 @@ void FStreet::ProcessContacts(float Dt)
         const bool HardLanding=!LaterBlow&&Part&&Part->Kind==FPart::Loose&&Joules>=3800.;
         const bool Underwater=HardLanding&&FloodedImpact(Bursts,H.ImpactPoint);
         if(HardLanding&&!Underwater) {
-            if(PavementHit&&H.ImpactPoint.Z<122.) DustFront(H.ImpactPoint,J.Size()*FMath::Max(0.,H.ImpactNormal.Z),Kg);
+            if(PavementHit&&H.ImpactPoint.Z<122.) DustFront(H.ImpactPoint,J.Size()*FMath::Max(0.,H.ImpactNormal.Z),Kg,BedProjection());
             // A second floor lands on the first, which can completely
             // cover the road. Only the falling side of this contact
             // drives the dust, otherwise the pair vents twice.
@@ -5525,7 +5532,7 @@ void FStreet::ProcessContacts(float Dt)
                 const double Backing=1./(1.+FMath::Square(Down/169.));
                 const double Gap=FMath::Max(0.,H.ImpactPoint.Z-24.);
                 const double Reach=(1.-FMath::SmoothStep(122.,336.,H.ImpactPoint.Z))/(1.+FMath::Square(Gap/97.));
-                DustFront(H.ImpactPoint,J.Size()*H.ImpactNormal.Z*Reach*Backing,Kg);
+                DustFront(H.ImpactPoint,J.Size()*H.ImpactNormal.Z*Reach*Backing,Kg,BedProjection());
             }
         }
         // Fracture the travelling object and retain the other half of

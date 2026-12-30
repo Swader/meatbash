@@ -3214,7 +3214,11 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             // recovery. The rear of the pad accepts the initial weight.
             const V Coast=Flat(Relative)*(.5*FCreature::FPad::Duration(i^1));
             const V AcrossPad=Coast.GetClampedToMaxSize(PadReach(-Coast.GetSafeNormal()));
-            const V Intercept=Velocity*FCreature::FPad::Duration(i)+AcrossPad;
+            // The target already moved with the hip this tick. The free
+            // step spends that tick below. A loaded print instead has
+            // its own braking time and can release after the swing solve.
+            const float LandingLead=FCreature::FPad::Duration(i);
+            const V Intercept=Velocity*(PaidTread?LandingLead:FMath::Max(0.f,LandingLead-Dt))+AcrossPad;
             Hold.CatchShift=Flat(Target-Hold.Release)+Intercept.GetClampedToMaxSize(G.Radius()*1.04);
             Hold.StartStep(i,PaidTread?Street.Tune.Gravity:0.);
         };

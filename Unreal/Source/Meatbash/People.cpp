@@ -711,9 +711,18 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
             // The untucked panel spans both thighs. Transfer the outer
             // cloth's leg weight to the pelvis, from the trouser surface
             // to the back of the jacket. The hem can still swing below.
-            if(!H.Down&&Hem>0.&&(Joint[k]==1||Joint[k]==5)&&Rest.X<-.075&&Rest.Z>Hem-.008) {
-                const double Drape=Weight[k]*FMath::SmoothStep(.075,.115,-Rest.X)*
-                    FMath::SmoothStep(Hem-.008,Hem+.001,Rest.Z);
+            if(!H.Down&&Hem>0.&&(Joint[k]==1||Joint[k]==5)&&Rest.X<.02&&Rest.Z>Hem-.008) {
+                // Wrap the rear support around the hip to the side pleat.
+                // At the hip centre the trouser depth is .075. At the side
+                // it is the distance from that socket to the trouser edge.
+                const double Width=FMath::Abs(Rest.Y);
+                const double Flank=FMath::Max(0.,Width-Joints[5].Y)*(.075/(TrouserEdge-Joints[5].Y))*
+                    FMath::SmoothStep(-.02,.02,-Rest.X);
+                const double Depth=FMath::Sqrt(Rest.X*Rest.X+Flank*Flank);
+                // The low corner past the trouser edge is already loose.
+                const double Overhang=FMath::Max(0.,Width-TrouserEdge);
+                const double Drape=Weight[k]*FMath::SmoothStep(.075,.115,Depth)*
+                    FMath::SmoothStep(Hem-.008,Hem+.001,Rest.Z+Overhang);
                 const auto& Thigh=Pose[Joint[k]];
                 Vertex+=(Pelvis.TransformPosition(Rest)-Thigh.TransformPosition(Rest))*Drape;
                 Normal+=(Pelvis.TransformVector(Shade)-Thigh.TransformVector(Shade))*Drape;
@@ -4713,10 +4722,28 @@ bool FStreet::CheckSprint()
             HipPose[Thigh]=FTransform(Swing,Joints[Thigh]-Swing.RotateVector(Joints[Thigh]));
         }
         Deform(Runner,Coat,HipPose,Lane->Time,Lane->Tune.Gravity);
+        // The turning skirt check moves both thighs with the belt.
+        // The same side seam must stay on the belt when one leg lifts.
+        const auto& SewnRim=Runner.Model->GetProcMeshSection(0)->ProcVertexBuffer;
+        if(SewnRim.Num()!=Coat.P.Num()) {OK=false;break;}
+        double CornerPull=0.;
+        int CornerSamples=0;
+        auto OuterSeam=[&](int i) {
+            const V X=Coat.P[i];
+            const int Bone=Coat.Bones[i].R;
+            return X.Z>.463&&X.Z<.493&&X.X<-.02&&X.Y*(Lead==5?1.:-1.)>.117&&
+                (Bone==0||Bone==1||Bone==5);
+        };
         double Pull=0.,Stretch=0.,LegError=0.;
         int Seam=0,Leg=0,Folds=0;
         for(int i=0;i<Coat.P.Num();++i) {
             const V X=Coat.P[i];
+            if(OuterSeam(i)) {
+                ++CornerSamples;
+                CornerPull=FMath::Max(CornerPull,(X.Z-SewnRim[i].Position.Z)*PedestrianHeight);
+                OK&=Runner.Normals[i].IsNormalized()&&
+                    FMath::Abs(Runner.Normals[i]|Runner.ClothTangents[i].TangentX)<.001;
+            }
             if(X.X<-.102&&X.Z>.463&&X.Z<.48&&FMath::Abs(X.Y)>.028&&FMath::Abs(X.Y)<.091) {
                 Pull=FMath::Max(Pull,(X.Z-Runner.Deformed[i].Z)*PedestrianHeight);
                 OK&=Runner.Normals[i].IsNormalized()&&
@@ -4730,7 +4757,8 @@ bool FStreet::CheckSprint()
         auto Rear=[](V X) {return X.X<-.10&&X.Z>.463&&X.Z<.48;};
         for(int i=0;i<Coat.Index.Num();i+=3) {
             const int A=Coat.Index[i],B=Coat.Index[i+1],C=Coat.Index[i+2];
-            if(!Rear(Coat.P[A])&&!Rear(Coat.P[B])&&!Rear(Coat.P[C])) continue;
+            if(!Rear(Coat.P[A])&&!Rear(Coat.P[B])&&!Rear(Coat.P[C])&&
+               !OuterSeam(A)&&!OuterSeam(B)&&!OuterSeam(C)) continue;
             auto Face=[&](const TArray<V>& Mesh) {return (Mesh[B]-Mesh[A])^(Mesh[C]-Mesh[A]);};
             Folds+=(Face(Coat.P)|Face(Runner.Deformed))<0.;
             for(int j=0;j<3;++j) {
@@ -4743,6 +4771,8 @@ bool FStreet::CheckSprint()
         UE_LOG(LogTemp,Display,TEXT("Street seam lead %d edges %d stretch %.3f pull %.3f cm folds %d trouser %d error %.5f cm"),
             Lead,Seam,Stretch,Pull,Folds,Leg,LegError);
         OK&=Seam>0&&Stretch<1.5&&Pull<3.&&!Folds&&Leg>0&&LegError<.001;
+        UE_LOG(LogTemp,Display,TEXT("Street skirt stance lead %d samples %d pull %.4f cm"),Lead,CornerSamples,CornerPull);
+        OK&=CornerSamples>0&&CornerPull<3.;
     }
     // The full sprint separates the shoulder sockets from the ribs
     // by about six degrees. Isolate that arc on the actual jacket,
