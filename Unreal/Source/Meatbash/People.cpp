@@ -481,6 +481,16 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
                 // jacket's depth to the lever and cancel torso swing.
                 const V Socket=Joints[3+4*b];
                 Stitch+=(Blade[b].TransformPosition(Socket)-Pose[0].TransformPosition(Socket))*(YokeShare(End)*Mean);
+                // The sleeve also pulls on the rear seam as the elbow
+                // swings around a seated socket. Count only the swing
+                // relative to the blade, leaving axial twist to the cuff.
+                // One sleeve radius tapering to zero across the half
+                // panel gives a 2.51 cm lever (2.52/2.57 on the scan).
+                const int Arm=3+4*b;
+                const V Axis=SleeveAxis[Arm];
+                const FQuat Swing=FQuat::FindBetweenNormals(Blade[b].TransformVector(Axis),Pose[Arm].TransformVector(Axis));
+                const V Lever=Blade[b].TransformVector(End-Socket);
+                Stitch+=(Swing.RotateVector(Lever)-Lever)*(.5*SleeveRadius/FMath::Abs(Socket.Y));
             }
             Yoke[b]=CoatFrame.RotateVector(Stitch);
         }
@@ -4283,6 +4293,56 @@ bool FStreet::CheckSprint()
         Lag/=FMath::Max(1,Count);
         UE_LOG(LogTemp,Display,TEXT("Street blade lead %d rate %d rear %d lag %.4f fixed %.5f cm"),LeadingSide,BladeHz,Count,Lag,Seam);
         OK&=Count>=4&&Lag>.05&&Lag<1.&&Seam<.001;
+    }
+    // The elbow can sweep through 50 degrees in four 24 Hz beats.
+    // Hold the ribs and socket fixed. The rear sleeve lifts its seam,
+    // leaving the loose panel behind, then the panel catches up.
+    for(int SwingSide:{-1,1}) for(int SwingHz:{24,60,120}) {
+        const auto& Cloth=LoadScan(Runner.Id)[0];
+        FPedestrian Moving;
+        Moving.Id=Runner.Id;
+        Moving.Model=Runner.Model;
+        Moving.Speed=421.f;
+        FTransform Links[10];
+        for(auto& Link:Links) Link=FTransform::Identity;
+        const int Arm=SwingSide>0?7:3;
+        const V Socket=Joints[Arm];
+        TArray<V> AtStop;
+        for(int k=-2;k<=SwingHz/3;++k) {
+            const double T=double(k)/SwingHz;
+            const FQuat Swing(V::RightVector,FMath::DegreesToRadians(50.*FMath::Clamp(6.*T,0.,1.)));
+            Links[Arm]=FTransform(Swing,Socket-Swing.RotateVector(Socket));
+            Links[Arm+1]=Links[Arm];
+            Deform(Moving,Cloth,Links,Lane->Time+T,Lane->Tune.Gravity);
+            if(k==SwingHz/6) AtStop=Moving.Deformed;
+        }
+        const auto Recovery=Moving.Deformed;
+        Deform(Moving,Cloth,Links,Lane->Time+1.,Lane->Tune.Gravity);
+        double Lift=0.,Lag=0.,Return=0.,Fixed=0.;
+        int Hangers=0,Rear=0;
+        for(int i=0;i<Cloth.PedestrianPoints;++i) {
+            const V X=Cloth.P[i],Settled=Moving.Deformed[i];
+            const double Across=SwingSide*X.Y;
+            if(X.X>=-.075||X.Z<=.57||X.Z>=.8) continue;
+            const V A=(AtStop[i]-Settled)*PedestrianHeight,B=(Recovery[i]-Settled)*PedestrianHeight;
+            if(!LooseBack(X)) Fixed=FMath::Max(Fixed,FMath::Max(A.Size(),B.Size()));
+            if(X.Z>=.747&&X.Z<.757&&FMath::Abs(Across-.11)<.01) {
+                ++Hangers;
+                Lift+=(Settled.Z-X.Z)*PedestrianHeight;
+            }
+            if(X.X<-.092&&X.Z>.61&&X.Z<.70&&Across>.015&&Across<.075&&
+               Cloth.Bones[i].R==0&&Cloth.Weights[i].R==255) {
+                ++Rear;
+                Lag-=A.Z;
+                Return+=B.Z;
+            }
+        }
+        Lift/=FMath::Max(1,Hangers);
+        Lag/=FMath::Max(1,Rear);
+        Return/=FMath::Max(1,Rear);
+        UE_LOG(LogTemp,Display,TEXT("Street sleeve recovery %d %d Hz seam %d rise %.4f rear %d lag %.4f return %.4f fixed %.5f cm"),
+            SwingSide,SwingHz,Hangers,Lift,Rear,Lag,Return,Fixed);
+        OK&=Hangers>0&&Lift>1.&&Rear>=4&&Lag>.15&&Return>.1&&Return<Lag&&Lag<.015*PedestrianHeight&&Fixed<.001;
     }
     // Replay the measured belt reversal through a 32 degree turn.
     // Infer the geometric change directly from published triangles.

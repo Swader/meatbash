@@ -428,6 +428,12 @@ static bool LooseBar(const FPart& Piece)
     return Piece.Kind==FPart::Loose&&Piece.Finish==TEXT("wroughtIron");
 }
 
+// Broad rigid decks can support a print beyond the ankle gauges.
+static bool RigidDeck(const FPart& Piece)
+{
+    return (Piece.IsAwning()&&!Piece.FabricCanopy())||Piece.Soffit()||Piece.Finish==TEXT("EscapeLanding");
+}
+
 static bool LooseTread(const FPart* Part)
 {
     // Even a cut too light to stand on can strike a planted toe.
@@ -795,8 +801,7 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                     else if(CrawlPlate||CrawlBeam) WholeSole=true;
                     else if(LoosePlate(*Fixture))
                         WholeSole=FMath::Min(Fixture->Size.Y,Fixture->Size.Z)>=Width;
-                    else if((Anchored&&Shell)||(Fixture->IsAwning()&&!Fixture->FabricCanopy())||Fixture->Soffit()||
-                            Fixture->Finish==TEXT("EscapeLanding")||Fixture->FoldedCanvas()) {
+                    else if((Anchored&&Shell)||RigidDeck(*Fixture)||Fixture->FoldedCanvas()) {
                         // A broad fold or deck can stop the whole print.
                         // Test each cooked piece separately so an open
                         // bracket or the gap between folds stays clear.
@@ -1043,13 +1048,20 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                 // A finite tilted edge can end between the shin and the
                 // toe. The plane of the entire pad then carries both
                 // along empty space. Try bracing at the actual first hit.
-                if(Anchored&&WholeSole&&Closed>0.&&Bed.IsValidBlockingHit()) {
+                if(WholeSole&&Closed>0.&&Bed.IsValidBlockingHit()) {
                     const V Ground=Frame.InverseTransformVectorNoScale(Bed.ImpactNormal);
                     const V Slide=V::VectorPlaneProject(ToeFace,Ground);
                     const V Along=V::VectorPlaneProject(Wall.Normal,Ground);
-                    if((ToeFace|Ground)<0.&&(Wall.Normal|Ground)<0.&&Slide.SizeSquared()>1.e-6&&
-                       Closed*Along.Size()<Push*Slide.Size()) {
-                        const V Carry=Slide*(Closed/Slide.SizeSquared());
+                    const bool Braced=Anchored&&(ToeFace|Ground)<0.&&(Wall.Normal|Ground)<0.&&
+                        Slide.SizeSquared()>1.e-6&&Closed*Along.Size()<Push*Slide.Size();
+                    // A descending toe can stop on the deck itself. The
+                    // separating plane for the entire print may instead
+                    // retract it past the rim, even when lifting costs less.
+                    const bool Landing=!Anchored&&Descending&&!G.Squeeze&&Closed<Push&&Fixture&&
+                        RigidDeck(*Fixture)&&G.Pads[Leg].Support.Get()==Bed.GetComponent()&&
+                        Frame.TransformVectorNoScale(ToeFace).Z>=.54;
+                    if(Braced||Landing) {
+                        const V Carry=Braced?Slide*(Closed/Slide.SizeSquared()):ToeFace*Closed;
                         // Check every printed point through the shortened
                         // stroke before accepting the smaller correction.
                         bool Clear=true;
@@ -1059,7 +1071,8 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                             Chaos::FReal T;
                             Chaos::FVec3 Local,Normal;
                             int32 Face=INDEX_NONE;
-                            if(Length>.0001&&Hull.Raycast(From[j],Ray/Length,Length,0.,T,Local,Normal,Face)&&T>0.&&T<Length) {
+                            if(Length>.0001&&Hull.Raycast(From[j],Ray/Length,Length,0.,T,Local,Normal,Face)&&
+                               (Landing||T>0.)&&T<Length) {
                                 Clear=false;
                                 break;
                             }
@@ -3665,16 +3678,13 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
         const double LowestHeel=PreviousZ-Dt*(FMath::Max(0.,-G.LastSpeed.Z)+FootSpeed);
         double HighestHeel=PreviousZ+Dt*(FMath::Max(0.,G.LastSpeed.Z)+FootSpeed);
         bool FreeDescent=false,ReachingTread=false,RisingStep=false;
-        if(HasTread) {
-            // A toe may glance off a swaying cable, but it cannot
-            // plant a rigid ankle on it. Core collisions still load
-            // and deflect the cable or tear its mounting clips.
+        auto BackedTread=[&](const FHitResult& TopFace) {
             // A loose fragment in free fall can brush a pad, but
             // cannot be used as a tread. Compare its mass to the
             // load of one leg and look under the contact for backing.
-            auto* Receiver=Floor.GetComponent();
-            if(Plant&&Receiver->IsSimulatingPhysics()&&Receiver->GetMass()<.25*G.PhysicalMass()) {
-                const V At=Floor.ImpactPoint;
+            auto* Receiver=TopFace.GetComponent();
+            if(Receiver->IsSimulatingPhysics()&&Receiver->GetMass()<.25*G.PhysicalMass()) {
+                const V At=TopFace.ImpactPoint;
                 // A tilted sheet can extend far above the paw. Only
                 // the part below the contact can bridge a gap. The
                 // chassis also carries the full wheel stroke.
@@ -3684,9 +3694,16 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                 const double Below=FMath::Clamp(At.Z-TreadBase,0.,2.*Receiver->Bounds.BoxExtent.Z);
                 const double ReachBelow=FMath::Min(.88*G.Radius(),Below+3.);
                 const auto Backing=Street.Trace(At,At-Up*ReachBelow,1.,G.Body,Receiver);
-                if(!Backing.bBlockingHit||Backing.bStartPenetrating||Backing.ImpactNormal.Z<.45)
-                    Plant=false;
+                return Backing.IsValidBlockingHit()&&Backing.ImpactNormal.Z>=.45;
             }
+            return true;
+        };
+        if(HasTread) {
+            auto* Receiver=Floor.GetComponent();
+            if(Plant&&!BackedTread(Floor)) Plant=false;
+            // A toe may glance off a swaying cable, but it cannot
+            // plant a rigid ankle on it. Core collisions still load
+            // and deflect the cable or tear its mounting clips.
             if(const auto* Rod=Street.SignalParts.Find({Floor.GetComponent(),Floor.Item});
                Rod&&Street.Crossings[*Rod].Carries(Floor.GetComponent(),Floor.Item)) {
                 Plant=false;
@@ -4366,11 +4383,7 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                 // Deform still verifies the final skin after compression.
                 const bool RoadLanding=Catch&&Plant&&Descending&&InStride&&FreePad&&StancePhase&&FreeRebound&&!G.Wading&&
                     Hold.Support.IsValid()&&!Hold.Support->IsSimulatingPhysics();
-                if((Crawl||Anchored||RoadLanding)&&HasTread&&Hold.Support.IsValid()&&Hold.Support.Get()==Floor.GetComponent()&&
-                   Hold.Instance==Floor.Item&&FMath::Abs(PadShift|Floor.ImpactNormal)<=TreadTolerance) {
-                    const V Axis=Floor.ImpactNormal;
-                    const V SeatAim=BearingPoint+PadShift;
-                    V Nearest=V::ZeroVector;
+                auto PrintAt=[&](V Axis,V SeatAim,V& Nearest) {
                     double NearSq=DBL_MAX;
                     for(int Id:Scan.Soles[i]) {
                         // Use the compressed print swept by CarryPad. A giant
@@ -4382,12 +4395,45 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                         NearSq=OffsetOnFace.SizeSquared();
                         Nearest=End;
                     }
+                    return NearSq<DBL_MAX;
+                };
+                const bool OfferedBed=HasTread&&Hold.Support.IsValid()&&Hold.Support.Get()==Floor.GetComponent()&&
+                    Hold.Instance==Floor.Item;
+                V Nearest=V::ZeroVector;
+                if((Crawl||Anchored||RoadLanding)&&OfferedBed&&FMath::Abs(PadShift|Floor.ImpactNormal)<=TreadTolerance) {
+                    const V Axis=Floor.ImpactNormal;
                     auto* Bed=Floor.GetComponent()->GetBodyInstance(NAME_None,true,Floor.Item);
                     FHitResult Contact;
                     const V Gauge=Axis*TreadTolerance;
-                    if(Bed&&NearSq<DBL_MAX&&Bed->LineTrace(Contact,Nearest+Gauge,Nearest-Gauge,false)&&
+                    if(Bed&&PrintAt(Axis,BearingPoint+PadShift,Nearest)&&Bed->LineTrace(Contact,Nearest+Gauge,Nearest-Gauge,false)&&
                        !Contact.bStartPenetrating&&Contact.ImpactNormal.Equals(Axis,.001)) {
                         BearingPoint=Contact.ImpactPoint;
+                        Hold.Local=TreadFrame.InverseTransformPosition(Foot);
+                        return;
+                    }
+                }
+                // An outer toe can stop on a higher deck while all five gauges
+                // see the street. Keep the solved ankle only if its closing
+                // face still carries a real digit. A side hit cannot seat it.
+                if(OfferedBed&&Plant&&Descending&&!Anchored&&!Crawl&&!G.Wading&&
+                   (PadShift|Normal)>TreadTolerance&&Foot.Z<=LastAnkle.Z+TreadTolerance&&
+                   V::DistSquared(CarriedPad,Foot)<=FMath::Square(StepRangeXY)) {
+                    for(const auto& Tap:Soft) {
+                        if(Tap.Blocked<=0.||Tap.Bearing.Z<.54||(PadShift|Tap.Bearing)<=TreadTolerance||
+                           Tap.Contact.Z<=Floor.ImpactPoint.Z+TreadTolerance) continue;
+                        const auto* Deck=Street.Parts.Find(Tap.Cut);
+                        if(!Deck||!RigidDeck(*Deck)||!PrintAt(Tap.Bearing,Tap.Contact,Nearest)) continue;
+                        const V Gauge=Tap.Bearing*TreadTolerance;
+                        const auto Raised=Street.Trace(Nearest+Gauge,Nearest-Gauge,0.,G.Body);
+                        if(!Raised.IsValidBlockingHit()||Raised.GetComponent()!=Tap.Cut||
+                           !Raised.ImpactNormal.Equals(Tap.Bearing,.001)||!BackedTread(Raised)) continue;
+                        const V Heading=TreadFrame.TransformVectorNoScale(Hold.FootAxis);
+                        if(!AttachmentFrame(Tap.Cut,Raised.Item,TreadFrame)) continue;
+                        Floor=Raised;
+                        BearingPoint=Raised.ImpactPoint;
+                        Hold.Support=Tap.Cut;
+                        Hold.Instance=Raised.Item;
+                        Hold.FootAxis=TreadFrame.InverseTransformVectorNoScale(Heading);
                         Hold.Local=TreadFrame.InverseTransformPosition(Foot);
                         return;
                     }
@@ -4769,7 +4815,7 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             if(Hit.Blocked>0.&&Piece&&Piece->FabricCanopy()) if(auto* Sheet=Street.CanvasMotion.Find(Loose))
                 Sheet->PressAt(Hit.LocalTouch,Loose->GetComponentTransform().GetUnitAxis(EAxis::Z),
                     Piece->Size.Z,Into,(Pressure|Into)*Dt);
-            if(Piece&&(Piece->RoundShaft()||Piece->LooseCut())&&!Pressure.IsZero())
+            if(Piece&&(Piece->RoundShaft()||Piece->LooseCut()||Piece->Glazing())&&!Pressure.IsZero())
                 if(auto* PoseAt=Street.RigidReceivers.Find(Loose)) PoseAt->ShaftPaid|=Street.ShaftShare(G);
             if(Joint) G.Body->AddForceAtLocation(-Pressure,Hit.Contact);
             else G.Body->AddForce(-Pressure);

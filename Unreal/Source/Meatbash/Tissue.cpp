@@ -1423,9 +1423,10 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         const V Probe=BodyFrame.InverseTransformPositionNoScale(Toe.Target);
                         if(Box.ComputeSquaredDistanceToPoint(Probe)>Reach*Reach) continue;
                         Chaos::FVec3 Out;
-                        const double Gap=Hull.PhiWithNormal(Probe,Out);
+                        double Gap=Hull.PhiWithNormal(Probe,Out);
                         if(Gap>Reach) continue;
-                        if((Out|ChestNormal)<.99999) FoldSupports.AddUnique(Rigid);
+                        const bool SeparatePad=(Out|ChestNormal)<.99999;
+                        if(SeparatePad) FoldSupports.AddUnique(Rigid);
                         if(Gap>.82*Scale) continue;
                         if(Gap<.012*Scale+.31) {
                             // There is no positive contact radius about
@@ -1435,6 +1436,27 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                             Toe.Seated=false;
                             continue;
                         }
+                        // The ankle can be behind a rim while the outer toe
+                        // stands on top. Its diagonal tangent would peel the
+                        // toe off the deck. Verify the print against this
+                        // convex member and keep both joints above its face.
+                        if(SeparatePad&&Toe.Seated&&!Crushed&&Part&&Part->Kind==FPart::Loose&&Pads[k].Support.Get()==Object)
+                            for(const auto& Leg:Plants) if(Leg.Index==6+k&&Leg.Floor.Get()==Object&&
+                                                         Leg.Instance==Hit.GetItemIndex()&&Leg.Normal.Z>=.54) {
+                                const V Site=BodyFrame.InverseTransformPositionNoScale(Leg.Point);
+                                if(((Probe-Site)|Out)<=Gap||!Box.ExpandBy(.01).IsInside(Site)) break;
+                                const V Face=BodyFrame.InverseTransformVectorNoScale(Leg.Normal);
+                                const V Above=Site+Face*.31;
+                                Chaos::FVec3 Paid;
+                                const double Rise=Hull.PhiWithNormal(Above,Paid);
+                                if(!Paid.Equals(Face,.001)||!(Above-Paid*Rise).Equals(Site,.01)) break;
+                                const double Height=Rise+((Probe-Above)|Paid);
+                                if(Height<=.012*Scale+.31||
+                                   Rise+((BodyFrame.InverseTransformPositionNoScale(Root)-Above)|Paid)<0.) break;
+                                Out=Paid;
+                                Gap=Height;
+                                break;
+                            }
                         const V Direction=Frame.InverseTransformVectorNoScale(-BodyFrame.TransformVectorNoScale(Out));
                         // Keep a free paw on the approach side of a pane
                         // that divides the limb. A short piece can cross
@@ -1497,7 +1519,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         // top. Keep full pressure across its cooked footprint
                         // and limit the spread to the loaded half-thickness.
                         int EdgeIndex=INDEX_NONE;
-                        if(Part&&Part->Kind==FPart::Loose&&(Out|ChestNormal)<.99999) {
+                        if(Part&&Part->Kind==FPart::Loose&&SeparatePad) {
                             const double Lip=FMath::Min(FBearingPatch::Lip,(Box.GetExtent()|Out.GetAbs())/Scale);
                             const FQuat ToMember=BodyFrame.GetRotation().Inverse()*Frame.GetRotation();
                             EdgeIndex=HeelEdges.Add({FBox((Box.Min-Probe)/Scale,(Box.Max-Probe)/Scale),ToMember,Lip});
@@ -1532,11 +1554,13 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                     // It must still be able to use the incoming side of
                     // the solid if its own pivot has become embedded.
                     if(Gap<=0||Gap>ContactRadius) return;
-                    const V Axis=Frame.InverseTransformVectorNoScale((SurfacePoint-Root).GetSafeNormal());
+                    const V WorldAxis=(SurfacePoint-Root).GetSafeNormal();
+                    const V Axis=Frame.InverseTransformVectorNoScale(WorldAxis);
                     const bool Moving=Object->IsSimulatingPhysics();
                     const V SurfaceVelocity=Moving?Object->GetPhysicsLinearVelocityAtPoint(SurfacePoint):V::ZeroVector;
-                    const double Closing=(LastSpeed-SurfaceVelocity)|(SurfacePoint-Root).GetSafeNormal();
-                    const double Lead=FMath::Clamp(Closing*Dt*.41,0.,.11*Scale);
+                    const double Closing=(LastSpeed-SurfaceVelocity)|WorldAxis;
+                    auto LeadFor=[&](double Rate){return FMath::Clamp(Rate*Dt*.41,0.,.11*Scale);};
+                    const double Lead=LeadFor(Closing);
                     const bool Under=(Root.Z-SurfacePoint.Z)>Gap*.765;
                     // A round trunk rolls against the fitted flank on the
                     // same cooked surface as a tread. There is no projecting
@@ -1553,15 +1577,18 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         const V Half=Stone->Size*.5;
                         const auto FaceRotation=Object->GetComponentQuat();
                         const V Site=FaceRotation.UnrotateVector(SurfacePoint-AnchorPoint);
-                        const V FacingAxis=FaceRotation.UnrotateVector((SurfacePoint-Root).GetSafeNormal());
+                        const V FacingAxis=FaceRotation.UnrotateVector(WorldAxis);
                         if(FBearingPatch::Covers(FBox(-Half,Half),Site,FacingAxis,Scale,Stone->Outline)) {
-                            // Keep room for the elastic recoil of a blow.
-                            // The resting crown takes up that space again.
+                            // A roof pivoting about the site can still close on the
+                            // crown. Maximise normal speed over the covered disk
+                            // before clamping. The centre keeps its own lead.
+                            const double Tilt=Moving&&Lead<.11*Scale?
+                                Scale*(Object->GetPhysicsAngularVelocityInRadians()^WorldAxis).Size():0.;
                             double Strain=0.;
                             if(Tissue.Awake) for(const V& Shift:Tissue.Offsets)
                                 Strain=FMath::Max(Strain,Shift.SizeSquared());
                             Bearing=Compression*FMath::SmoothStep(.765,.96,Overhead)*
-                                (1.-FMath::SmoothStep(.0,.11*Scale,Lead))*
+                                (1.-FMath::SmoothStep(.0,.11*Scale,LeadFor(Closing+Tilt)))*
                                 (1.-FMath::SmoothStep(.0,Cell*Cell,Strain));
                         }
                     }

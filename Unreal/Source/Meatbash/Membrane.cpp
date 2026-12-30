@@ -945,7 +945,8 @@ void FStreet::FWeb::Spread(FCreature& G,const FScan& Scan) const
         const V Rise=FMath::Lerp(Up,Normal,Turn);
         const double Depth=FMath::Lerp(.41-.16*Dorsal,.088/(1.+.54*AreaRatio),PayOut);
         const double Relief=(Current.Z-.43*Radius)*Depth;
-        const V Goal=FMath::Lerp(Central,Flat(Loaded),.44+.56*PayOut)+
+        const double ReachShare=.44+.56*PayOut;
+        const V Goal=FMath::Lerp(Central,Flat(Loaded),ReachShare)+
             Up*(Loaded.Z*(.64+.32*PayOut)+Radius*(.081-.059*PayOut))+Rise*Relief;
         // The ribs already retract under spring load. The hide stays
         // wrapped around the loaded fingers until each one reaches
@@ -978,9 +979,16 @@ void FStreet::FWeb::Spread(FCreature& G,const FScan& Scan) const
         // A sleeve sliding along a rib still rides up with the rib.
         if(Pull.Z>0.&&Loaded.Z>Current.Z)
             Shift.Z=FMath::Max(Shift.Z,FMath::Min(Pull.Z,Loaded.Z-Current.Z));
-        if(Shift.Z>0.&&Y*(SpanDraw|Across)>0.) {
-            // Unfold the two runs over the crest. Their combined rise
-            // and outward draw share one length. Preserve the bend angle.
+        // The finger can sweep aft as well as across the shoulder.
+        // Count that run from its moving root. Common motion along
+        // the spine takes no length out of the closing fold.
+        const V RibRoot=FMath::Lerp(Point[k-b],Point[k-b+Steps],Row-a);
+        const V Sweep=Forward*(((Loaded-RibRoot)|Forward)*ReachShare*Shear);
+        SpanDraw+=Sweep;
+        Shift-=Sweep;
+        // Unfold the two runs over the crest. Their combined rise
+        // and horizontal draw share one length. Preserve the bend angle.
+        if(Shift.Z>0.) {
             const double DrawSquared=SpanDraw.SizeSquared()+4.*Shift.Z*Shift.Z;
             if(DrawSquared>PaidLength*PaidLength) {
                 const double DrawRatio=PaidLength/FMath::Sqrt(DrawSquared);
@@ -989,7 +997,7 @@ void FStreet::FWeb::Spread(FCreature& G,const FScan& Scan) const
             }
         } else {
             SpanDraw=SpanDraw.GetClampedToMaxSize(PaidLength);
-            Shift.Z=FMath::Clamp(Shift.Z,-.5*PaidLength,.5*PaidLength);
+            Shift.Z=FMath::Max(Shift.Z,-.5*PaidLength);
         }
         P+=Basis.InverseTransformVector((SpanDraw+Shift)*Back);
         SleeveNodes[n].Seat(P,Bind.Y,SpineSeat);

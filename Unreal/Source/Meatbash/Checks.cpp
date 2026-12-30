@@ -8078,6 +8078,41 @@ void FStreet::Verify(bool Write)
                 AirControl.Update(*PacketRig,FoamDt);
                 const bool WashBalance=CrestAir.Bows.Num()==2&&
                     ((CrestAir.Bows[0].Point+CrestAir.Bows[1].Point)*.5).Equals(WetCentre,.01);
+                if(!WashDrift&&WashBalance) {
+                    // Read the two released waves in their moving frame at the
+                    // same wet knot. During the first fraction of a tick the
+                    // carried whitecaps must follow the measured surface speed.
+                    auto SampleOrbit=[&](double SideCm,bool Cancel) {
+                        Leak.Bows=CrestAir.Bows;
+                        for(auto& Arc:Leak.Bows) Arc.Point-=WetCentre+JetAxis*SideCm;
+                        if(Cancel) for(int j=0;j<2;++j) {
+                            auto Opposed=Leak.Bows[j];
+                            Opposed.Phase+=UE_DOUBLE_PI;
+                            Leak.Bows.Add(Opposed);
+                        }
+                        ProbeWake();
+                        Leak.Bows.Reset();
+                        const auto& Label=Leak.FoamTravel[WakeVertex]; // UploadedFilm verifies UV3 on this section.
+                        return V(Label.X/.0026,Label.Y/.0026,int(Leak.Colors[WakeVertex].G)-128);
+                    };
+                    const double ShoulderCm=.5*CrestAir.Bows[0].Radius;
+                    const V Outward=SampleOrbit(ShoulderCm,false);
+                    const V Rearward=SampleOrbit(-ShoulderCm,false);
+                    const V Middle=SampleOrbit(0.,false);
+                    const V Cancelled=SampleOrbit(ShoulderCm,true);
+                    ProbeWake();
+                    // Allow one speed code for rounding and deceleration
+                    // between first contact and the published velocity.
+                    const double FilmRate=.127*Outward.X/(.75*FoamDt);
+                    UE_LOG(LogTemp,Display,TEXT("Foam orbit %d Hz side %d shift %.5f %.5f cm rate %.4f measured %.0f centre %.6f cancelled %.6f"),
+                        FoamHz,RollAir,Outward.X,Rearward.X,FilmRate,Outward.Z,Middle.X,Cancelled.X);
+                    Require(RowsPublished&&RollAir*Outward.X>0.&&RollAir*Outward.Z>0.&&
+                        FMath::Abs(FilmRate-Outward.Z)<1.&&Outward.Equals(-Rearward,.001)&&FMath::Abs(Outward.Y)<.001&&
+                        Middle.IsNearlyZero(.001)&&Cancelled.IsNearlyZero(.001)&&Leak.FoamTravel[WakeVertex].IsNearlyZero(.000001)&&
+                        Leak.Volume()==WaveVolume&&Leak.Froth[FFlood::Source]==.12f&&
+                        Leak.Qx[FFlood::Source]==0.f&&Leak.Qy[FFlood::Source]==0.f,
+                        TEXT("The first pair of return waves carries coarse foam outwards with the surface and cancels at the centre or in opposite phases"));
+                }
                 double FirstTrail=0.;
                 for(int d=-2;d<=2;d++) FirstTrail+=CrestAir.Froth[FFlood::Source+d];
                 const float BubbleDose=CrestAir.Froth[BubbleCell];
@@ -16253,9 +16288,12 @@ void FStreet::Verify(bool Write)
                 for(int Id:{13406,13853,19737,20443,27743,3741,13410,15508})
                     TorsoSites=TorsoSites&&TorsoScan.Bones[Id].R==0&&TorsoScan.Weights[Id].A==255;
                 Require(TorsoSites,TEXT("Crown, side and flank landmarks belong to the trunk and the cut belongs to leg one"));
-                enum class ECrownFace { Open,Box,Prism,FarCut,NearCut };
+                enum class ECrownFace { Open,Box,Prism,FarCut,NearCut,Slide,Spin,Lift,Left,Right };
                 if(TorsoSites) for(int TorsoCase:{0,1,2}) for(ECrownFace TorsoMode:{
-                    ECrownFace::Open,ECrownFace::Box,ECrownFace::Prism,ECrownFace::FarCut,ECrownFace::NearCut}) {
+                    ECrownFace::Open,ECrownFace::Box,ECrownFace::Prism,ECrownFace::FarCut,ECrownFace::NearCut,
+                    ECrownFace::Slide,ECrownFace::Spin,ECrownFace::Lift,ECrownFace::Left,ECrownFace::Right}) {
+                    const bool TorsoMoves=TorsoMode>=ECrownFace::Slide;
+                    const bool TorsoPivot=TorsoMode==ECrownFace::Left||TorsoMode==ECrownFace::Right;
                     const bool TorsoCovered=TorsoMode!=ECrownFace::Open;
                     const bool TorsoPrism=TorsoMode>=ECrownFace::Prism;
                     const bool TorsoNearRim=TorsoMode==ECrownFace::NearCut;
@@ -16294,7 +16332,7 @@ void FStreet::Verify(bool Write)
                         TorsoRoof.Size=V(33.,237.,270.);
                         TorsoRoof.Angle=(TorsoRoof.Angle.Quaternion()*Rot(90.,0.,0.).Quaternion()).Rotator();
                         TorsoRoof.Outline={{0,0},{1,0},{1,1},{0,1}};
-                        if(TorsoMode!=ECrownFace::Prism) {
+                        if(TorsoMode==ECrownFace::FarCut||TorsoNearRim) {
                             const double TorsoCut=FMath::Sqrt(2.)*TorsoRim;
                             TorsoRoof.Outline={{0,0},{1,0},{1,.5+(TorsoCut-118.5)/270.},
                                 {.5+(TorsoCut-135.)/237.,1},{0,1}};
@@ -16313,6 +16351,41 @@ void FStreet::Verify(bool Write)
                             TEXT("The cooked prism exposes the diagonal rim only on the short bearing"));
                     }
                     for(int TickCrown=0;TickCrown<12;++TickCrown) {
+                        ++TorsoRig->Frame;
+                        TorsoRig->ReadReceivers();
+                        TorsoRig->Animate(TorsoTrial,1.f/24);
+                    }
+                    if(TorsoCovered) Require(TorsoPlate&&TorsoPlate->GetComponentLocation().Equals(TorsoRoof.Center,.01)&&
+                        TorsoPlate->GetComponentQuat().Equals(TorsoRoof.Angle.Quaternion(),.0001)&&
+                        TorsoPlate->GetPhysicsLinearVelocity().IsNearlyZero(.01)&&
+                        TorsoPlate->GetPhysicsAngularVelocityInRadians().IsNearlyZero(.001),
+                        TEXT("The crown settles under a stationary plate without shifting its support"));
+                    if(TorsoMoves&&TorsoPlate) {
+                        // Change only the instantaneous velocity on a settled face.
+                        // Read the two actual contact points along a diagonal diameter.
+                        const V TorsoSite=TorsoRoof.Center-TorsoAxis*(TorsoRoof.Size.X*.5);
+                        const V TorsoLine=TorsoRoof.Angle.RotateVector(V(0.,1.,1.).GetSafeNormal());
+                        const double TorsoRate=8.,TorsoSpeed=TorsoScale*TorsoRate;
+                        const V TorsoSpin=TorsoMode==ECrownFace::Spin?TorsoAxis*TorsoRate:
+                            TorsoMode==ECrownFace::Slide?V::ZeroVector:
+                            (TorsoAxis^TorsoLine)*(TorsoMode==ECrownFace::Left?-TorsoRate:TorsoRate);
+                        const V TorsoDrift=TorsoMode==ECrownFace::Slide?TorsoLine*TorsoSpeed:
+                            TorsoMode==ECrownFace::Lift?TorsoAxis*TorsoSpeed:V::ZeroVector;
+                        TorsoPlate->SetPhysicsAngularVelocityInRadians(TorsoSpin);
+                        TorsoPlate->SetPhysicsLinearVelocity(TorsoDrift-(TorsoSpin^(TorsoSite-TorsoPlate->GetCenterOfMass())));
+                        double TorsoClosing=-DBL_MAX;
+                        for(double TorsoSign:{-1.,1.}) {
+                            const V TorsoArm=TorsoLine*(TorsoScale*TorsoSign);
+                            V TorsoPoint=TorsoSite;
+                            const double TorsoDistance=TorsoPlate->GetClosestPointOnCollision(TorsoTrial.Pos()+TorsoArm,TorsoPoint);
+                            Require(TorsoDistance>0.&&TorsoPoint.Equals(TorsoSite+TorsoArm,.01),
+                                TEXT("Both ends of the crown diameter lie on the loose roof"));
+                            TorsoClosing=FMath::Max(TorsoClosing,-(TorsoPlate->GetPhysicsLinearVelocityAtPoint(TorsoPoint)|TorsoAxis));
+                        }
+                        Require(TorsoPlate->GetPhysicsLinearVelocityAtPoint(TorsoSite).Equals(TorsoDrift,.01)&&
+                            TorsoPlate->GetPhysicsAngularVelocityInRadians().Equals(TorsoSpin,.001)&&
+                            FMath::Abs(TorsoClosing-(TorsoPivot?TorsoSpeed:0.))<.1,
+                            TEXT("Only a pivot into the crown has an approaching edge at this instant"));
                         ++TorsoRig->Frame;
                         TorsoRig->ReadReceivers();
                         TorsoRig->Animate(TorsoTrial,1.f/24);
@@ -16355,14 +16428,11 @@ void FStreet::Verify(bool Write)
                     UE_LOG(LogTemp,Display,TEXT("Torso crown case %d roof %d bed %s skin %s floor %.4f ceiling %.4f bulk %.5f bedOver %.4f skinOver %.4f added %.4f pair %d %d"),
                         TorsoCase,int(TorsoMode),*TorsoBed.ToCompactString(),*TorsoSkin.ToCompactString(),
                         TorsoFloor,TorsoGap,TorsoFill,TorsoBedPeak*TorsoScale,TorsoPeak*TorsoScale,TorsoNew*TorsoScale,TorsoPair.X,TorsoPair.Y);
-                    if(TorsoNearRim)
+                    if(TorsoPivot)
+                        Require(TorsoGap>=4.5,TEXT("A pivoting roof keeps room for its approaching rim even with the centre at rest"));
+                    else if(TorsoNearRim)
                         Require(TorsoGap>=4.5,TEXT("A cut through the crown footprint retains the loose slab edge allowance"));
                     else Require(!TorsoCovered||TorsoGap<=2.,TEXT("A settled slab must make contact with the compressed crown"));
-                    if(TorsoCovered) Require(TorsoPlate&&TorsoPlate->GetComponentLocation().Equals(TorsoRoof.Center,.01)&&
-                        TorsoPlate->GetComponentQuat().Equals(TorsoRoof.Angle.Quaternion(),.0001)&&
-                        TorsoPlate->GetPhysicsLinearVelocity().IsNearlyZero(.01)&&
-                        TorsoPlate->GetPhysicsAngularVelocityInRadians().IsNearlyZero(.001),
-                        TEXT("The crown settles under a stationary plate without shifting its support"));
                     Require(TorsoFloor>=-.1&&(TorsoCovered?TorsoGap>=-.1:TorsoGap<0.)&&TorsoBulk.Arm==0.&&TorsoFill>.83&&TorsoFill<1.07,
                         TEXT("The contracted trunk occupies the future roof, then clears both faces and retains bulk without an arm"));
                     if(TorsoPlate) TorsoRig->Remove(TorsoPlate);
@@ -19798,6 +19868,100 @@ void FStreet::Verify(bool Write)
                 for(auto* Member:{ArchRig.Hide,ArchRig.Legs,ArchRig.Ribbons,ArchRig.Tendon,ArchRig.Fibres})
                     Member->DestroyComponent();
                 ArchRig.Body->DestroyComponent();
+            }
+            // Once the upper course falls away, the outlying digit can
+            // meet the back of a fallen steel bay ahead of all five casts.
+            // Compare the same downstroke with the actual open-road print.
+            {
+                enum class EBayDrop { Open, Backed, Falling, Side };
+                constexpr float BayDt=1.f/24.f;
+                TGuardValue<int> BayClock(Frame,FMath::Max(2,Frame));
+                TArray<V> RoadPrint;
+                V RoadPalm=V::ZeroVector;
+                for(auto BayCase:{EBayDrop::Open,EBayDrop::Backed,EBayDrop::Falling,EBayDrop::Side}) {
+                    FCreature BayWalker;
+                    BayWalker.Mass=32000.f;
+                    BayWalker.Facing=V::ForwardVector;
+                    const double BayR=BayWalker.FreeRadius();
+                    Spawn(BayWalker,DeckTop+Up*(1.074*BayR),0);
+                    const auto& BayScan=LoadScan(BayWalker.Anatomy)[0];
+                    const V BayStart=DeckTop+Flat(BayScan.Pads[1])*BayR+Up*76.;
+                    auto* BayCourse=PrepareShape(TEXT("Cube"),TEXT("cement"),BayStart-Up*6.,V(480.,480.,12.),Rot::ZeroRotator);
+                    Solid(BayCourse,false);
+                    for(int SettleBay=0;SettleBay<2;++SettleBay) Animate(BayWalker,BayDt);
+                    const V BayFrom=BayWalker.Feet[7];
+                    const bool BayRaised=BayWalker.Pads[1].Support.Get()==BayCourse;
+                    BayCourse->DestroyComponent();
+                    auto BaySkin=[&](int Id) {
+                        return BayWalker.Hide->GetComponentTransform().TransformPosition(BayWalker.Pose[Id]);
+                    };
+                    if(BayCase==EBayDrop::Open) {
+                        Animate(BayWalker,BayDt);
+                        RoadPalm=Flat(BayWalker.Feet[7])+DeckTop;
+                        for(int Id:BayScan.Soles[1]) RoadPrint.Add(BaySkin(Id));
+                        Require(BayRaised&&BayWalker.Pads[1].Support.Get()==BearingDeck&&
+                            V::Dist(BayFrom,BayWalker.Feet[7])<=BayWalker.PadSpeedLimit()*BayDt+.1,
+                            TEXT("A released giant forepaw can reach the open street in one stroke"));
+                    } else {
+                        const bool BaySlides=BayCase==EBayDrop::Side,BayFalls=BayCase==EBayDrop::Falling;
+                        const V BayTravel=BaySlides?V(-110.,0.,0.):BayFalls?-Up*8.:V::ZeroVector;
+                        FPart BaySteel;
+                        BaySteel.Kind=FPart::Loose; BaySteel.Finish=TEXT("awning_steel");
+                        BaySteel.Size=V(121.,248.5,43.);
+                        BaySteel.Center=RoadPalm+V(.207*BayR+60.5,0.,21.5+(BayFalls?9.:0.))-BayTravel;
+                        auto* BayPiece=Add(BaySteel,BayTravel/BayDt);
+                        auto& BayMotion=RigidReceivers.FindChecked(BayPiece);
+                        auto ReadBay=[&](int AtStep) {
+                            FPhysicsCommand::ExecuteRead(BayPiece->BodyInstance.GetPhysicsActor(),[&](const FPhysicsActorHandle&) {
+                                BayMotion.ReadLocked(BayPiece->BodyInstance,AtStep);
+                            });
+                        };
+                        ReadBay(Frame-1);
+                        BayPiece->SetWorldLocation(BaySteel.Center+BayTravel,false,nullptr,ETeleportType::TeleportPhysics);
+                        ReadBay(Frame);
+                        const V BayLong=V::ForwardVector*(.154*BayR),BayWide=V::RightVector*(.105*BayR);
+                        int RoadCasts=0;
+                        for(V Offset:{V::ZeroVector,BayLong,-BayLong,BayWide,-BayWide}) {
+                            const V At=RoadPalm+Offset;
+                            RoadCasts+=Trace(At+Up*150.,At-Up*8.,Offset.IsZero()?3.:2.,BayWalker.Body).GetComponent()==BearingDeck;
+                        }
+                        // The three strokes differ only by translation. Put
+                        // the old toe in the receiver's final frame and find
+                        // the first actual surface, including its finite end.
+                        FHitResult BayFirst(1.f);
+                        for(int j=0;j<RoadPrint.Num();++j) {
+                            const V BayPrior=BaySkin(BayScan.Soles[1][j])+BayTravel;
+                            const auto Touch=Trace(BayPrior,RoadPrint[j],0.,BayWalker.Body);
+                            if(Touch.GetComponent()==BayPiece&&Touch.Time<BayFirst.Time) BayFirst=Touch;
+                        }
+                        const V BayTop=RoadPalm+V(.225*BayR,0.,43.+(BayFalls?9.:0.));
+                        const auto BayBed=Trace(BayTop,BayTop-Up*46.,1.,BayWalker.Body,BayPiece);
+                        const bool BayWitness=BayRaised&&BayMotion.Continuous&&RoadCasts==5&&
+                            (BayMotion.End.GetLocation()-BayMotion.Start.GetLocation()).Equals(BayTravel,.01)&&
+                            BayPiece->IsSimulatingPhysics()&&BayPiece->GetMass()<.25*BayWalker.PhysicalMass()&&
+                            (BayFalls?!BayBed.bBlockingHit:BayBed.GetComponent()==BearingDeck)&&
+                            BayFirst.IsValidBlockingHit()&&BayFirst.Time>0.f&&
+                            (BaySlides?BayFirst.ImpactNormal.X<-.99:BayFirst.ImpactNormal.Z>.99);
+                        Animate(BayWalker,BayDt);
+                        const bool BayHeld=BayWalker.Pads[1].Support.Get()==BayPiece;
+                        double BayN=0.,BayGap=DBL_MAX;
+                        Move(BayWalker,{},BayDt);
+                        for(const auto& Leg:BayWalker.Plants) if(Leg.Index==7&&Leg.Floor.Get()==BayPiece) {
+                            BayN+=Leg.NormalForce*.01;
+                            if(BayScan.Soles[1].Contains(Leg.TreadDigit)&&Leg.Normal.Z>.99)
+                                BayGap=V::Dist(BaySkin(Leg.TreadDigit),Leg.Point);
+                        }
+                        UE_LOG(LogTemp,Display,TEXT("Giant awning %d ready %d road %d entry %.4f normal %s backed %d held %d gap %.3f cm load %.3f N"),
+                            int(BayCase),int(BayWitness),RoadCasts,BayFirst.Time,*BayFirst.ImpactNormal.ToCompactString(),
+                            int(BayBed.bBlockingHit),int(BayHeld),FMath::Min(999.,BayGap),BayN);
+                        Require(BayWitness&&(BayCase==EBayDrop::Backed?BayHeld&&BayGap<=3.1&&BayN>0.:!BayHeld&&BayN==0.),
+                            TEXT("Only the backed upper face struck by the descending toe takes weight beyond the five street probes"));
+                        Remove(BayPiece);
+                    }
+                    for(auto* Member:{BayWalker.Hide,BayWalker.Legs,BayWalker.Ribbons,BayWalker.Tendon,BayWalker.Fibres})
+                        Member->DestroyComponent();
+                    BayWalker.Body->DestroyComponent();
+                }
             }
             // A rising shoulder can expose the top of the rolled lip
             // to a downward probe while the wrist is below the return.
@@ -33067,6 +33231,35 @@ void FStreet::Verify(bool Write)
                 Require(RidgeDraw>0.&&ExcessLoop<.001,
                     TEXT("The outer draw and the raised crest of a folded sleeve share one length of tissue"));
             }
+            // A bank can also snag aft or forward. Skew the same
+            // spokes by .2R per interval without lengthening any
+            // segment past the .44R limit. Keep the root at the seam.
+            for(double Rake:{-.2,.2}) {
+                for(int k=0;k<FWeb::Total;++k) {
+                    const int Spoke=k%FWeb::Steps;
+                    const int Course=(k/FWeb::Steps)%FWeb::Ribs-11;
+                    RibSheet->Point[k]=BankR*V(SleeveX-.08*Course+Rake*Spoke,
+                        (k<FWeb::Total/2?-.25:.25)*Spoke,.9+.30*Spoke);
+                }
+                double SkewOver=0.,DrawAlong=0.;
+                for(int Step=0;Step<12;++Step) {
+                    const double Paid=.5-Step*double(FWeb::ReelRate)/60.;
+                    RibSheet->Opening=float(Paid);
+                    RibSheet->Extension[0]=RibSheet->Extension[1]=Paid;
+                    CreaseRig->Pose.Reset();
+                    for(V Site:SleeveStrip.P) CreaseRig->Pose.Add(ToBank.InverseTransformPosition(BankHub+BankR*Site));
+                    RibSheet->Spread(*CreaseRig,SleeveStrip);
+                    for(int i:{0,2}) {
+                        V Travel=(ToBank.TransformPosition(CreaseRig->Pose[i])-BankHub)/BankR-SleeveStrip.P[i];
+                        if(!Step) DrawAlong+=FMath::Sign(Rake)*Travel.X;
+                        Travel.Z*=2.;
+                        SkewOver=FMath::Max(SkewOver,Travel.Size()-Paid*BankLength);
+                    }
+                }
+                UE_LOG(LogTemp,Display,TEXT("Sail rake %.2f longitudinal %.4f excess %.5f radii"),Rake,DrawAlong,SkewOver);
+                Require(DrawAlong>.5&&SkewOver<.001,
+                    TEXT("A returning fold shares its length between the outward, overhead and longitudinal draws"));
+            }
             // Return the same fold below the shoulder. The inner station
             // has a short loop. The sixth can follow the same rib freely.
             FScan TroughStrip;
@@ -35141,6 +35334,91 @@ void FStreet::Verify(bool Write)
                     FlankHz,int(FlankClear),BlockedFlank,SeenFlank,int(VacatedFlank));
                 Require(FlankClear&&VacatedFlank&&BlockedFlank>0&&SeenFlank<BlockedFlank,
                     TEXT("The trapped eye recovers a clear flank beside a detached heel without losing the core or steering"));
+            }
+            // The crawl eye is still turning away from the break in a
+            // pair of fallen case panels. Start with the measured pan and
+            // pitch change over the preceding 24 Hz step, on both flanks.
+            BridgeCore.Severed=0;
+            BridgeCore.Trapped=false;
+            BridgeCore.Mass=14.7f;
+            BridgeCore.Body->SetSphereRadius(.41*BridgeCore.FreeRadius());
+            const double GapCore=BridgeCore.Radius();
+            BearingStep->SetWorldLocation(OverSlot-Up*(GapCore+6.),false,nullptr,ETeleportType::TeleportPhysics);
+            BridgeCore.Pose={V::ZeroVector,V(-13.,0.,68.),V(0.,10.,0.),V(0.,-10.,0.),
+                Up*20.,-Up*12.,V(54.,16.,-15.),V(54.,-16.,-15.)};
+            const V GapTarget=OverSlot+Up*(.11*GapCore);
+            for(double GapSide:{-1.,1.}) {
+                constexpr float GapDt=1.f/24.f;
+                const Rot GapLook(-8.,25.*GapSide,0.),GapInitial(53.826,179.863*GapSide,0.);
+                const V IncomingRate=V(-1.436*GapSide,.119,0.)/GapDt;
+                const double RateBudget=DeckRig->Tune.OrbitSpeed*GapDt/DeckRig->Tune.OrbitRamp;
+                bool GapBounded=true;
+                auto StartGap=[&]() {
+                    DeckRig->View=GapLook;
+                    DeckRig->BurialRate=IncomingRate;
+                    DeckRig->BurialArm=GapInitial.Vector()*172.7;
+                    DeckRig->BurialRise=.17;
+                    DeckRig->BurialClip=105.5f;
+                    DeckRig->Lens=(-DeckRig->BurialArm).Rotation();
+                    DeckRig->Camera=GapTarget+DeckRig->BurialArm+DeckRig->Lens.RotateVector(Up)*DeckRig->BurialRise;
+                };
+                auto SeesCore=[&]() {
+                    const V EyeAt=DeckRig->Camera,RayToCore=OverSlot-EyeAt;
+                    const Rot Looking=DeckRig->Lens;
+                    const double Depth=RayToCore|Looking.Vector();
+                    const double Slope=StreetLens::HalfHeight()*Looking.RotateVector(Up).Z-Looking.Vector().Z;
+                    const double NearDepth=FMath::Min(double(DeckRig->BurialClip),(EyeAt.Z-DeckRig->BurialFloor()-6.)/Slope);
+                    return NearDepth>2.&&Depth>NearDepth+GapCore&&
+                        FMath::Abs(RayToCore|Looking.RotateVector(Up))<.39*Depth&&
+                        FMath::Abs(RayToCore|Looking.RotateVector(V::RightVector))<.69*Depth&&
+                        !DeckRig->Trace(EyeAt+RayToCore*(NearDepth/Depth),OverSlot,0.,BridgeCore.Body).bBlockingHit;
+                };
+                auto StepGap=[&]() {
+                    const V PriorRate=DeckRig->BurialRate;
+                    const Rot PriorEye=DeckRig->BurialArm.Rotation();
+                    GapBounded&=DeckRig->BurialView(GapDt)&&DeckRig->View.Equals(GapLook,.001);
+                    const Rot Advance=(DeckRig->BurialArm.Rotation()-PriorEye).GetNormalized();
+                    const V Actual=V(Advance.Yaw,Advance.Pitch,0.)/GapDt;
+                    GapBounded&=Actual.Size()<=DeckRig->Tune.OrbitSpeed+.01&&
+                        V::Dist(PriorRate,Actual)<=RateBudget+.01&&Actual.Equals(DeckRig->BurialRate,.01);
+                    return SeesCore();
+                };
+                StartGap();
+                bool RoadClear=SeesCore();
+                for(int Beat=0;Beat<6;++Beat) RoadClear&=StepGap();
+                RoadClear&=DeckRig->BurialRate.IsNearlyZero(.01)&&
+                    (DeckRig->BurialArm.Rotation()-GapInitial).GetNormalized().Euler().Size()<1.;
+                // The two four-centimetre plates leave a 32 cm opening.
+                auto PanelAt=[&](double Across) {
+                    auto* Sheet=PrepareShape(TEXT("Cube"),TEXT("enamel"),OverSlot+V(-25.,GapSide*Across,69.-GapCore),
+                        V(4.,132.,138.),Rot::ZeroRotator);
+                    DeckRig->Solid(Sheet,false);
+                    return Sheet;
+                };
+                auto* NearSheet=PanelAt(64.9);
+                auto* FarSheet=PanelAt(-99.1);
+                StartGap();
+                // Independently brake and reverse in four legal steps.
+                // The entire ray to the core then fits through the slot.
+                Rot GapRoute=GapInitial;
+                V RouteRate=IncomingRate;
+                for(int Beat=0;Beat<4;++Beat) {
+                    const V WantedRate(DeckRig->Tune.OrbitSpeed*GapSide,0.,0.);
+                    RouteRate+=(WantedRate-RouteRate).GetClampedToMaxSize(RateBudget);
+                    GapRoute+=Rot(RouteRate.Y*GapDt,RouteRate.X*GapDt,0.);
+                }
+                const bool HasLane=!SeesCore()&&
+                    DeckRig->Trace(DeckRig->Camera,OverSlot,0.,BridgeCore.Body).GetComponent()==NearSheet&&
+                    !DeckRig->Trace(GapTarget+GapRoute.Vector()*172.7,OverSlot,.5,BridgeCore.Body).bBlockingHit;
+                int OpenSteps=0;
+                for(int Beat=0;Beat<6;++Beat) OpenSteps+=StepGap();
+                const double SwingBack=(DeckRig->BurialArm.Rotation()-GapInitial).GetNormalized().Yaw*GapSide;
+                UE_LOG(LogTemp,Display,TEXT("Panel reversal %.0f road %d lane %d bounded %d yaw %.3f seen %d"),
+                    GapSide,int(RoadClear),int(HasLane),int(GapBounded),SwingBack,OpenSteps);
+                Require(RoadClear&&HasLane&&GapBounded&&SwingBack>0.&&OpenSteps>=2&&SeesCore(),
+                    TEXT("The reversing crawl eye sees the core through a reachable panel gap and brakes on a clear street"));
+                NearSheet->DestroyComponent();
+                FarSheet->DestroyComponent();
             }
             if(DeckRig->CoreLight) DeckRig->CoreLight->DestroyComponent();
             BridgeCore.Hide->DestroyComponent();
@@ -48850,6 +49128,21 @@ void FStreet::Verify(bool Write)
                     PairPeak=FMath::Max(PairPeak,PairMove);
                     PairLost+=!PairFits(AwnRig->Camera,AwnRig->Lens,StreetLens::Aspect);
                     BothInSight&=PairChord(PairBefore,AwnRig->Camera)&&AwnRig->Targeting()&&AwnRig->View.Equals(PairAim,.001);
+                    if(PairBeat==14) {
+                        // The independent lane reached this eye on the preceding beat.
+                        // One swept step along its boom can keep both cores inside
+                        // the vertical centre guide even after the attacker retreats.
+                        const V PairReveal=PairWitness+PairStep+(PairWitness-PairRoot).GetClampedToMaxSize(AwnStep);
+                        const double PairReserve=StreetLens::Aspect/.85;
+                        const bool PairRoom=PairChord(PairWitness,PairReveal)&&V::Dist(PairRoot,PairReveal)<=539.&&
+                            V::Dist(PairWitness+PairStep,PairReveal)<=AwnStep+.01&&
+                            !World->SweepTestByChannel(PairRoot-Up*(.49*AwnR),PairReveal,FQuat::Identity,ECC_Camera,AwnSight,AwnRay)&&
+                            PairFits(PairReveal,Rot(-76.,PairAim.Yaw,0.),PairReserve);
+                        const bool PairFramed=PairFits(AwnRig->Camera,AwnRig->Lens,PairReserve);
+                        UE_LOG(LogTemp,Display,TEXT("Awning reserve low %d lane %d framed %d boom %.2f"),
+                            int(LowerEye),int(PairRoom),int(PairFramed),V::Dist(PairRoot,AwnRig->Camera));
+                        Require(PairRoom&&PairFramed,TEXT("A swept lock recovers vertical room for both fighters under the awning"));
+                    }
                     // Could the last eye have travelled with the body for one
                     // tick, then joined this exact shot on a clear chord?
                     if(PairCarry.IsSet()) {
@@ -58770,6 +59063,102 @@ void FStreet::Verify(bool Write)
                     FanRig->RigidReceivers.Remove(TestArm.Body);
                     TestArm.Body->DestroyComponent();
                     TestArm.Body=OldChest;
+                }
+                // A loose pane turns through a rising calf between all three
+                // corner rays. The limb must return the load once at the glass,
+                // including its moment, without giving up the swept clearance.
+                for(double SpinHand:{-1.,1.}) for(int ShardCase=0;ShardCase<6;++ShardCase) {
+                    const bool ShardMiss=ShardCase==1,ShardAway=ShardCase==2,ShardPaid=ShardCase==3;
+                    ++FanRig->Frame;
+                    const V ShardRoot=TestBase+Up*2040.;
+                    const FQuat ShardTurn(Up,.09*SpinHand);
+                    FPart ShardTrial;
+                    ShardTrial.Kind=FPart::Loose; ShardTrial.Finish=TEXT("market_pane");
+                    ShardTrial.Size=V(.9,28.,4.); ShardTrial.Center=ShardRoot;
+                    ShardTrial.Angle=ShardTurn.Inverse().Rotator();
+                    ShardTrial.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+                    auto* ShardBody=FanRig->Add(ShardTrial);
+                    FanRig->CaptureRelease(MakeArrayView(&ShardBody,1));
+                    ShardBody->SetWorldRotation(ShardTurn,false,nullptr,ETeleportType::TeleportPhysics);
+                    ShardBody->SetPhysicsAngularVelocityInRadians(Up*(SpinHand*.18*(ShardAway?-24.:24.)));
+                    auto* ShardPrior=TestArm.Body;
+                    TestArm.Body=Component<USphereComponent>();
+                    TestArm.Body->SetSphereRadius(14.f);
+                    TestArm.Body->SetWorldLocation(ShardRoot+V(0.,64.,92.));
+                    FanRig->Solid(TestArm.Body,true,100.f);
+                    FanRig->ReadReceivers();
+                    auto& ShardTrack=FanRig->RigidReceivers.FindChecked(ShardBody);
+                    const uint8 ShardShare=FanRig->ShaftShare(TestArm);
+                    const uint8 OtherShare=FanRig->ShaftShare(FanRig->Rival);
+                    ShardTrack.ShaftPaid=uint8(OtherShare|(ShardPaid?ShardShare:0));
+                    if(ShardCase==4) TestArm.Grip=ShardBody;
+                    if(ShardCase==5) TestArm.Plants.Add({ShardBody,ShardRoot+Up*2.,Up,9});
+                    TestArm.Hide->SetWorldTransform(FTransform(FQuat::Identity,ShardRoot,V(88.)));
+                    FScan ShardCuff;
+                    ShardCuff.Index={0,1,2};
+                    FProcMeshSection ShardOld;
+                    ShardOld.ProcIndexBuffer={0,1,2};
+                    for(V ShardSite:{V(0.,8.,-5.),V(0.,8.,5.),V(0.,12.,5.)}) {
+                        if(ShardMiss) ShardSite.Y+=8.;
+                        ShardCuff.P.Add((ShardSite+Up)/88.);
+                        ShardOld.ProcVertexBuffer.Emplace_GetRef().Position=ShardSite/88.;
+                        ShardOld.SectionLocalBox+=ShardSite/88.;
+                    }
+                    ShardCuff.BindFans({0,1,2});
+                    ShardCuff.BindSweeps();
+                    TestArm.Hide->SetProcMeshSection(0,ShardOld);
+                    auto ShardKick=[](UPrimitiveComponent* Item) {
+                        return V(Item->BodyInstance.GetPhysicsActor()->GetGameThreadAPI().LinearImpulseVelocity())*Item->GetMass();
+                    };
+                    auto ShardTwist=[&]() {
+                        return V(ShardBody->BodyInstance.GetPhysicsActor()->GetGameThreadAPI().AngularImpulseVelocity());
+                    };
+                    auto RunShard=[&]() {
+                        TestArm.Pose=ShardCuff.P;
+                        TestArm.SlideHide(*FanRig,ShardCuff,TestArm.Hide->GetComponentTransform());
+                    };
+                    const V ShardStart=ShardKick(ShardBody),RootStart=ShardKick(TestArm.Body),TwistStart=ShardTwist();
+                    RunShard();
+                    const V ShardPay=ShardKick(ShardBody)-ShardStart,RootPay=ShardKick(TestArm.Body)-RootStart;
+                    const V ShardTorque=ShardTwist()-TwistStart;
+                    double ShardRaw=0.,ShardDepth=0.,ShardGap=DBL_MAX;
+                    VisitContactHulls(ShardBody->BodyInstance,[&](const auto& Hull,const FTransform& Last,const FBox&) {
+                        const FLimbMotion Track(ShardTrack.Start,Last);
+                        for(int k=0;k<=96;++k) {
+                            const double T=k/96.;
+                            const FTransform Recv=Track.At(T);
+                            V Free[3],Seat[3],Witness;
+                            for(int j=0;j<3;++j) {
+                                auto Sample=[&](V Goal) {
+                                    return Recv.InverseTransformPosition(ShardRoot+88.*FMath::Lerp(ShardOld.ProcVertexBuffer[j].Position,Goal,T));
+                                };
+                                Free[j]=Sample(ShardCuff.P[j]);
+                                Seat[j]=Sample(TestArm.Pose[j]);
+                                Chaos::FVec3 Gauge;
+                                ShardGap=FMath::Min(ShardGap,double(Hull.PhiWithNormal(Free[j],Gauge)));
+                            }
+                            ShardRaw=FMath::Max(ShardRaw,ProbeTriangle(Hull,Free[0],Free[1],Free[2],Witness,0.));
+                            ShardDepth=FMath::Max(ShardDepth,ProbeTriangle(Hull,Seat[0],Seat[1],Seat[2],Witness,0.));
+                        }
+                    });
+                    RunShard();
+                    const double ShardRepeat=(ShardKick(ShardBody)-ShardStart-ShardPay).Size()+
+                        (ShardTwist()-TwistStart-ShardTorque).Size();
+                    UE_LOG(LogTemp,Display,TEXT("Shard spin %.0f case %d corner %.4f raw %.4f held %.4f Ns %.5f spin %.5f sum %.6f extra %.6f"),
+                        SpinHand,ShardCase,ShardGap,ShardRaw,ShardDepth,ShardPay.X*.01,ShardTorque.Z,(ShardPay+RootPay).Size(),ShardRepeat);
+                    Require(ShardTrack.Continuous&&FanRig->Parts.FindChecked(ShardBody).CanNudge(ShardBody,TestArm.PhysicalMass())&&
+                        ShardGap>1.&&ShardGap<DBL_MAX&&ShardDepth<.001&&
+                        (ShardMiss?ShardRaw<.001:ShardRaw>.44)&&(ShardPay+RootPay).Size()<.001&&ShardRepeat<.001&&
+                        ShardTrack.ShaftPaid==(OtherShare|((ShardPaid||!ShardCase)?ShardShare:0))&&
+                        (ShardCase?ShardPay.IsNearlyZero(.001)&&ShardTorque.IsNearlyZero(.001):
+                            SpinHand*ShardPay.X>.01&&SpinHand*ShardTorque.Z<-.01&&FMath::Abs(ShardTorque.Z)<.18*24.),
+                        TEXT("A turning shard exchanges one opposed impulse through a rising face only while free, unpaid and closing"));
+                    if(ShardCase==5) TestArm.Plants.Pop();
+                    TestArm.Grip.Reset();
+                    FanRig->Remove(ShardBody);
+                    FanRig->RigidReceivers.Remove(TestArm.Body);
+                    TestArm.Body->DestroyComponent();
+                    TestArm.Body=ShardPrior;
                 }
                 // A loose front rail rolls 2.56 rad while its axis turns
                 // only .138 rad. Test both ends. The same turn can take

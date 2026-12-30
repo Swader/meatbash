@@ -1781,7 +1781,8 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
             const bool Unpaid=Pass==0&&MovingPart&&!Cable&&Piece&&
                 !(MovingPart->ShaftPaid&Street.ShaftShare(*this))&&Hit.Surface!=Street.Held&&Hit.Surface!=Grip.Get();
             const bool IncomingRail=Unpaid&&Wire&&Piece->Kind==FPart::Loose;
-            const bool IncomingCut=Unpaid&&Piece->LooseCut()&&
+            const bool LightPane=Unpaid&&Piece->Glazing()&&Piece->CanNudge(Hit.Surface,PhysicalMass());
+            const bool IncomingStroke=Unpaid&&(Piece->LooseCut()||LightPane)&&
                 !Plants.ContainsByPredicate([&](const auto& Seat){return Seat.Floor.Get()==Hit.Surface;});
             Receivers.Visit(Hit,*Rigid,[&](const auto& Hull,const FTransform& Frame,const FBox& Box,const FLimbMotion* TravelPose) {
                 // The first touch often happens before the line starts
@@ -2133,6 +2134,19 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                             Rounding=TravelPose->LiftedLip(Box,A,B,Draw,Wall,CornerPush,Knots);
                         const V Out=Frame.TransformVectorNoScale(Wall.Normal);
                         if(IncomingRail&&Shaft&&!Pierced) SkinBlow.Measure(*Shaft,Hull,Faces.GetData()+t,Start,Unloaded,Out);
+                        if(IncomingStroke&&LightPane&&!Pierced&&SkinBlow.Advance==0.) {
+                            // A shard can pass between the three corner rays. Find
+                            // the nearest point of the old triangle, then cast that
+                            // same material point on its original unloaded stroke.
+                            // Proximity alone cannot drive a loose pane.
+                            V Near,W;
+                            if(ProbeTriangle(Hull,A[0],A[1],A[2],Near,-DBL_MAX)<-.001&&
+                               FMath::ComputeBarycentricTri(Near,A[0],A[1],A[2],W,1.e-16)&&W.GetMin()>=0.) {
+                                const V Aim=Unloaded[Faces[t]]*W.X+Unloaded[Faces[t+1]]*W.Y+Unloaded[Faces[t+2]]*W.Z;
+                                SkinBlow.MeasureCut(*TravelPose,Knots,Hull,Box,Near,Frame.InverseTransformPosition(Aim),
+                                    Prior.TransformPosition(Near),Aim);
+                            }
+                        }
                         const bool SamePlane=TravelPose&&!Wire&&!Rounding&&Prior.GetScale3D()==V::OneVector&&
                             Prior.TransformVectorNoScale(Wall.Normal).Equals(Out,1.e-8)&&
                             FMath::Abs((NewOrigin-OldOrigin)|Out)<.001;
@@ -2173,7 +2187,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                             const double Push=Priced?CornerPush[j]:Wall.Height-(B[j]|Wall.Normal);
                             if(Push<.001) continue;
                             const int Id=Faces[t+j];
-                            if(IncomingCut&&End[Id]==Unloaded[Id])
+                            if(IncomingStroke&&End[Id]==Unloaded[Id])
                                 SkinBlow.MeasureCut(*TravelPose,Knots,Hull,Box,A[j],B[j],Start[Id],Unloaded[Id]);
                             V Slip=V::ZeroVector;
                             // A pinned fold can be left behind as the rest of the
@@ -2403,7 +2417,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                     }
                 }
             });
-            if(IncomingRail||IncomingCut) SkinBlow.Apply(*this,Hit.Surface,*MovingPart,Street.ShaftShare(*this));
+            if(IncomingRail||IncomingStroke) SkinBlow.Apply(*this,Hit.Surface,*MovingPart,Street.ShaftShare(*this));
         }
         // A fold still pinned on the far side of a plate can pull a
         // long spike out of one triangle. Pass the excess along its

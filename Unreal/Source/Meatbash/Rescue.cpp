@@ -2263,15 +2263,18 @@ bool FStreet::BurialView(float Dt)
     // Evaluate the angle we can reach with the current turning rate.
     // Pitch and yaw draw on one angular budget. A change of shoulder
     // must first brake the old turn before accelerating the other way.
-    auto NextAngle=[&](Rot Wanted) {
+    auto TurnGoal=[&](Rot Wanted) {
         const Rot Gap=(Wanted-OldAngle).GetNormalized();
-        const V Goal=V(Gap.Yaw,Gap.Pitch,0.).GetClampedToMaxSize(Speed*Dt)/FMath::Max(.0001,double(Dt));
-        const V Rate=BurialRate+(Goal-BurialRate).GetClampedToMaxSize(RateChange);
-        Rot Reachable=OldAngle+Rot(Rate.Y*Dt,Rate.X*Dt,0.);
-        Reachable.Pitch=FMath::Clamp(Reachable.Pitch,FMath::Min(OldAngle.Pitch,LowOrbit),FMath::Max(OldAngle.Pitch,75.));
+        return V(Gap.Yaw,Gap.Pitch,0.).GetClampedToMaxSize(Speed*Dt)/FMath::Max(.0001,double(Dt));
+    };
+    auto NextAngle=[&](Rot From,V PriorRate,V Goal) {
+        const V Rate=PriorRate+(Goal-PriorRate).GetClampedToMaxSize(RateChange);
+        Rot Reachable=From+Rot(Rate.Y*Dt,Rate.X*Dt,0.);
+        Reachable.Pitch=FMath::Clamp(Reachable.Pitch,FMath::Min(From.Pitch,LowOrbit),FMath::Max(From.Pitch,75.));
         return Reachable;
     };
-    Rot DirectionToEye=Wide?Choice:NextAngle(Approach);
+    const V TurnRate=TurnGoal(Approach);
+    Rot DirectionToEye=Wide?Choice:NextAngle(OldAngle,BurialRate,TurnRate);
     if(!Wide) {
         // Two clear views can have a beam between them. Test the actual
         // next position of the moving eye. Take the clearer edge of the
@@ -2288,20 +2291,27 @@ bool FStreet::BurialView(float Dt)
                 const double Blind=FMath::SmoothStep(.11,.49,Best-Visible)*
                     (1.-FMath::SmoothStep(.41,.72,Visible));
                 const double Drift=FMath::Clamp((Visible-.26)*.18,.025,.11)+.16*Blind;
-                auto Route=[&](Rot Near,double Score) {
+                auto Route=[&](Rot Near,V Goal,double Score) {
                     if(Blind<=.01) return Score;
-                    Rot Peek=OldAngle+(Near-OldAngle).GetNormalized()*
-                        FMath::Min(4.,.19/FMath::Max(.001,double(Dt)));
-                    Peek.Pitch=FMath::Clamp(Peek.Pitch,LowOrbit,75.);
+                    // The first step toward a gap can still be braking
+                    // away from it. Carry the turn through the same ramp.
+                    const double Steps=FMath::Min(4.,.19/FMath::Max(.001,double(Dt)));
+                    Rot Peek=OldAngle;
+                    for(int i=0;i<Steps;++i) {
+                        const Rot Arc=(Near-Peek).GetNormalized();
+                        Peek+=Arc*FMath::Min(1.,Steps-i);
+                        if(i+1<Steps) Near=NextAngle(Peek,V(Arc.Yaw,Arc.Pitch,0.)/Dt,Goal);
+                    }
                     return FMath::Lerp(Score,Clearance(Peek.Vector()),Blind*.54);
                 };
-                double LocalBest=Route(DirectionToEye,Direct);
+                double LocalBest=Route(DirectionToEye,TurnRate,Direct);
                 for(auto Delta:{FVector2D(0.,0.),FVector2D(1.,0.),FVector2D(-1.,0.),
                     FVector2D(0.,1.),FVector2D(0.,-1.),FVector2D(.707,.707),FVector2D(-.707,.707),
                     FVector2D(.707,-.707),FVector2D(-.707,-.707)}) {
-                    const Rot Candidate=NextAngle(OldAngle+Rot(Delta.Y*Step,Delta.X*Step,0.));
+                    const V CandidateRate=TurnGoal(OldAngle+Rot(Delta.Y*Step,Delta.X*Step,0.));
+                    const Rot Candidate=NextAngle(OldAngle,BurialRate,CandidateRate);
                     const double Miss=FVector2D(Delta.X-IntendedStep.Yaw/Step,Delta.Y-IntendedStep.Pitch/Step).Size();
-                    const double Grade=Route(Candidate,Clearance(Candidate.Vector()))-Drift*Miss-.033;
+                    const double Grade=Route(Candidate,CandidateRate,Clearance(Candidate.Vector()))-Drift*Miss-.033;
                     if(Grade>LocalBest) {LocalBest=Grade;DirectionToEye=Candidate;}
                 }
             }

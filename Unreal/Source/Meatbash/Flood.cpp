@@ -4769,7 +4769,7 @@ void FFlood::Draw(FStreet& S)
     struct FTrack {
         V Centre,Along,Side;
         double Shear,Pressure,Turn,Aeration,HeightScale,WaveNumber,Even,Odd;
-        double Orbit,InverseLimit;
+        double Orbit,InverseLimit,FilmOrbit;
     };
     TArray<FTrack> Tracks;
     Tracks.Reserve(Bows.Num());
@@ -4903,9 +4903,14 @@ void FFlood::Draw(FStreet& S)
             const double K=PI/R;
             const auto Wave=WaveMotion(Gravity,K,K*H[Cell]);
             const double Celerity=Wave.Group+Wave.Slip/K;
+            // The opposed odd profiles coincide on entry. Their displacement
+            // cancels there. Translation and phase slip both contribute to
+            // its first derivative, which must equal the orbital speed.
+            const double ReleaseOrbit=Celerity>0.?Sigma*Gravity/Celerity:0.;
+            const double ReleaseRate=Wave.Group/Sigma+Wave.Slip/FMath::Sqrt(3.);
             const int Id=Tracks.Add({Bow.Point,Along/(1.24*R),Side/Sigma,.16*R/Sigma,
                 Pressure,Turn,Aeration,HeightScale,FMath::Sqrt(6.)/Sigma,Cosine,Sine*FMath::Sqrt(3.),
-                Celerity>0.?Sigma*Gravity/Celerity:0.,1./FMath::Min(SlopeLimit/K,DraftLimit*H[Cell])});
+                ReleaseOrbit,1./FMath::Min(SlopeLimit/K,DraftLimit*H[Cell]),ReleaseRate>0.?ReleaseOrbit/ReleaseRate:0.});
             const V Extent=Along.GetAbs()*(2.3*1.24*R)+
                 Side.GetAbs()*(.16*R+2.4*Sigma)+V(.28*PitchCm+.1);
             // Clip each tile to the exact vertex rectangle already
@@ -5265,6 +5270,8 @@ void FFlood::Draw(FStreet& S)
         // A hollow behind the crest keeps the surface from ballooning.
         double Head=0.,Raised=0.,Lace=0.,SmoothWater=0.,Steepness=0.;
         double OrbitX=0.,OrbitY=0.,OrbitBudget=0.;
+        FVector2D BowShift=FVector2D::ZeroVector;
+        double BowDemand=0.;
         // A centred difference retains sin(q)/q of a travelling slope.
         // Use the physical pitch in each direction and fade the recovery
         // below three samples, reaching zero at the two-sample limit.
@@ -5302,18 +5309,26 @@ void FFlood::Draw(FStreet& S)
             // Vorticity still affects the air caught in this crest.
             const double Wake=Track.Pressure*FMath::Exp(-D2);
             const double Shape=Track.Even*(1.-2.*AcrossWake*AcrossWake)+Track.Odd*AcrossWake;
-            const double WaveLift=Wake*Track.HeightScale*Shape;
+            const double WakeEnvelope=Wake*Track.HeightScale;
+            const double WaveLift=WakeEnvelope*Shape;
             Head+=WaveLift;
             // Differentiate the released crest across the packet. Its
             // profile coordinate and Side already include 1/Sigma.
             // Leave the along-crest envelope and the mesh warp alone.
-            const double Grade=Wake*Track.HeightScale*(Track.Odd-4.*Track.Even*AcrossWake)-2.*AcrossWake*WaveLift;
+            const double Grade=WakeEnvelope*(Track.Odd-4.*Track.Even*AcrossWake)-2.*AcrossWake*WaveLift;
             MissingX+=LostSlope(FMath::Sqrt(6.)*Track.Side.X*PitchX,Grade*Track.Side.X);
             MissingY+=LostSlope(FMath::Sqrt(6.)*Track.Side.Y*PitchY,Grade*Track.Side.Y);
             const double Orbit=WaveLift*Track.Orbit;
             OrbitX+=Track.Side.X*Orbit;
             OrbitY+=Track.Side.Y*Orbit;
             OrbitBudget+=FMath::Abs(WaveLift)*Track.InverseLimit;
+            // Negative integral of the same Gaussian profile across the
+            // wave. The material returns to rest on both sides. Bound
+            // overlapping excursions even at nodes of zero elevation.
+            const double LabelShift=WakeEnvelope*Track.FilmOrbit*(.5*Track.Odd-AcrossWake*Track.Even);
+            BowShift.X+=Track.Side.X*LabelShift;
+            BowShift.Y+=Track.Side.Y*LabelShift;
+            BowDemand+=WakeEnvelope*Track.InverseLimit;
             const double Positive=FMath::Max(.0,WaveLift);
             Raised+=Positive;
             Steepness+=Positive*Track.WaveNumber;
@@ -5618,7 +5633,8 @@ void FFlood::Draw(FStreet& S)
         const double Share=OrbitBudget>1.?1./OrbitBudget:1.;
         // SheetWater samples its large bubbles at UV0 minus UV3.
         // Share the wake limit with the local film velocity in G/B.
-        FoamTravel[i]=(FVector2D(SwellTravel)+SwellOffset*Share)*.0026;
+        const double BowShare=BowDemand*Share>1.?1./BowDemand:Share;
+        FoamTravel[i]=(FVector2D(SwellTravel)+SwellOffset*Share+BowShift*BowShare)*.0026;
         Colors[i]=FColor(FMath::Clamp(Foam,0.,1.)*255,Flow(float(U+OrbitX*Share)),Flow(float(W+OrbitY*Share)),Coverage*255);
         if(!WakeLift.IsEmpty()&&Colors[i].A) WakeLift[i]=FVector3f(float(CombinedLift),float(MissingX),float(MissingY));
     });
