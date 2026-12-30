@@ -2205,16 +2205,8 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             const V Near=Look.UnrotateVector(Root-At);
             const V Far=Look.UnrotateVector(OtherCore-At);
             if(Guide&&Far.X>0.) {
-                // A centre barely inside the guide can leave half the
-                // torso outside the picture. Reserve its projected radius
-                // against the same upper and lower planes as the lens.
-                const double Slope=Aperture(Near)/StreetLens::Aspect;
-                const double Rim=FMath::Sqrt(1.+Slope*Slope);
-                const double OtherR=(WatchingScout()?Scout:Rival).Radius();
-                const double EnemyRoom=FMath::Max(.15*Slope*Far.X,OtherR*Rim);
-                const double BodyRoom=FMath::Max(.15*Slope*Near.X,R*Rim);
-                *Guide=FMath::Max3(.0,FMath::Abs(Far.Z)+EnemyRoom-Slope*Far.X,
-                    FMath::Abs(Near.Z)+BodyRoom-Slope*Near.X)/R;
+                const double Slope=CentreWidth(Near)/StreetLens::Aspect;
+                *Guide=FMath::Max3(.0,FMath::Abs(Far.Z)-Slope*Far.X,FMath::Abs(Near.Z)-Slope*Near.X)/R;
             }
             const double Height=Aperture(Near)/StreetLens::Aspect;
             return FMath::Max(.0,FMath::Abs(Far.Z)-Far.X*Height);
@@ -2909,7 +2901,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             };
             ResolveStep(Target);
             ResolveStep(PriorEye+Advance);
-            if(FramePair&&(RivalCrop(PriorEye)>0.||CentreBlocked)) {
+            if(FramePair&&RivalCrop(PriorEye)>0.) {
                 // Extend the current line to the player. A vertical lift
                 // can hit the canopy, while this sweep keeps the player
                 // in the same part of the frame and draws the rival in.
