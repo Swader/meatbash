@@ -625,6 +625,18 @@ if(corner) {
   // A turn out and back still moves the whole background even when
   // the final heading and individual camera steps are both legal.
   const acquire=eyes.slice(267,280)
+  // A delayed shoulder change can slide the player across the picture
+  // after the lock has stopped turning. This 24 Hz replay has no look
+  // input here. Measure only clear steps, in the published lens frame.
+  let shoulderRate=0
+  for(let i=268;i<280;i++) {
+    if(+sight[i-1][2]||+sight[i][2]||delta(eyes[i].yaw,eyes[i-1].yaw)>.2)continue
+    const [frame,,side,,radius]=screen[i]
+    const rate=24*Math.abs(side-screen[i-1][2])/radius
+    assert(rate<4,'Shoulder jumped '+rate.toFixed(2)+' radii/s under a steady lock at '+frame)
+    shoulderRate=Math.max(shoulderRate,rate)
+  }
+  console.log('Clear shoulder travel '+shoulderRate.toFixed(2)+' radii/s')
   const travel=acquire.slice(1).reduce((sum,eye,i)=>sum+delta(eye.yaw,acquire[i].yaw),0)
   const excess=Math.max(0,travel-delta(acquire.at(-1).yaw,acquire[0].yaw))
   const angularRadius=Math.max(...screen.slice(267,280).map(([,depth,,,r])=>Math.atan2(r,depth)*180/Math.PI))

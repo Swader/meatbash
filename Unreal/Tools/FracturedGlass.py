@@ -47,7 +47,7 @@ def color(label,y,value):
 # barycentric weight and the negative width of the chipped band.
 # Split sides share UV1. Their UV3 stores negative width and cut length.
 inputs=[]
-for key in ('CutXY','EndDistance','CutFan','FromTip'):
+for key in ('CutXY','EndDistance','CutFan','FromTip','SheetNormal'):
     pin=u.CustomInput()
     pin.set_editor_property('input_name',key)
     inputs.append(pin)
@@ -125,13 +125,25 @@ fracture=expr('Custom',-985,-395,inputs=inputs,description='Coverage and slope o
     // including the zero-area limit at grazing incidence.
     powder*=1.-smoothstep(.39,.64,FromTip);
     scatter=max(scatter,powder*(.76+.24*crush)*saturate(1000.*w));
-    return float4(scatter,normalize(float3(slope,1.)));
+    float3 lip=normalize(float3(slope,1.));
+    // Both shop caps keep the fitted pane's UV0 and tangent frame.
+    // Replace its film with the bevel normal across the broken area.
+    if (CutFan.y < 0.) {
+        float3 sheet=normalize(SheetNormal*float3(.042,.042,1.));
+        float removed=saturate(max(powder,max(broken.x,max(broken.y,broken.z))));
+        lip=normalize(lerp(sheet,lip,removed));
+    }
+    return float4(scatter,lip);
 """)
 uv=[expr('TextureCoordinate',-1320,-750+i*175,coordinate_index=i) for i in range(4)]
 for channel,key in enumerate(('CutXY','EndDistance','CutFan'),1):
     wire(uv[channel],fracture,key)
 if not edit.connect_material_expressions(expr('VertexColor',-1320,-50),'A',fracture,'FromTip'):
     raise RuntimeError('No glass impact corner input')
+film=expr('TextureSample',-1320,125,texture=assets.load_asset(root+'grit_n'),
+          sampler_type=u.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+wire(uv[0],film,'UVs')
+wire(film,fracture,'SheetNormal')
 coverage=expr('ComponentMask',-770,-395,r=True,g=False,b=False,a=False)
 normal=expr('ComponentMask',-770,-215,r=False,g=True,b=True,a=True)
 wire(fracture,coverage,'')

@@ -1958,11 +1958,29 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         if(LiftingEye) Target=HighEye;
         else if(HoldingWrist) Target=PriorEye;
         else if(Tracking&&Targeting()&&!Held&&GripRecoil<=0.f&&!WatchingScout()&&!Counter.Turning()&&
-                !ThreateningWrist&&!Restricted&&ShoulderMix==1.&&Rival.Body) {
+                !ThreateningWrist&&ShoulderMix==1.&&Rival.Body) {
             // Test the ordinary shoulder every frame. A clear view from the
             // flank is not a reason to return behind the same vehicle.
             const V MarkedCentre=Rival.Pos();
-            if(Coachwork.Contains(Trace(Goal,MarkedCentre,0.,Player.Body,Rival.Body).GetComponent())) {
+            if(Restricted&&!Departing&&!Recoiling&&!Passing&&Target==Goal) {
+                // A shortened boom can outlast the lock blend. Pay the
+                // remaining shoulder travel from the last published eye.
+                // Keep the full depth correction and the commanded turn.
+                const double Delta=((Goal-Root)|Right)-Relative.Y;
+                const double Step=StreetLens::LockOffset*R*Dt/StreetLens::ShoulderTime;
+                if(FMath::Abs(Delta)>Step) {
+                    const V Eye=Goal-Right*(Delta-FMath::Clamp(Delta,-Step,Step));
+                    const V Near=Framing.UnrotateVector(Root-Eye);
+                    const V Far=Framing.UnrotateVector(MarkedCentre-Eye);
+                    if(FMath::Abs(Near.Y)+1.55*R<=.733*Near.X&&FMath::Abs(Near.Z)+1.53*R<=.41*Near.X&&
+                       FMath::Abs(Far.Y)+Rival.Radius()<=.733*Far.X&&FMath::Abs(Far.Z)+Rival.Radius()<=.398*Far.X&&
+                       !World->SweepTestByChannel(Pivot,Eye,FQuat::Identity,ECC_Camera,Probe,Query)&&
+                       !World->SweepTestByChannel(Camera,Eye,FQuat::Identity,ECC_Camera,Probe,Query)&&
+                       !World->LineTraceTestByChannel(Eye,Root,ECC_Visibility,Query)&&
+                       !Trace(Eye,MarkedCentre,0.,Player.Body,Rival.Body).bBlockingHit)
+                        Target=Eye;
+                }
+            } else if(!Restricted&&Coachwork.Contains(Trace(Goal,MarkedCentre,0.,Player.Body,Rival.Body).GetComponent())) {
                 const V Local=Framing.UnrotateVector(Root-Goal);
                 const double Width=FMath::Min(3.*R,.733*Local.X-1.55*R);
                 const double PriorSide=Relative.Y<0.?-1.:1.;

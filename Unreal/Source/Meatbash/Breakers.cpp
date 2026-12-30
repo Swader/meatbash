@@ -41,7 +41,6 @@ bool ClearCrestRun(const FFlood& Pool,V From,V Run,double Duration,V Edge)
 }
 
 // A stopped tip can land while newly released water is still aloft.
-// Keep the original entry plane as a lower limit on the live pool.
 // Only younger water issued before impact can use its own remaining
 // fall. It never outlives the free flight checked at launch.
 bool ParcelReturned(const FFlood::FBreaker& A,double G,double Time,double Rise)
@@ -49,7 +48,14 @@ bool ParcelReturned(const FFlood::FBreaker& A,double G,double Time,double Rise)
     if(A.ReturnedAt<=0.f||Time<A.ReturnedAt) return false;
     if(A.KickZ>=0.||A.FirstWet<=0.f||Time>=A.Age||Time>=A.Life) return true;
     const double Hit=double(A.ReturnedAt)-A.FirstWet;
-    return A.Age-Time>=Hit||Rise<=Hit*(A.Throw.Z-.5*G*Hit)+A.MeetRise(Hit);
+    if(A.Age-Time>=Hit) return true;
+    if(Rise>Hit*(A.Throw.Z-.5*G*Hit)+A.MeetRise(Hit)) return false;
+    // A lower reach can still be clear below the tip's entry height.
+    // Follow the local surface and the strand's entry history only
+    // within the surveyed run. Drift continues during the release delay.
+    if(!A.SupplyLine) return true;
+    const V Run=Flat(A.Flow+A.Throw);
+    return ((A.Flow*A.Age+A.Throw*Time)|Run)>Run.SizeSquared()*A.Life;
 }
 
 // Follow the centre knots used by DrawBreakers. The first two rows
@@ -645,6 +651,57 @@ bool CheckMovingFeed(UProceduralMeshComponent* Sheet)
                 UE_LOG(LogTemp,Display,TEXT("Parcel corner %d Hz sign %d bank %d end %d x %.3f gap %.3f cover %d film %.4f"),
                     Rate,Sign,Bank,int(n==End),Knot.Position.X,Gap,int(Knot.Color.A),Knot.UV2.Y);
                 Good&=(Clear?Gap>1.:Gap<-.5)&&(Knot.Color.A>0)==Wet&&(Knot.UV2.Y>0.)==Wet;
+            }
+            Good&=Paid.Num()==1&&Lane.Bows.Num()==2&&Lane.Volume()==Before;
+        }
+        // A stopped tip lands on a ridge. The middle of its pulse falls
+        // farther downstream, crossing that height over a lower receiver.
+        // Compare a flat pool, an intervening crest and a shorter survey.
+        for(int Bank:{0,1,2,3}) {
+            FFlood Lane;
+            Lane.Sheet=Sheet;
+            Lane.Bed.Init(0.f,FFlood::Cells);
+            Lane.Froth=Lane.Qx=Lane.Qy=Lane.Bed;
+            constexpr float Ridge=216.13f;
+            Lane.H.Init(Ridge,FFlood::Cells);
+            const int Shelf=FFlood::Source+Sign,Next=Shelf+Sign;
+            if(Bank!=1) Lane.H[Next]=190.79f;
+            if(Bank==2) Lane.H[Shelf]=245.f;
+            const double Before=Lane.Volume();
+            auto Arc=Lip;
+            Arc.Foot=V(-Sign*513.23,0.,267.05);
+            Arc.Flow=V(Sign*620.8*.42,0.,0.);
+            Arc.Throw=V(Sign*620.8*.58,0.,422.33);
+            Arc.MetFeed=Arc.MetAt=.2119;
+            Arc.KickZ=-106.032;
+            Arc.MeanKickZ=Arc.KickZ/(Bands-1);
+            Arc.SupplyLine->Braking[Bands/2]=float(Arc.KickZ);
+            Arc.HalfWidth=110.11f;
+            Arc.Age=.5f;
+            Arc.Life=Bank==3?1.03125f:1.27916f;
+            Lane.Breakers.Add(Arc);
+            FFlood::FReturnAir Paid;
+            const int FirstLook=Rate*9/8,End=Rate*7/6;
+            for(int n=Rate/2+1;n<=End;++n) {
+                Lane.Curl(1.f/Rate,&Paid);
+                if(n!=FirstLook&&n!=End) continue;
+                Lane.DrawBreakers();
+                const auto* Mesh=Sheet->GetProcMeshSection(2);
+                constexpr int Mid=4*Bands+Bands/2,Tip=8*Bands+Bands/2;
+                if(Lane.FallingFilm.Num()!=1||!Mesh||!Mesh->bSectionVisible||
+                   !Mesh->ProcVertexBuffer.IsValidIndex(Tip)) return false;
+                const auto& Knot=Mesh->ProcVertexBuffer[Mid];
+                const int Cell=Lane.CellAt(Knot.Position+Lane.Origin);
+                if(Cell!=(n==End?Next:Shelf)) return false;
+                const double Gap=Knot.Position.Z-Lane.H[Cell];
+                const bool Clear=n==End?Bank!=1:Bank!=2;
+                const bool Wet=n==End?Bank==0:Clear;
+                const auto& Tail=Lane.FallingFilm[0];
+                const double Plane=Arc.TipAt(Tail.ReturnedAt-Tail.FirstWet,Lane.Gravity).Z;
+                UE_LOG(LogTemp,Display,TEXT("Tail land %d Hz sign %d bank %d end %d z %.3f plane %.3f gap %.3f cover %d film %.4f"),
+                    Rate,Sign,Bank,int(n==End),Knot.Position.Z,Plane,Gap,int(Knot.Color.A),Knot.UV2.Y);
+                Good&=Tail.FirstWet>0.f&&FMath::Abs(Plane-Ridge)<.1&&Mesh->ProcVertexBuffer[Tip].Color.A==0&&
+                    (Clear?Gap>10.:Gap<-4.)&&(Knot.Color.A>0)==Wet&&(Knot.UV2.Y>0.)==Wet;
             }
             Good&=Paid.Num()==1&&Lane.Bows.Num()==2&&Lane.Volume()==Before;
         }

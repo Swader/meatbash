@@ -3099,6 +3099,14 @@ struct FGlassLips {
     }
 };
 
+static bool SeatsBar(const FPart& Core,const FPart& Cover)
+{
+    return Core.Site==Cover.Site&&(Core.Kind==FPart::Column||Core.Kind==FPart::Pier)&&
+        Core.Angle.Equals(Cover.Angle,.001)&&Core.Size.X<Cover.Size.X&&Core.Size.Y<Cover.Size.Y&&
+        V::DistSquared2D(Cover.Center,Core.Center)<.0001&&
+        FMath::IsNearlyEqual(FMath::Abs(Cover.Center.Z-Core.Center.Z),.5*(Core.Size.Z+Cover.Size.Z),.01);
+}
+
 void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg,UPrimitiveComponent* Striker,
     const FPanePulse* Pulse,const V* CastingContact)
 {
@@ -3484,12 +3492,18 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
         }
         return;
     }
+    const bool ExposedBar=(Found->Kind==FPart::Column||Found->Kind==FPart::Pier)&&Found->Finish==TEXT("oxidized");
+    float SocketDust=0.f;
     const bool Chipping=Force>Tune.ChipThreshold(*Found);
     if(Chipping&&!Found->Glazing()) {
         // Keep chipped masonry with the other persistent fragments.
         // A temporary rigid-body cube used to disappear after a second.
-        Eject(At-Axis*6.,-Axis*280.,13,Found->Spall());
-        Plume(At,-Axis*166+Up*68,Random.FRandRange(78,203));
+        // Keep the strike draw in sequence. Bare steel sheds no concrete
+        // until its cover actually separates at a socket.
+        if(!ExposedBar) Eject(At-Axis*6.,-Axis*280.,13,Found->Spall());
+        const float PuffSize=Random.FRandRange(78,203);
+        if(ExposedBar) SocketDust=PuffSize;
+        else Plume(At,-Axis*166+Up*68,PuffSize);
     }
     Sound(TEXT("spall1"),At);
     // The undamaged bed and the supported area around the first crater
@@ -3924,11 +3938,7 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
             // A side strip has the whole core behind it. At a shoe
             // or head the bar continues through the concrete instead.
             UPrimitiveComponent* StemBody=nullptr;
-            for(const auto& [Member,Core]:Parts) if(Core.Site==P.Site&&
-                (Core.Kind==FPart::Column||Core.Kind==FPart::Pier)&&Core.Angle.Equals(P.Angle,.001)&&
-                Core.Size.X<P.Size.X&&Core.Size.Y<P.Size.Y&&
-                V::DistSquared2D(P.Center,Core.Center)<.0001&&
-                FMath::IsNearlyEqual(FMath::Abs(P.Center.Z-Core.Center.Z),.5*(Core.Size.Z+P.Size.Z),.01)) {
+            for(const auto& [Member,Core]:Parts) if(SeatsBar(Core,P)) {
                 StemBody=Member;
                 break;
             }
@@ -4189,11 +4199,21 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
         TArray<UPrimitiveComponent*,TInlineAllocator<8>> Coats;
         for(auto& [M,Part]:Parts) if(Part.Site==P.Site&&Part.Finish==TEXT("jacket")&&
             V::DistSquared2D(Part.Center,P.Center)<72.*72.) Coats.Add(M);
+        struct FSocketRelease { V Rim,Flow; };
+        TArray<FSocketRelease,TInlineAllocator<2>> Sockets;
         for(auto* M:Coats) {
             auto Strip=Parts[M];
             Remove(M);
             Strip.Kind=FPart::Loose;Strip.Finish=TEXT("cement");
-            Add(Strip,Velocity*.064+Scatter.VRand()*71,Scatter.VRand()*3.);
+            auto* EndBody=Add(Strip,Velocity*.064+Scatter.VRand()*71,Scatter.VRand()*3.);
+            if(ExposedBar&&SeatsBar(P,Strip)) {
+                // Carry the grit with the struck edge of the newly exposed end face.
+                V Side=Strip.Angle.UnrotateVector(H.ImpactNormal);
+                Side.Z=0.;
+                if(Side.IsNearlyZero()) Side=V::ForwardVector;
+                const V Rim=Strip.SpallSite(P.Center+Strip.Angle.RotateVector(Side*(.5/(Side/Strip.Size).GetAbsMax())),{});
+                Sockets.Add({Rim,EndBody->GetPhysicsLinearVelocityAtPoint(Rim)});
+            }
         }
         FPart Pier=P;
         Pier.Kind=FPart::Loose;
@@ -4212,7 +4232,19 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
             const V Away=Dir(Piece.Center-At)*FMath::Min(133.,Direct*316.);
             Add(Piece,Velocity*Direct+Away,Scatter.VRand()*(.65+Direct*6.));
         }
-        Eject(At-Axis*6,-Axis*218+Up*139,27);
+        if(!ExposedBar) Eject(At-Axis*6,-Axis*218+Up*139,27);
+        else if(!Sockets.IsEmpty()) {
+            // Share the original chip budget. The closest joint vents the puff.
+            int Left=27+(Chipping?13:0),Nearest=0;
+            for(int i=0;i<Sockets.Num();++i) {
+                const auto& End=Sockets[i];
+                const int Count=Left/(Sockets.Num()-i);
+                Eject(End.Rim,End.Flow,Count);
+                Left-=Count;
+                if(V::DistSquared(End.Rim,At)<V::DistSquared(Sockets[Nearest].Rim,At)) Nearest=i;
+            }
+            if(SocketDust>0.f) Plume(Sockets[Nearest].Rim,Sockets[Nearest].Flow,SocketDust);
+        }
         if(P.Kind==FPart::Column) Collapse(P.Site);
         else if(P.Kind==FPart::Pier||P.Kind==FPart::Post) Redistribute(P.Site);
     }

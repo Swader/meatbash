@@ -563,6 +563,81 @@ static bool CheckPaneRelay(FStreet& Rig,V Base)
     return Valid;
 }
 
+// The lock can finish turning before the compressed shoulder catches up.
+// Recreate the last lateral gap in the settled lens, in both directions.
+static bool CheckShoulderLag(FStreet& Rig)
+{
+    const V Root(520.,-840.,23000.);
+    const Rot Aim(-16.,-67.093,0.);
+    const V Right=Up^Dir(Aim.Vector());
+    auto& G=Rig.Player;
+    G.Body=Rig.Component<USphereComponent>();
+    G.Body->SetSphereRadius(G.FreeRadius());
+    G.Body->SetWorldLocation(Root);
+    Rig.Solid(G.Body,true,G.PhysicalMass());
+    Rig.Rival.Body=Rig.Component<USphereComponent>();
+    Rig.Rival.Body->SetSphereRadius(Rig.Rival.FreeRadius());
+    Rig.Rival.Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Rig.Locked=true;
+    Rig.LockBearing=Aim.Yaw;
+    Rig.LockShoulder=1.;
+    const double R=G.Radius(),Back=538.35;
+    const V Pivot=StreetLens::Shoulder(Root,R);
+    const V Desired=StreetLens::Eye(Root,R,Aim,Back,StreetLens::LockOffset);
+    const auto Probe=FCollisionShape::MakeSphere(StreetLens::ProbeRadius(R));
+    // A flat soffit reproduces the measured 73% sweep. The eye itself
+    // remains below it after the solver leaves room for the feet.
+    const V Rim=FMath::Lerp(Pivot,Desired,.734);
+    auto* Roof=Rig.PrepareShape(TEXT("Cube"),TEXT("cement"),Rim+Up*(Probe.GetSphereRadius()+6.),
+        V(300.,360.,12.),Rot(0.,Aim.Yaw,0.));
+    Rig.Solid(Roof,false);
+    FCollisionQueryParams Ray;
+    Ray.AddIgnoredComponent(G.Body);
+    FHitResult Stop;
+    Rig.World->SweepSingleByChannel(Stop,Pivot,Desired,FQuat::Identity,ECC_Camera,Probe,Ray);
+    bool Valid=Stop.IsValidBlockingHit()&&Stop.GetComponent()==Roof&&FMath::Abs(Stop.Time-.734)<.005;
+    const double Home=(Stop.Location-Root)|Right;
+    auto Clear=[&](V From,V At) {
+        const V P=Aim.UnrotateVector(Root-At),Q=Aim.UnrotateVector(Rig.Rival.Pos()-At);
+        return FMath::Abs(P.Y)+1.55*R<=.733*P.X&&FMath::Abs(P.Z)+1.53*R<=.41*P.X&&
+            FMath::Abs(Q.Y)+Rig.Rival.Radius()<=.733*Q.X&&FMath::Abs(Q.Z)+Rig.Rival.Radius()<=.398*Q.X&&
+            !Rig.World->SweepTestByChannel(Pivot,At,FQuat::Identity,ECC_Camera,Probe,Ray)&&
+            !Rig.World->SweepTestByChannel(From,At,FQuat::Identity,ECC_Camera,Probe,Ray)&&
+            !Rig.World->LineTraceTestByChannel(At,Root,ECC_Visibility,Ray)&&
+            !Rig.World->LineTraceTestByChannel(At,Rig.Rival.Pos(),ECC_Visibility,Ray);
+    };
+    for(double Sign:{-1.,1.}) for(int Hz:{24,60,120}) {
+        Rig.Rival.Body->SetWorldLocation(Root+Aim.RotateVector(V(1570.81,Sign*889.39,448.67)));
+        Rig.View=Rig.Lens=Aim;
+        Rig.ArmFraction=.75;
+        Rig.Camera=Root+Aim.RotateVector(V(-420.9,Home+Sign*39.8,24.5));
+        const V Start=Rig.Camera,Rest=Root+Aim.RotateVector(V(-413.5,Home,18.5));
+        V Alternate=Start;
+        bool Lane=Clear(Start,Start),Safe=Lane;
+        double Speed=0.,Reverse=0.;
+        for(int Beat=1;Beat<=Hz/4;++Beat) {
+            const V Next=FMath::Lerp(Start,Rest,FMath::SmoothStep(.0,StreetLens::ShoulderTime,double(Beat)/Hz));
+            Lane&=Clear(Alternate,Next)&&V::Dist(Alternate,Next)*Hz<4.*R;
+            Alternate=Next;
+            const V Before=Rig.Camera;
+            Rig.OrbitCamera(1.f/Hz,Back,V::ZeroVector);
+            const V Step=Rig.Camera-Before;
+            Safe&=Clear(Before,Rig.Camera)&&Step.Size()<=StreetLens::OrbitStep(R,1./Hz)+.01&&
+                Rig.View.Equals(Aim,.001)&&Rig.Lens.Equals(Aim,.001);
+            Speed=FMath::Max(Speed,FMath::Abs(Step|Right)*Hz/R);
+            Reverse=FMath::Max(Reverse,Sign*(Step|Right));
+        }
+        const double Drift=FMath::Abs(((Rig.Camera-Root)|Right)-Home);
+        UE_LOG(LogTemp,Display,TEXT("Shoulder lag %d Hz side %.0f boom %.4f lane %d safe %d lateral %.3f radii/s reverse %.3f drift %.3f"),
+            Hz,Sign,Stop.Time,int(Lane),int(Safe),Speed,Reverse,Drift);
+        Valid&=Lane&&Safe&&Speed<4.&&Reverse<.05&&Drift<.2;
+    }
+    Roof->DestroyComponent();
+    Rig.Rival.Body->DestroyComponent();
+    G.Body->DestroyComponent();
+    return Valid;
+}
+
 // A casing that leaves its wall stops blocking the boom. The grille
 // still moves with the released bracket, independently of the old hit.
 static bool CheckCoilOrbit(FStreet& Rig,int Hz)
@@ -722,6 +797,74 @@ static bool CheckFoldBacking(FStreet& Rig,V Base)
         Fold->DestroyComponent();
     }
     Rig.Web.Opening=Opening;
+    return Valid;
+}
+
+// Frame 423, welded triangle 779. The free tip rounds a market shard
+// after its two neighbours have already settled on the approach side.
+static bool CheckPaneArc(Skin* Part)
+{
+    bool Valid=true;
+    for(double Hand:{1.,-1.}) {
+        const V Mirror(1.,Hand,1.);
+        TArray<V> Vertices;
+        for(double X:{-.45,.45}) for(FVector2D UV:{FVector2D(.1844,1.),FVector2D(0.,.9743),
+                FVector2D(0.,.5043),FVector2D(.5922,0.),FVector2D(1.,0.),FVector2D(1.,.7907)})
+            Vertices.Add(V(X,(UV.X-.5)*231.,(UV.Y-.5)*224.86)*Mirror);
+        Part->bUseComplexAsSimpleCollision=false;
+        Part->SetCollisionConvexMeshes({Vertices});
+        const auto& Shapes=Part->GetBodySetup()->AggGeom.ConvexElems;
+        if(Shapes.Num()!=1||!Shapes[0].GetChaosConvexMesh()) return false;
+        const auto& Hull=*Shapes[0].GetChaosConvexMesh();
+        const FBox Bounds(Vertices);
+        const FLimbMotion Track(
+            FTransform(FRotator(-63.135388,-155.117215*Hand,-63.013836*Hand),V(861.981491,1538.090501,54.731443)*Mirror),
+            FTransform(FRotator(-63.200388,-155.341096*Hand,-62.813425*Hand),V(862.049431,1538.070970,54.822379)*Mirror));
+        V Old[]={V(928.264,1454.428,38.377),V(931.836,1450.626,39.980),V(933.517,1454.340,31.216)};
+        V Aim[]={V(930.058,1443.314,26.019),V(928.778,1442.789,28.939),V(978.926,1529.282,23.356)};
+        V Through[3];
+        // Certify the full path independently. The face normal separates
+        // the first quarter, then a tangent to the diagonal cut takes over.
+        const V Edge=Vertices[3]-Vertices[2];
+        const V Side=Hand*(Edge^V::ForwardVector).GetSafeNormal();
+        const V Out=.9*V::ForwardVector+FMath::Sqrt(.19)*Side;
+        double Front=-DBL_MAX,Lip=-DBL_MAX,Room=DBL_MAX;
+        for(int i=0;i<Hull.NumVertices();++i) {
+            const V P(Hull.GetVertex(i));
+            Front=FMath::Max(Front,P.X);
+            Lip=FMath::Max(Lip,P|Out);
+        }
+        for(int j=0;j<3;++j) {
+            Old[j]=Track.Start.InverseTransformPosition(Old[j]*Mirror);
+            Aim[j]=Track.End.InverseTransformPosition(Aim[j]*Mirror);
+            const V Quarter=FMath::Lerp(Old[j],Aim[j],.25);
+            const double Stroke=V::Dist(Track.Start.TransformVector(Old[j]),Track.End.TransformVector(Aim[j]));
+            const double Bend=.125*Track.Travel(FMath::Max(Old[j].Size(),Aim[j].Size()),Stroke).Bend;
+            Room=FMath::Min3(Room,FMath::Min(Old[j].X,Quarter.X)-Front-Bend,
+                FMath::Min(Quarter|Out,Aim[j]|Out)-Lip-Bend);
+            Through[j]=Old[j]-V(10.,0.,0.);
+            Valid&=Old[j].X>Bounds.Max.X&&Through[j].X<Bounds.Min.X;
+        }
+        // Same initial face, opposite clear destination. The first corner
+        // passes through solid glass between the two recorded poses.
+        const double T=Old[0].X/10.;
+        const V Inside=Track.At(T).InverseTransformPosition(FMath::Lerp(
+            Track.Start.TransformPosition(Old[0]),Track.End.TransformPosition(Through[0]),T));
+        Chaos::FVec3 Gauge;
+        const double Depth=-Hull.PhiWithNormal(Inside,Gauge);
+        FConvexSkinProbe Probe;
+        Probe.Prepare(Hull);
+        if(Probe.Faces.IsEmpty()) return false;
+        FLimbMotion::FKnots Knots(&Track);
+        FSkinPlane Wall,Planes[25];
+        const auto Support=MakeArrayView(Planes,FSkinPlane::Supports(Hull,Planes));
+        double Cost[3]{},Stop[3]{};
+        const bool Graze=Track.Hold(Probe,Bounds,Old,Aim,Wall,Cost,Support,FSkinPlane::Clearance,&Knots);
+        const bool Cut=Track.Hold(Probe,Bounds,Old,Through,Wall,Stop,Support,FSkinPlane::Clearance,&Knots);
+        UE_LOG(LogTemp,Display,TEXT("Pane arc %.0f room %.4f hit %d tip %.4f crossing %.4f hit %d stop %.4f"),
+            Hand,Room,int(Graze),Cost[2],Depth,int(Cut),Stop[0]);
+        Valid&=Room>FSkinPlane::Clearance&&!Graze&&Depth>.4&&Cut&&Stop[0]>0.;
+    }
     return Valid;
 }
 
@@ -12955,6 +13098,96 @@ void FStreet::Verify(bool Write)
                 TArray<UPrimitiveComponent*> DroppedRails;
                 RailDrop->Parts.GenerateKeyArray(DroppedRails);
                 for(auto* Member:DroppedRails) RailDrop->Remove(Member);
+            }
+            // The stripped corner has two concrete sockets. Strike the exposed
+            // steel first below yield, then through the remaining section.
+            enum class EBarDust { Foot, Head, One, Bare, Gap, Worn, Solid };
+            for(auto DustCase:{EBarDust::Foot,EBarDust::Head,EBarDust::One,EBarDust::Bare,EBarDust::Gap,EBarDust::Worn,EBarDust::Solid}) {
+                auto DustRig=MakeUnique<FStreet>(Pawn);
+                DustRig->Materials=Materials;
+                DustRig->Tune=Tune;
+                DustRig->Sites.AddDefaulted();
+                const bool SolidPost=DustCase==EBarDust::Solid,WornPost=DustCase==EBarDust::Worn;
+                FPart Bar;
+                Bar.Site=0; Bar.Kind=WornPost?FPart::Pier:FPart::Column;
+                Bar.Finish=SolidPost?TEXT("cement"):TEXT("oxidized");
+                Bar.Center=V(8410.,3121.,19700.); Bar.Size=SolidPost?V(56.,56.,398.):V(7.,8.,235.);
+                Bar.Angle=Rot(0.,DustCase==EBarDust::Foot?-90.:33.,0.);
+                Bar.Wear=WornPost?.90f:0.f;
+                auto* Rod=DustRig->Add(Bar);
+                // Keep the site standing to exclude dust from the rest of the building.
+                for(int k=1;k<=3;++k) {
+                    FPart OtherPost=Bar; OtherPost.Kind=FPart::Column;
+                    OtherPost.Center+=V(450.*(k&1),450.*(k>>1),0.);
+                    DustRig->Add(OtherPost);
+                }
+                const bool Both=DustCase==EBarDust::Foot||DustCase==EBarDust::Head||WornPost;
+                const bool One=DustCase==EBarDust::One;
+                for(int Side:{-1,1}) if(Both||(Side>0&&(One||DustCase==EBarDust::Gap))) {
+                    FPart Cap=Bar;
+                    Cap.Kind=FPart::Prop; Cap.Finish=TEXT("jacket"); Cap.Wear=0.f;
+                    Cap.Size=V(56.,56.,Side>0?134.:29.);
+                    Cap.Center+=Up*(Side*.5*(Cap.Size.Z+Bar.Size.Z)+(DustCase==EBarDust::Gap?3.:0.));
+                    DustRig->Add(Cap);
+                }
+                const V OutBar=Bar.Angle.Vector();
+                const V AimBar=Bar.Center+Up*(DustCase==EBarDust::Head?48.:-48.);
+                const auto BarBlow=DustRig->Trace(AimBar+OutBar*64.,AimBar);
+                auto ExpectedDust=DustRig->Random;
+                ExpectedDust.FRandRange(78,203);
+                const auto PriorScatter=DustRig->Scatter.GetCurrentSeed();
+                // The solid post loses its cover and replaces the component during Impact.
+                const bool HitDustRod=BarBlow.GetComponent()==Rod;
+                if(HitDustRod) DustRig->Impact(BarBlow,-OutBar*780.,.18f,100.);
+                const auto* KeptRod=DustRig->Parts.Find(Rod);
+                const bool HeldRod=KeptRod&&KeptRod->Wear>Bar.Wear&&KeptRod->Wear<1.f;
+                if(SolidPost) {
+                    bool DustCore=false;
+                    int DustShoulders=0;
+                    for(const auto& [Stone,Cell]:DustRig->Parts) {
+                        if(Cell.Kind==FPart::Prop&&Cell.Finish==TEXT("jacket")) ++DustShoulders;
+                        if(Cell.Kind==FPart::Column&&Cell.Size.X<Bar.Size.X&&Cell.Wear>0.f&&Cell.Wear<1.f&&
+                            (Cell.Center-OutBar*(Cell.Size.X*.5)).Equals(Bar.Center-OutBar*(Bar.Size.X*.5),.01))
+                            DustCore=true;
+                    }
+                    Require(HitDustRod&&!KeptRod&&DustCore&&DustShoulders==2&&DustRig->Plumes.Num()==1&&
+                        DustRig->Plumes[0].Center.Equals(BarBlow.ImpactPoint,.01)&&DustRig->Chips.Num()==13+19,
+                        TEXT("Concrete cover still sheds at the strike before the column yields"));
+                } else {
+                    const bool Quiet=HeldRod&&DustRig->Chips.IsEmpty()&&DustRig->Plumes.IsEmpty()&&
+                        PriorScatter==DustRig->Scatter.GetCurrentSeed();
+                    const float DueRadius=WornPost?0.f:ExpectedDust.FRandRange(78,203);
+                    if(HeldRod) DustRig->Impact(BarBlow,-OutBar*(WornPost?735.:1510.),WornPost?.08f:1.14f,100.);
+                    int Boot=0,Head=0;
+                    bool OnRim=true;
+                    for(const auto& Grain:DustRig->Chips) {
+                        const int Side=Grain.P.Z>Bar.Center.Z?1:-1;
+                        const V Rim=Bar.Center+Up*(Side*117.5)+OutBar*28.;
+                        OnRim&=FMath::Abs(V::Dist(Grain.P,Rim)-.53*Grain.Size)<.02;
+                        if(Side>0) ++Head; else ++Boot;
+                    }
+                    const int NearSide=One||DustCase==EBarDust::Head?1:-1;
+                    const bool DuePuff=(Both||One)&&!WornPost;
+                    bool Carried=false;
+                    if(DustRig->Plumes.Num()==1) {
+                        const auto& Puff=DustRig->Plumes[0];
+                        const V Rim=Bar.Center+Up*(NearSide*117.5)+OutBar*28.;
+                        for(const auto& [Stone,Cell]:DustRig->Parts) if(Cell.Kind==FPart::Loose&&Cell.Finish==TEXT("cement")&&
+                            (Cell.Center.Z-Bar.Center.Z)*NearSide>0.&&Stone->IsSimulatingPhysics())
+                            Carried=Puff.Center.Equals(Rim,.02)&&FMath::IsNearlyEqual(Puff.Radius,DueRadius,.01f)&&
+                                Puff.Velocity.Equals(Stone->GetPhysicsLinearVelocityAtPoint(Rim),.1);
+                    }
+                    UE_LOG(LogTemp,Display,TEXT("Bar dust %d quiet %d lower %d upper %d rim %d air %d carried %d"),
+                        int(DustCase),int(Quiet),Boot,Head,int(OnRim),DustRig->Plumes.Num(),int(Carried));
+                    Require(Quiet&&!DustRig->Parts.Contains(Rod)&&DustRig->Random.GetCurrentSeed()==ExpectedDust.GetCurrentSeed()&&
+                        OnRim&&(Both?Boot>0&&Head>0&&Boot+Head==(WornPost?27:40):Boot==0&&Head==(One?40:0))&&
+                        (DuePuff?Carried:DustRig->Plumes.IsEmpty()),
+                        TEXT("Only breaking concrete sockets shed grit and the nearer socket carries the strike puff"));
+                }
+                TArray<UPrimitiveComponent*> DustBodies;
+                DustRig->Parts.GenerateKeyArray(DustBodies);
+                for(auto* Member:DustBodies) DustRig->Remove(Member);
+                for(auto* PoolMesh:DustRig->ChipPools) if(PoolMesh) PoolMesh->DestroyComponent();
             }
             // Same exposed bar, shoe and head as the stripped corner.
             // Hit the jacket from the side without striking the bar.
@@ -39413,6 +39646,7 @@ void FStreet::Verify(bool Write)
             Require(CheckSlabFlanks(),TEXT("A tall slot accepts displaced mantle without pulling its free sides together at the same volume"));
             Require(CheckLoadedTissueCells(),TEXT("A sustained pressure pulse leaves the grid upright and preserves impulse, torque and kinetic work"));
             Require(CheckChipWeld(NewObject<Skin>(Pawn)),TEXT("A turning chip holds a shorter clear weld only where the other loaded edge would cut it"));
+            Require(CheckPaneArc(NewObject<Skin>(Pawn)),TEXT("A turning pane clears a swept fold beyond its diagonal cut and arrests a true crossing"));
             Require(CheckPaneReturn(NewObject<Skin>(Pawn)),TEXT("A swept pressure on a turning pane keeps the shorter clear stop when the return cuts the weld"));
             Require(CheckRimWeld(),TEXT("A short stop at a moving pane keeps a taut seam clear only when the full weld can follow"));
             Require(CheckWeldReturn(),TEXT("A taut heel keeps its shorter clear stop if release cuts the moving face and costs more across the whole weld"));
@@ -40829,6 +41063,12 @@ void FStreet::Verify(bool Write)
                 TEXT("A runner crossing a parked lens leaves a swept camera gap without turning the player's sights"));
             Runner.Body->DestroyComponent();
             WalkView->Player.Body->DestroyComponent();
+        }
+        {
+            auto ShoulderLagRig=MakeUnique<FStreet>(Pawn);
+            ShoulderLagRig->Materials=Materials;
+            Require(CheckShoulderLag(*ShoulderLagRig),
+                TEXT("A shortened lock boom brings the shoulder back smoothly when both fighters fit the clear path"));
         }
         // The tall street orbit rests above the spine in an open lane.
         // With the rival straight ahead, only the shoulder should move.
