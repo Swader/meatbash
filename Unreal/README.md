@@ -10,9 +10,11 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2314](Builds/Continuity2314/Windows/Meatbash.exe) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+[Play Windows 2327](Builds/Continuity2327/Windows/Meatbash.exe) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
+
+In [Windows 2327](Evidence/Windows2327), falling window frames now catch a shin on the sill and let it pass through the opening. The [cover camera](Evidence/Windows2327/Cover.mp4) pulls back under the awning. The lamp still crosses the second blow. [Compare the shop collapses](Evidence/Continuity.html) to see how the fallen slabs change the escape. The latest run stayed trapped. The [shop throw](Evidence/Windows2327/Breach.mp4) failed three arm clearance checks and the [giant](Evidence/Windows2327/MissedShoulder.mp4) missed the structural hit. [Playtest notes](Evidence/Fieldwork.md) include frame times and the other results.
 
 In [Windows 2314](Evidence/Windows2314), a trailing foot now returns at the leg’s working speed. Lock-on turns depend on the weight and grip under the feet. A new rival can reuse the same skin without inheriting the last rival’s footing. [Start small](Evidence/Windows2314/Opening/Controls.mp4) or [watch a running jump](Evidence/Windows2314/Controls.mp4).
 

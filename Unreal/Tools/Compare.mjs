@@ -4,6 +4,18 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2327 • Feeding","Windows2314/Opening/Controls",2.81,"Windows2327/Opening/Controls",2.81,2.77,"The last blue feathers survive one frame longer. Watch the folded core rise onto its four feet."],
+["Windows 2327 • Running off the kerb","Windows2310/Arrival",7.01,"Windows2327/Arrival",7.01,2.65,"Follow the green jacket as the forward boot lands. The knee gives under load. The change to the back of the jacket is hard to see here."],
+["Windows 2327 • From spray to standing water","Windows2314/Surge",1.14,"Windows2327/Surge",1.14,3.54,"Compare the reflection at the foot of the jet, then the right crest. The new ridge still vanishes into the trough."],
+["Windows 2327 • Rain landing","Windows2314/Controls",9.75,"Windows2327/Controls",9.75,2.18,"Watch the membrane fold toward the shoulder as the foot meets the curb. Both recordings passed the contact check."],
+["Windows 2327 • Street counter","Windows2314/Counter",0.16,"Windows2327/Counter",0.16,2.18,"Watch the wrist turn, then follow the opponent into the taxi. Compare the weight of the hit with the bodywork response."],
+["Windows 2327 • Under the awning","Windows2314/Cover",8.49,"Windows2327/Cover",8.49,3.46,"The lamp crosses the second blow in both fights. The new camera keeps more of the rival in frame at the end."],
+["Windows 2327 • Rear leg at the threshold","Windows2314/Breach",3.34,"Windows2327/Breach",3.34,1.56,"The thigh and shin stay nearly in line for most of the new recovery step. Watch the heel trailing behind the loaded shoulder."],
+["Windows 2327 • Throwing the cabinet","Windows2314/Breach",5.03,"Windows2327/Breach",5.03,1.95,"The player blocks the handoff even though the shelf is easier to see. The forearm clips into the register at 5.67 s."],
+["Windows 2327 • Sill and compressor","Windows2314/Titan",3.96,"Windows2327/MissedShoulder",3.96,4.94,"The first run hits the structure at 6.67 s. The second catches the compressor and fails the shoulder test."],
+["Windows 2327 • Inside the falling shop","Windows2314/FailedEscape",5.72,"Windows2327/FailedEscape",5.72,4.11,"Follow the loose packages as the concrete comes down. The two collapses leave different routes through the shop."],
+["Windows 2327 • Forelimb under pressure","Windows2314/FailedEscape",23.67,"Windows2327/FailedEscape",18.46,1.94,"Compare the longest stretch in the first collapse with a thinner fold on the second slab. The obstacles and timings differ."],
+["Windows 2327 • Finding daylight","Windows2314/FailedEscape",26.05,"Windows2327/FailedEscape",26.05,5.9,"The first run makes it outside. In the second the way forward is hard to see and the player remains trapped."],
 ["Windows 2314 • Crossing the sill","Windows2310/Breach",3.21,"Windows2314/Breach",3.21,1.35,"At 3.75 seconds the right ankle stays attached in the new take. The glass still cuts the front leg earlier in the step."],
 ["Windows 2314 • Shelf and cabinet","Windows2310/Breach",5.5,"Windows2314/Breach",5.5,1.84,"Compare the throwing hand, the shelf and the cabinet. The foreground blocks the handoff in the second take."],
 ["Windows 2314 • Folding wing","Windows2310/Controls",10.68,"Windows2314/Controls",10.68,1.27,"Watch the curb-side sole as the wings fold. The foot lands more squarely in the later turn."],
