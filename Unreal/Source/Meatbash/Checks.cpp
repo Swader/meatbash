@@ -9521,6 +9521,8 @@ void FStreet::Verify(bool Write)
                 (PeelStart.Size2D()>580.)==(LateralIn>0)&&RisenSheet.FeedDepth==40.f,
                 TEXT("A rising layer pays only the remaining lift from horizontal motion and can overtake the lower current"));
         }
+        extern bool CheckWaveMeet(UProceduralMeshComponent* Sheet);
+        Require(CheckWaveMeet(Pond.Sheet),TEXT("A descending breaker exchanges momentum with a rising sheet once before each reaches the pool"));
         extern bool CheckMovingFeed(UProceduralMeshComponent* Sheet);
         Require(CheckMovingFeed(Pond.Sheet),
             TEXT("The rising feed carries younger rows from their own surface with one unchanged leading impact"));
@@ -32345,6 +32347,91 @@ void FStreet::Verify(bool Write)
                         Require(FMath::Abs((HeldRib-Web.Extension[WristSide])/BraceDt-FWeb::ReelRate)<.0001,
                             TEXT("Lifting the last loaded pad immediately frees its returning rib despite residual bend"));
                     }
+
+                    // Repeat the last loaded turn with the same paid ribs and
+                    // a stationary control. Sample material points in the
+                    // moving shoulder frame, so yaw alone costs no skin travel.
+                    const auto& TuckScan=LoadScan(Player.Anatomy)[0];
+                    const FTransform TuckSeat=Player.Hide->GetComponentTransform();
+                    const V TuckAxis=Player.Facing;
+                    const double TuckR=Player.Radius();
+                    TGuardValue<V> TuckFacing(Player.Facing,TuckAxis);
+                    TGuardValue<decltype(Player.Pose)> TuckPose(Player.Pose,TuckScan.P);
+                    TGuardValue<double> TuckBend(Player.LandingBend,.0);
+                    TGuardValue<double> TuckRate(Player.LandingRate,0.);
+                    // 24 Hz observations, beginning near .36 remaining draw.
+                    // Reverse the direction and stance together on the other bank.
+                    struct FTuckBeat { double Yaw,Bend,Front,Rear,Light; };
+                    constexpr FTuckBeat TuckBeat[]={
+                        {0.,.1292,406.,391.,21.},{6.22,.0867,406.,391.,21.},
+                        {15.27,.0574,542.,522.,28.},{26.64,.0376,512.,492.,0.},
+                        {36.15,.0244,0.,717.,0.},{43.,.0157,0.,1128.,0.},
+                        {46.96,.0100,0.,1099.,0.},{49.42,.0064,0.,1051.,0.}
+                    };
+                    for(int TuckSide:{0,1}) for(bool Pivoting:{false,true}) {
+                        Web=*RestingWeb;
+                        Player.LandingRate=0.;
+                        Player.LandingBend=TuckBeat[0].Bend;
+                        TArray<V> TuckLast;
+                        V LastTip[2]{};
+                        double PeakHide=0.,PeakTip=0.,AtPaid=0.;
+                        int FastNode=INDEX_NONE,FastTick=0;
+                        bool TuckFinite=true;
+                        for(int Tick=0;Tick<=BraceHz/2;++Tick) {
+                            const double Beat=FMath::Min(7.,24.*Tick/BraceHz);
+                            const int FromBeat=FMath::Max(0,FMath::CeilToInt(Beat)-1);
+                            const auto& A0=TuckBeat[FromBeat];
+                            const auto& A1=TuckBeat[FromBeat+1];
+                            const double Alpha=Beat-FromBeat;
+                            const double Yaw=Pivoting?FMath::Lerp(A0.Yaw,A1.Yaw,Alpha)*(TuckSide?-1.:1.):0.;
+                            const FQuat Twist(Up,FMath::DegreesToRadians(Yaw));
+                            Player.Facing=Twist.RotateVector(TuckAxis);
+                            Player.Hide->SetWorldRotation(Twist*TuckSeat.GetRotation());
+                            if(Tick) {
+                                const double BendNow=FMath::Lerp(A0.Bend,A1.Bend,Alpha);
+                                Player.LandingRate=(BendNow-Player.LandingBend)/BraceDt;
+                                Player.LandingBend=BendNow;
+                                Player.Plants.Reset();
+                                for(int PadId=0;PadId<4;++PadId) {
+                                    const double ForceN=PadId==0?A1.Front:PadId==2?A1.Rear:
+                                        (PadId==1||Beat<=1.?A1.Light:0.);
+                                    if(ForceN>0.) {
+                                        auto& TuckPad=Player.Plants.Add_GetRef({Asphalt,BeforeGlide,Up,6+(PadId^TuckSide)});
+                                        TuckPad.NormalForce=100.*ForceN;
+                                    }
+                                }
+                                Membrane(FInputFrame{},BraceDt,true);
+                            }
+                            Player.Pose=TuckScan.P;
+                            if(Web.Opening>0.f) Web.Spread(Player,TuckScan);
+                            for(int SideId=0;SideId<2;++SideId) {
+                                const int Tip=(SideId+1)*FWeb::Total/2-1;
+                                const V LocalTip=Twist.UnrotateVector(Web.Point[Tip]);
+                                if(Tick&&Web.Opening>0.f)
+                                    PeakTip=FMath::Max(PeakTip,V::Dist(LastTip[SideId],LocalTip)/(TuckR*BraceDt));
+                                LastTip[SideId]=LocalTip;
+                            }
+                            if(Tick) for(int Id=0;Id<TuckLast.Num();++Id) {
+                                const V& Site=TuckScan.P[Id];
+                                if(Site.Z<1.14||Site.X>.52) continue;
+                                const V Stroke=TuckSeat.TransformVector(Player.Pose[Id]-TuckLast[Id]);
+                                const double Rate=Stroke.Size()/(TuckR*BraceDt);
+                                TuckFinite&=FMath::IsFinite(Rate);
+                                if(Rate>PeakHide) {
+                                    PeakHide=Rate;FastNode=Id;FastTick=Tick;AtPaid=Web.Opening;
+                                }
+                            }
+                            if(!Web.Opening) break;
+                            TuckLast=Player.Pose;
+                        }
+                        UE_LOG(LogTemp,Display,TEXT("Tucked rib %d Hz side %d turn %d tip %.3f sleeve %.3f radii/s vertex %d tick %d paid %.4f"),
+                            BraceHz,TuckSide,int(Pivoting),PeakTip,PeakHide,FastNode,FastTick,AtPaid);
+                        Require(TuckFinite&&!Web.Opening&&PeakTip>0.&&FastNode!=INDEX_NONE&&PeakHide<=12.,
+                            TEXT("A returning shoulder keeps the free sleeve speed bound while turning over a loaded pad"));
+                        Player.Hide->SetWorldTransform(TuckSeat);
+                        Player.Facing=TuckAxis;
+                        Player.Plants.Reset();
+                    }
                     Require(Rim[0][0]>Rim[1][0]&&Rim[1][1]>Rim[0][1],
                         TEXT("The exposed rim follows the wrist still carrying the bent shoulder"));
                 }
@@ -38042,7 +38129,8 @@ void FStreet::Verify(bool Write)
             }
             // Put a real loose course across a compressed player's pad.
             // Drive the same sweep sideways and up, then miss on purpose.
-            for(bool UpStroke:{false,true}) for(int JabCase:{0,1,2}) {
+            for(bool UpStroke:{false,true}) for(bool CabinetBlow:{false,true}) for(int JabCase:{0,1,2}) {
+                if(CabinetBlow&&UpStroke) continue;
                 auto KnockRig=MakeUnique<FStreet>(Pawn);
                 KnockRig->Materials=Materials;
                 KnockRig->Tune=Tune;
@@ -38063,14 +38151,18 @@ void FStreet::Verify(bool Write)
                 PressHand.Strike=UpStroke?Up:V::ForwardVector;
                 PressHand.Power=.73f;
                 PressHand.Swing=FCreature::SwingDuration;
-                FPart JabPlate=Lip;
+                FPart JabPlate=CabinetBlow?FPart{}:Lip;
                 JabPlate.Kind=FPart::Loose;
-                JabPlate.Size=V(24.,198.,165.);
+                JabPlate.Size=CabinetBlow?V(75.,316.,138.):V(24.,198.,165.);
                 JabPlate.Angle=Rot(UpStroke?90.:0.,0.,0.);
-                JabPlate.Center=CellOrigin+PressHand.Strike*(1.6*PressHand.Radius()+12.);
+                JabPlate.Center=CellOrigin+PressHand.Strike*(1.6*PressHand.Radius()+.5*JabPlate.Size.X);
                 if(!JabCase) JabPlate.Center.Y+=350.;
-                JabPlate.Outline={{0,0},{1,0},{1,1},{0,1}};
-                auto* JabBody=KnockRig->Add(JabPlate);
+                FDisplay JabShelf;
+                if(CabinetBlow) {
+                    JabPlate.Finish=TEXT("display");
+                    JabShelf.Mass=169.52f;
+                } else JabPlate.Outline={{0,0},{1,0},{1,1},{0,1}};
+                auto* JabBody=KnockRig->Add(JabPlate,V::ZeroVector,V::ZeroVector,CabinetBlow?&JabShelf:nullptr);
                 for(int TickHand=0;TickHand<8&&!PressHand.Connected&&PressHand.Swing>.16f;++TickHand)
                     KnockRig->Attack(PressHand,KnockRig->Rival,1.f/24);
                 const bool JabSplit=!KnockRig->Parts.Contains(JabBody)&&KnockRig->Parts.Num()>1;
@@ -38082,13 +38174,16 @@ void FStreet::Verify(bool Write)
                 KnockRig->Time+=.3f;
                 UE_LOG(LogTemp,Display,TEXT("Course punch up %d case %d hit %d split %d lift %d early %s later %s"),
                     int(UpStroke),JabCase,int(PressHand.Connected),int(JabSplit),int(HasLift),*EarlyCue,*CuffResult);
+                const TCHAR* JabReport=CabinetBlow?
+                    (JabSplit?TEXT("CABINET SPLIT"):TEXT("CABINET HIT   /   NO BREAK")):
+                    (JabSplit?TEXT("BRICK SPLIT"):TEXT("BRICK HIT   /   NO BREAK"));
                 Require(PressHand.Connected==(JabCase!=0)&&JabSplit==(JabCase==2)&&
                     (JabCase!=1||HasLift==UpStroke)&&
                     (!HasLift||(EarlyCue.Contains(TEXT("OVERHEAD LOAD"))&&!EarlyCue.Contains(TEXT("BRICK"))))&&
-                    (JabCase?CuffResult.Contains(JabSplit?TEXT("BRICK SPLIT"):TEXT("BRICK HIT   /   NO BREAK"))&&
+                    (JabCase?CuffResult.Contains(JabReport)&&
                         CuffResult.Contains(TEXT("NO CLEAR STEP"))&&OpenCue.Contains(TEXT("CRAWL NOW")):
                         EarlyCue.IsEmpty()&&CuffResult.IsEmpty())&&StreetLens::CrawlResult(*KnockRig,{},false).IsEmpty(),
-                    TEXT("A low or lifting punch reports the struck course once, below measured lift travel, and a miss stays quiet"));
+                    TEXT("A low or lifting punch reports the struck course or cabinet once, below measured lift travel, and a miss stays quiet"));
                 TArray<UPrimitiveComponent*> JabParts;
                 KnockRig->Parts.GenerateKeyArray(JabParts);
                 for(auto* BodyPiece:JabParts) KnockRig->Remove(BodyPiece);
@@ -47267,6 +47362,137 @@ void FStreet::Verify(bool Write)
                     TEXT("A braking lock under two bays keeps both cores in shot along a clear swept path"));
                 AwnRig->Player.Hide->DestroyComponent();
             }
+            // The mast runs between the fist and cut even while both point
+            // rays pass. Sample the separation in the same two-bay street.
+            struct FAwnGapMark { V Core,Cut,Fist,Eye; double Pitch; };
+            // Core and endpoints from the break and withdrawal. Eye and
+            // pitch describe an independent path, never fed to OrbitCamera.
+            const FAwnGapMark GapTrack[]{
+                {V(1313.47,598.63,98.04),V(1305.26,516.80,54.85),V(1378.08,487.34,112.52),V(1170.16,810.22,734.41),-55.191},
+                {V(1312.60,600.43,99.03),V(1305.26,516.80,54.85),V(1378.08,487.34,112.52),V(1193,787,725),-59.65},
+                {V(1312.13,601.23,99.11),V(1304.26,510.43,57.81),V(1373.08,488.72,112.38),V(1196,781,723),-61.15},
+                {V(1311.16,602.94,99.00),V(1303.25,503.67,60.39),V(1373.06,491.68,109.69),V(1199,775,721),-62.65},
+                {V(1309.49,605.95,98.71),V(1302.26,496.82,62.54),V(1370.44,493.77,108.09),V(1202,769,719),-64.},
+                {V(1306.99,610.46,98.24),V(1301.34,490.08,64.24),V(1367.40,493.61,106.51),V(1205,763,717),-64.},
+                {V(1300.10,630.20,96.19),V(1299.21,472.21,66.78),V(1365.00,468.37,106.75),V(1215,750,711),-67.},
+                {V(1304.84,642.47,93.96),V(1297.97,457.85,66.58),V(1365.53,462.24,108.21),V(1225,733,705),-70.}
+            };
+            const V GapBlockedEyes[]={V(1125.97,812.17,723.77),V(1126.05,812.18,733.96),
+                                      V(1141.17,809.70,752.65),V(1148.79,786.93,763.55)};
+            int GapPosts=0;
+            for(int GapIndex=0;GapIndex<4;++GapIndex) {
+                const auto& GapMark=GapTrack[4+GapIndex];
+                const V FromGap=AwnBase+GapBlockedEyes[GapIndex];
+                FHitResult GapHit;
+                GapPosts+=!World->LineTraceTestByChannel(FromGap,AwnBase+GapMark.Fist,ECC_Visibility,AwnRay)&&
+                    !World->LineTraceTestByChannel(FromGap,AwnBase+GapMark.Cut,ECC_Visibility,AwnRay)&&
+                    World->LineTraceSingleByChannel(GapHit,FromGap,AwnBase+(GapMark.Fist+GapMark.Cut)*.5,ECC_Visibility,AwnRay)&&
+                    GapHit.GetComponent()==AwnRig->LampMasts;
+            }
+            // Hold the opponent at the next measured core and keep the input
+            // bearing fixed. The published cut vertex follows the torn piece.
+            const V GapFoe=AwnBase+V(1427.37,359.39,118.07);
+            const Rot GapAim(-16.,307.297,0.);
+            AwnRig->Rival.Body->SetWorldLocation(GapFoe,false,nullptr,ETeleportType::TeleportPhysics);
+            AwnRig->Rival.Connected=true;
+            AwnRig->Rival.Receiver=AwnRig->Player.Body;
+            AwnRig->Rival.ContactPoint=AwnBase+V(1355.10,521.19,101.66);
+            AwnRig->Rival.Strike=(AwnRig->Rival.ContactPoint-GapFoe).GetSafeNormal();
+            AwnRig->Rival.Flexor.Active=true;
+            AwnRig->Player.Facing=Dir(GapAim.Vector());
+            AwnRig->Player.Hide=Model(AwnRig->Player.Anatomy,AwnBase+GapTrack[0].Core-Up*(AwnR*.97),float(AwnR));
+            auto* GapSkin=Component<Skin>();
+            GapSkin->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            const TArray<V> GapRim{V(0.,-13.,-26.),V(0.,13.,-26.),V::ZeroVector};
+            GapSkin->CreateMeshSection(0,GapRim,{0,1,2},{},{},{},{},false);
+            AwnRig->Player.Torn=GapSkin;
+            AwnRig->Player.CutCenter=2;
+            for(int GapHz:{24,60}) {
+                V GapLast=AwnBase+GapTrack[0].Core,GapLane=AwnBase+GapTrack[0].Eye;
+                AwnRig->Camera=GapLane;
+                AwnRig->View=GapAim;
+                AwnRig->LockBearing=GapAim.Yaw;
+                AwnRig->Lens=Rot(GapTrack[0].Pitch,GapAim.Yaw,0.);
+                AwnRig->OrbitTrim=GapAim.Pitch-GapTrack[0].Pitch;
+                AwnRig->ArmFraction=1.;
+                int GapCores=0,GapHands=0,GapCuts=0,GapAlone=0,GapLamp=0;
+                bool GapProven=true,GapSafe=true;
+                double GapRatio=0.,GapElapsed=0.;
+                for(int GapBeat=1;GapBeat<=FMath::CeilToInt(7.*GapHz/24.);++GapBeat) {
+                    const double GapTime=FMath::Min(7.,24.*GapBeat/GapHz);
+                    // The four slow ticks each spend 34% of a real tick.
+                    const double GapNow=(GapTime-.66*FMath::Clamp(GapTime-1.,0.,4.))/24.;
+                    const float GapDt=float(GapNow-GapElapsed);
+                    GapElapsed=GapNow;
+                    const int GapLo=FMath::Min(6,FMath::FloorToInt(GapTime));
+                    const double GapMix=GapTime-GapLo;
+                    const auto& GapA=GapTrack[GapLo];
+                    const auto& GapB=GapTrack[GapLo+1];
+                    const V GapRoot=AwnBase+FMath::Lerp(GapA.Core,GapB.Core,GapMix);
+                    const V GapCut=AwnBase+FMath::Lerp(GapA.Cut,GapB.Cut,GapMix);
+                    const V GapFist=AwnBase+FMath::Lerp(GapA.Fist,GapB.Fist,GapMix);
+                    const V GapMiddle=(GapCut+GapFist)*.5,GapShift=GapRoot-GapLast;
+                    GapLast=GapRoot;
+                    AwnRig->Player.Body->SetWorldLocation(GapRoot,false,nullptr,ETeleportType::TeleportPhysics);
+                    AwnRig->Player.Hide->SetWorldLocationAndRotation(GapRoot-Up*(AwnR*.97),AwnRig->Player.Facing.Rotation());
+                    GapSkin->SetWorldLocation(GapCut);
+                    for(int j=0;j<=FTendon::Segments;++j)
+                        AwnRig->Rival.Flexor.P[j]=FMath::Lerp(GapFoe,GapFist,double(j)/FTendon::Segments);
+                    // The hit resets the attack clock on the first frame.
+                    // Recovery begins only after the wrist unloads.
+                    const float GapAge=float(FMath::Max(0.,GapNow-1./24.));
+                    AwnRig->Rival.ContactTime=.297f;
+                    AwnRig->Rival.FaceResistance=.98f*100.f/(120.f+100.f);
+                    AwnRig->Rival.Swing=AwnRig->Rival.ContactTime-GapAge;
+                    AwnRig->Rival.Recovery=FCreature::ReturnTime-FMath::Max(.0f,GapAge-FCreature::ImpactDuration);
+                    const double GapLimit=StreetLens::OrbitStep(AwnR,GapDt);
+                    auto GapClear=[&](V FromGap,V AtGap) {
+                        if(V::Dist(FromGap+GapShift,AtGap)>GapLimit+.01||
+                           World->SweepTestByChannel(FromGap,AtGap,FQuat::Identity,ECC_Camera,AwnBall,AwnRay)) return false;
+                        const V GapSide=(Up^AwnRig->Player.Facing)*(.61*AwnR);
+                        for(V GapOrigin:{StreetLens::Shoulder(GapRoot,AwnR),GapRoot,GapRoot+Up*(.85*AwnR),
+                                          GapRoot-Up*(.49*AwnR),GapRoot+GapSide,GapRoot-GapSide})
+                            if(!World->SweepTestByChannel(GapOrigin,AtGap,FQuat::Identity,ECC_Camera,AwnSight,AwnRay)) return true;
+                        return false;
+                    };
+                    auto GapVisible=[&](V AtGap,Rot LookGap,V AimGap) {
+                        const V GapLocal=LookGap.UnrotateVector(AimGap-AtGap);
+                        return FMath::Abs(GapLocal.Y)<=.733*GapLocal.X&&FMath::Abs(GapLocal.Z)<=.398*GapLocal.X&&
+                            !World->LineTraceTestByChannel(AtGap,AimGap,ECC_Visibility,AwnRay);
+                    };
+                    const V GapWitness=AwnBase+FMath::Lerp(GapA.Eye,GapB.Eye,GapMix);
+                    const Rot GapPitch(FMath::Lerp(GapA.Pitch,GapB.Pitch,GapMix),GapAim.Yaw,0.);
+                    GapProven&=GapClear(GapLane,GapWitness);
+                    for(V GapPoint:{GapRoot,GapFoe,GapFist,GapCut,GapMiddle})
+                        GapProven&=GapVisible(GapWitness,GapPitch,GapPoint);
+                    GapLane=GapWitness;
+
+                    const V GapBefore=AwnRig->Camera;
+                    AwnRig->OrbitCamera(GapDt,539.,GapShift);
+                    const V GapEye=AwnRig->Camera;
+                    GapRatio=FMath::Max(GapRatio,V::Dist(GapBefore+GapShift,GapEye)/GapLimit);
+                    GapSafe&=GapClear(GapBefore,GapEye)&&AwnRig->Targeting()&&AwnRig->View.Equals(GapAim,.001);
+                    auto GapSeen=[&](V AtGap) {return GapVisible(GapEye,AwnRig->Lens,AtGap);};
+                    const bool GapHand=GapSeen(GapFist),GapInjury=GapSeen(GapCut);
+                    GapCores+=!GapSeen(GapRoot)||!GapSeen(GapFoe);
+                    GapHands+=!GapHand;
+                    GapCuts+=!GapInjury;
+                    if(GapHand&&GapInjury&&!GapSeen(GapMiddle)) {
+                        ++GapAlone;
+                        FHitResult GapObject;
+                        GapLamp+=World->LineTraceSingleByChannel(GapObject,GapEye,GapMiddle,ECC_Visibility,AwnRay)&&
+                            GapObject.GetComponent()==AwnRig->LampMasts;
+                    }
+                }
+                UE_LOG(LogTemp,Display,TEXT("Awning split %d posts %d lane %d safe %d cores %d hand %d injury %d gap %d lamp %d travel %.4f"),
+                    GapHz,GapPosts,int(GapProven),int(GapSafe),GapCores,GapHands,GapCuts,GapAlone,GapLamp,GapRatio);
+                Require(GapPosts==4&&GapProven,TEXT("A mast crosses the open fist and cut interval with a swept exit beside the canopy"));
+                Require(GapSafe&&!GapCores&&!GapHands&&!GapCuts&&!GapAlone,
+                    TEXT("The lock keeps the hand, injury and intervening motion visible through the hit and withdrawal"));
+            }
+            AwnRig->Player.Torn=nullptr;
+            GapSkin->DestroyComponent();
+            AwnRig->Player.Hide->DestroyComponent();
             AwnNeighbour->DestroyComponent();
             AwnArm->DestroyComponent();
             AwnRig->LampMasts->DestroyComponent();

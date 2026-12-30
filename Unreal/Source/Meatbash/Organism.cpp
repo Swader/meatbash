@@ -4289,7 +4289,10 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                 const double Clear=((Sole-Frame.InverseTransformPosition(Floor.ImpactPoint))|SoleUp)-Home.Z;
                 const double OfferedRise=FMath::Max(ReturnLift*SoleUp.Z,Arch*Normal.Z/Frame.GetScale3D().X);
                 const double LiftRoom=FMath::Max(.0,FMath::Min(Clear,OfferedRise));
-                if(!Brace||BracedLift) SwingRise=LiftRoom;
+                // A new brace can load the other three legs while
+                // this ankle is still in flight. Finish the active
+                // bend over the swept heel until the pad lands.
+                if(!Brace||BracedLift||(FreePad&&Catch&&!Plant)) SwingRise=LiftRoom;
                 const double A=Upper.Size(),B=Lower.Size();
                 const double FoldRoom=FMath::Max(.0,((SeatedHip-Sole)|SocketUp)-Minimum);
                 const double Spare=FMath::Max(.0,ShoulderTravel-.0002-V::Dist(SeatedHip,Hip));
@@ -10104,10 +10107,11 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
                     (FMath::Square(G.FreeRadius())*Tune.SpinInertia));
             }
         }
-        // A buried player can strike a course with the pad as well as
-        // the shoulder. Impact may retire the component and its record.
-        const TCHAR* BuriedCourse=&G==&Player&&BurialClip>0.&&G.Squeeze>.05f&&
-            LooseFace&&Wall&&Wall->Kind==FPart::Loose&&Wall->Masonry()?StreetLens::PartLabel(*Wall):nullptr;
+        // A buried player can strike loose masonry or an unbolted case.
+        // Keep its name before Impact replaces it with the broken pieces.
+        const TCHAR* BuriedFace=&G==&Player&&BurialClip>0.&&G.Squeeze>.05f&&
+            LooseFace&&Wall&&Wall->Kind==FPart::Loose&&(Wall->Masonry()||Displays.Contains(Face))?
+            StreetLens::PartLabel(*Wall):nullptr;
         if(!PointHit||!Transfer.IsZero()) Impact(H,Transfer,(.22+.92*G.Power+Momentum*.00044)*Tune.Strike,
             Fastened||Prey||Chassis||PointHit||(WallHit&&Wall->Glazing())?Hand:G.PhysicalMass(),Prey||BracedPlate||JointHit?G.Body:nullptr);
         if(Blocked) {
@@ -10124,11 +10128,11 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
             } else GripRecoil=0.f;
         }
         if(G.Trapped&&G.Strike.Z>.8&&G.Power>FCreature::LiftThreshold) Heave(G);
-        if(BuriedCourse) {
+        if(BuriedFace) {
             // Heave can move a different piece. Keep its live bearing
             // and the independent clearance check above this result.
             ShoulderContact.At=Time;
-            ShoulderContact.StruckName=BuriedCourse;
+            ShoulderContact.StruckName=BuriedFace;
             ShoulderContact.Split=!Parts.Contains(Face);
         }
         if(MobileHit&&G.Power>.78) G.Body->AddImpulse(-Kick*.22,NAME_None,true);

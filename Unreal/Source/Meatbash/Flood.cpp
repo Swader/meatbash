@@ -3486,11 +3486,11 @@ static TOptional<FCrestEntry> CrestEntry(const FFlood& Pool,const FFlood::FBreak
 {
     if(Dt<=0.f||Pool.Gravity<=0.f||Pool.Qx.IsEmpty()||Lip.HalfWidth<=0.f) return {};
     const V Run=Flat(Lip.Flow+Lip.Throw);
-    const double Fall=Pool.Gravity*double(Lip.Age)-Lip.Throw.Z;
+    const double Fall=Pool.Gravity*double(Lip.Age)-Lip.Throw.Z-Lip.KickZ;
     if(Fall<=0.||Run.IsNearlyZero()) return {};
     // Intersect the ballistic arc with the strip of surface between
     // the two samples. A submerged or retired face is no fresh impact.
-    const double StepTime=FMath::Min(Dt,Lip.Age);
+    const double StepTime=FMath::Min(Dt,float(Lip.Age-Lip.MetAt));
     if(StepTime<=0.) return {};
     const double High=Lip.StartGap;
     const double Deep=Pool.SurfaceZ(Tip-Pool.Origin,Cell)-Tip.Z;
@@ -3525,7 +3525,7 @@ int FFlood::CrestWash(FBreaker& Lip,V Tip,int Cell,float Dt)
     const double Depth=Water.Level-Water.Floor;
     // Integrate the linear supply from the centre to each rim. Use
     // an equal-area footprint and share normal momentum with the pool.
-    const double Column=Lip.FeedDepth*(.5+.25*(Lip.Inlet[0].Head+Lip.Inlet[1].Head));
+    const double Column=Lip.Column();
     const double Radius=FMath::Sqrt(2.*Lip.HalfWidth*Column/PI);
     const double K=PI/Radius,Speed=FMath::Sqrt(Gravity/K);
     const auto Wave=WaveMotion(Gravity,K,K*Depth);
@@ -4019,7 +4019,7 @@ void FFlood::AdvectFoam(float Dt)
         const double Feed=Lip.Pulse(Lip.Throw.Size());
         if(Feed<=0.) continue;
         const double Active=FMath::SmoothStep(.14,.55,1.-(Lip.Age-Hit-.5*Dt)/Feed);
-        const V At=Lip.Foot+Lip.Flow*(Lip.Age-Dt)+(Lip.Throw-Up*(.5*Gravity*Hit))*Hit;
+        const V At=Lip.Foot+Lip.Flow*(Lip.Age-Dt)+(Lip.Throw-Up*(.5*Gravity*Hit))*Hit+Up*Lip.MeetRise(Hit);
         const int Seat=CellAt(At);
         const float SeatOpen=Opening(Seat);
         if(SeatOpen<=0.f||Froth[Seat]<=NextFroth[Seat]||At.Z>SurfaceZ(At-Origin,Seat)) continue;
@@ -4561,7 +4561,7 @@ void FFlood::PrintCrests(bool Breached)
         // A parcel cannot rise by more than its incident head or the
         // depth of the water feeding it. Reuse its impact time even
         // when the first contact was between two solver samples.
-        const double Into=FMath::Max(.0,Gravity*(Lip.Age-Patch.Elapsed)-Lip.Throw.Z);
+        const double Into=FMath::Max(.0,Gravity*(Lip.Age-Patch.Elapsed)-Lip.Throw.Z-Lip.KickZ);
         const double RiseSpeed=FMath::Min(Into,FMath::Sqrt(2.*Gravity*Lip.FeedDepth));
         const double Height=Patch.Credit*Patch.Elapsed*FMath::Max(.0,RiseSpeed-.5*Gravity*Patch.Elapsed);
         Moves.Reset();
@@ -6622,6 +6622,17 @@ void FFlood::Update(FStreet& S,float Dt)
     // fraction of this step. Advance only the older fronts above.
     FReturnAir AfterFlow;
     Curl(Dt,&AfterFlow);
+    if(S.SurgeRun&&!S.ProfileRun&&Dt>0.f&&FParse::Param(FCommandLine::Get(),TEXT("WaterSight"))) {
+        // Follow a struck crest in the same camera as the timber and spray.
+        // Sample before issuing new strips and after resolving the old ones.
+        for(const auto& Lip:Breakers) if(Lip.MetAt>0.&&Lip.Age-Lip.MetAt<Dt) {
+            const V Tip=Lip.TipAt(Lip.MetAt,Gravity);
+            const V Eye=S.Lens.UnrotateVector(Tip-S.Camera);
+            UE_LOG(LogTemp,Display,TEXT("Water exchange %d from %s at %s eye %s before %.2f after %.2f span %.4f s"),
+                S.Frame-48,*(Lip.Foot-Origin).ToCompactString(),*(Tip-Origin).ToCompactString(),*Eye.ToCompactString(),
+                Lip.Throw.Z-Gravity*Lip.MetAt,Lip.Throw.Z-Gravity*Lip.MetAt+Lip.KickZ,Lip.MetFeed);
+        }
+    }
     const double Staged=Stamp();
     double WakeEnd=Staged,StepEnd=Staged;
     const bool Settled=Seconds>=SettleAfter&&Remaining<=0.f;

@@ -399,7 +399,8 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
     // solved socket, leaving the upper-arm rotation to the sleeve.
     // The reference shoulder root lies 42/177 of the way out.
     FTransform Blade[2];
-    V SleeveRise[2],SleeveAxis[10];
+    V CapUp[2],SleeveAxis[10];
+    double Hanging[2]{};
     double Unroll[10]{},CapTwist[10]{};
     for(int Link:{3,4,7,8}) {
         // Keep the same distribution after a fall.
@@ -429,12 +430,11 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
         const FQuat Swing=FQuat::FindBetweenVectors(Pose[0].TransformVector(Socket-Inner),Reach);
         const FQuat Turn=Swing*Pose[0].GetRotation();
         Blade[b]=FTransform(Turn,Base-Turn.RotateVector(Inner));
-        // Above the shoulder, the sleeve rises from the yoke. Let the
-        // elbow carry it again as the arm lifts overhead. This share
-        // keeps the vertical stretch (1 + cos^2 of the bend) / 2 positive.
-        const V ArmUp=Pose[Arm].TransformVector(FQuat(SleeveAxis[Arm],Unroll[Arm]+CapTwist[Arm]).RotateVector(Up));
-        const V YokeUp=Turn.RotateVector(Up);
-        SleeveRise[b]=(YokeUp-ArmUp)*(.5*(1.+(YokeUp|ArmUp)));
+        // A hanging sleeve gathers against the yoke. Release the fold
+        // as the elbow comes level with the shoulder.
+        CapUp[b]=Turn.RotateVector(Up);
+        const V UpperLink=Pose[Arm].TransformVector(Joints[Arm+1]-Socket);
+        Hanging[b]=FMath::SmoothStep(0.,SleeveRadius,-(UpperLink|CapUp[b]));
     }
     const double Rush=H.Down?0.:FMath::SmoothStep(86.,367.,double(H.Speed));
     // The bottom of a loose jacket swings below the belt. Its return
@@ -673,15 +673,30 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
             Vertex+=Pose[Arm].TransformPosition(At)*Weight[k];
             Normal+=Pose[Arm].TransformVector(Across)*Weight[k];
             Grain+=Pose[Arm].TransformVector(Thread)*(Weight[k]/255.);
-            if(!H.Down&&Detailed&&Rest.Z>Joints[3].Z&&FMath::Abs(Rest.Y)>.075&&(Joint[k]==3||Joint[k]==7)) {
-                // Transfer only the height above the socket. Keep the
-                // arm's pivot and cross section, and the collar seam.
-                const V Rise=SleeveRise[Joint[k]==7]*FMath::SmoothStep(.075,Joints[7].Y,FMath::Abs(Rest.Y));
+            if(Humerus&&!H.Down&&Detailed&&Rest.Z>Joints[Arm].Z-SleeveRadius&&FMath::Abs(Rest.Y)>.075) {
+                // The back of the sleeve starts below the socket but can
+                // rotate above the sewn cap. Use its actual rise in the
+                // yoke frame. Leave the authored crown and lower arm free.
+                const V Lift=CapUp[Arm==7];
+                const double Z=Rest.Z-Joints[Arm].Z;
+                const double Excess=(Pose[Arm].TransformVector(At-Joints[Arm])|Lift)-FMath::Max(Z,SleeveRadius);
+                if(Excess<=0.) continue;
+                const double Share=Hanging[Arm==7]*FMath::SmoothStep(.075,Joints[7].Y,FMath::Abs(Rest.Y));
+                const double Seam=Z+SleeveRadius;
+                const double Span=FMath::Sqrt(Seam*Seam+Excess*Excess);
+                const double Gather=Seam*Excess/Span;
+                constexpr double EaseBand=.5*SleeveRadius;
+                const double Keep=EaseBand/FMath::Sqrt(EaseBand*EaseBand+Gather*Gather);
+                Vertex-=Lift*(Weight[k]*Share*Gather*(1.-Keep));
+                // Transport the weave and its normal through the same
+                // two arcs. Both the rise and available cloth vary.
                 const V Axis=Pose[Arm].TransformVector(Height);
-                Vertex+=Rise*(Weight[k]*(Rest.Z-Joints[3].Z));
-                Grain+=Rise*(Along.Z*Weight[k]/255.);
-                // Inverse transpose of the same shear.
-                Normal-=Axis*((Rise|Pose[Arm].TransformVector(Across))*Weight[k]/(1.+(Axis|Rise)));
+                const double U=Seam/Span,Warp=Excess/Span;
+                const V Gain=Z>SleeveRadius?Lift-Axis:Lift;
+                const V Gradient=(Gain*(U*U*U)+Axis*(Warp*Warp*Warp))*(Share*(1.-Keep*Keep*Keep));
+                Grain-=Lift*((Gradient|Pose[Arm].TransformVector(Thread))*Weight[k]/255.);
+                const V Surface=Pose[Arm].TransformVector(Across);
+                Normal+=(Gradient*(Lift|Surface)-Surface*(Gradient|Lift))*Weight[k];
             }
             // The untucked panel spans both thighs. Transfer the outer
             // cloth's leg weight to the pelvis, from the trouser surface
@@ -4687,9 +4702,20 @@ bool FStreet::CheckSprint()
             V Still[2]={V::ZeroVector,V::ZeroVector},Moving[2]={V::ZeroVector,V::ZeroVector};
             int Count[2]{},FreeSleeve=0;
             double SleeveError=0.;
+            double CapHeight=0.,RearRise=0.;
+            int RearCount=0;
             for(int i=0;i<Coat.P.Num();++i) {
                 const V X=Coat.P[i];
                 const int Side=X.Y>0.;
+                if(FMath::Abs(X.Y)>Joints[7].Y&&X.Z<.84) {
+                    CapHeight=FMath::Max(CapHeight,X.Z-Joints[7].Z);
+                    if(Side==(Sign>0)&&X.X<0.&&X.Z>Joints[7].Z-SleeveRadius&&X.Z<=Joints[7].Z) {
+                        const int Link=3+4*Side;
+                        const V Offset=Runner.Deformed[i]-SprintPose[Link].TransformPosition(Joints[Link]);
+                        RearRise=FMath::Max(RearRise,Offset|RibPose.RotateVector(Up));
+                        ++RearCount;
+                    }
+                }
                 if(FMath::Abs(X.Y)>Joints[7].Y&&X.Z>Joints[7].Z+.02&&X.Z<.84) {
                     Still[Side]+=Straight[i];
                     Moving[Side]+=Runner.Deformed[i];
@@ -4709,6 +4735,9 @@ bool FStreet::CheckSprint()
             UE_LOG(LogTemp,Display,TEXT("Street cap %d samples %d %d yaw %.4f lower %d error %.5f cm"),
                 Sign,Count[0],Count[1],FMath::RadiansToDegrees(Turn),FreeSleeve,SleeveError);
             OK&=Sign*Turn>Sign*RibYaw&&Sign*Turn<Sign*LineYaw&&FreeSleeve>0&&SleeveError<.001;
+            UE_LOG(LogTemp,Display,TEXT("Street sleeve rise %d rear %d height %.4f cap %.4f cm"),
+                Sign,RearCount,RearRise*PedestrianHeight,CapHeight*PedestrianHeight);
+            OK&=RearCount>0&&RearRise>0.&&RearRise<=CapHeight;
         }
         // An independent glance must turn the skull without towing the
         // padded shoulder beyond its stationary socket. Check the actual

@@ -264,6 +264,16 @@ struct FFlood
         static constexpr int Rows=9;
         struct FSupplyLine {float Height[Rows]{},Sampled=0.f;};
         TOptional<FSupplyLine> SupplyLine{};
+        // One inelastic encounter of airborne liquid. Taper along
+        // material already released. A later parcel keeps its launch.
+        double MetAt=0.,MetFeed=0.,KickZ=0.;
+        double MeetRise(double At,double Shed=0.) const {
+            return Shed<MetFeed&&At>MetAt?KickZ*(At-MetAt)*(1.-Shed/MetFeed):0.;
+        }
+        FVector TipAt(double At,double G) const {
+            return Foot+(Flow+Throw-FVector::UpVector*(.5*G*At))*At+FVector::UpVector*MeetRise(At);
+        }
+        double Column() const { return FeedDepth*(.5+.25*(Inlet[0].Head+Inlet[1].Head)); }
         double SourceLift(double Shed,double Speed) const {
             if(!SupplyLine||Shed<=0.) return 0.;
             const double Row=FMath::Min(double(Rows-1),Shed*Speed*(Rows-1)/(2.*HalfWidth));

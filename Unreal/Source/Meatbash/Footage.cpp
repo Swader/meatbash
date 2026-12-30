@@ -495,6 +495,50 @@ void FStreet::SurfaceMap(const FMinimalViewInfo& Eye)
             Front.bBlockingHit?V::Distance(Patch,Front.ImpactPoint):0.,Occluder?Occluder:TEXT("None"),
             int(Framed&&Reveal>=.10&&!Front.bBlockingHit&&!Occluder));
     }
+    if(TitanRun&&!ProfileRun) {
+        // Review the original site for 6 frames or until the next event of that kind.
+        // Centre, -tangent, +tangent, -rise, +rise. This does not track a moving shard.
+        const auto ProjectSite=ReplayScreen(Controller,Eye);
+        const auto Site=[&](const FShoulderSight& Event,const TCHAR* Kind) {
+            if(Event.Step==INDEX_NONE||Frame<Event.Step||Frame-Event.Step>6) return;
+            const double Band=.20*Player.Radius();
+            const V Side=(V::UpVector^Event.Normal).GetSafeNormal(UE_SMALL_NUMBER,V::ForwardVector);
+            const V Rise=Event.Normal^Side;
+            const auto Mark=[&](V At)->TCHAR {
+                const V Clip=ProjectSite(At);
+                if(Clip.X<=0.||Clip.Y<0.||Clip.Y>1.||Clip.Z<0.||Clip.Z>1.) return 'X';
+                const V End=At+(At-Eye.Location).GetSafeNormal()*Band;
+                const auto Hit=Trace(Eye.Location,End,0,Player.Body);
+                // B body in front of first surface, G gap, W intervening world.
+                if(SkinBlocker(Player,Eye.Location,Hit.bBlockingHit?V(Hit.ImpactPoint):End)) return 'B';
+                if(!Hit.bBlockingHit) return 'G';
+                if(V::Dist(Hit.ImpactPoint,At)>Band) return 'W';
+                // After fracture the old slot can disappear or be reassigned.
+                // F loose piece from that site, S same site, N another
+                // nearby surface. A shared site does not prove parentage.
+                auto* Object=Hit.GetComponent();
+                const bool Original=Event.Receiver.IsValid()&&Object==Event.Receiver.Get()&&Hit.Item==Event.Slot;
+                if(Event.Building==INDEX_NONE) return Original?'R':'N';
+                if(const auto* Part=Parts.Find(Object)) {
+                    if(Part->Site!=Event.Building) return 'N';
+                    if(Part->Kind==FPart::Loose||Part->Kind==FPart::FallingSpan) return 'F';
+                } else {
+                    const auto* Group=Buildings.Find(Object);
+                    const int* Index=Group?Group->Find(Hit.Item):nullptr;
+                    if(!Index||*Index!=Event.Building) return 'N';
+                }
+                return Original?'R':'S';
+            };
+            FString Rays;
+            for(const V& Shift:{V::ZeroVector,-Side,Side,-Rise,Rise})
+                Rays.AppendChar(Mark(Event.Point+Shift*Band));
+            const V Centre=ProjectSite(Event.Point);
+            UE_LOG(LogTemp,Display,TEXT("Giant site %d %s age %d point %s screen %.4f %.4f band %.1f rays %s"),
+                Frame-48,Kind,Frame-Event.Step,*Event.Point.ToCompactString(),Centre.Y,Centre.Z,Band,*Rays);
+        };
+        Site(ShoulderSight,TEXT("structure"));
+        Site(CompressorSight,TEXT("compressor"));
+    }
     const auto Gate=ReplayProjection(Controller,Eye,Width,Height);
     const double Focal=Gate.Focal;
     const FTransform ViewPlane(Eye.Rotation,Eye.Location);

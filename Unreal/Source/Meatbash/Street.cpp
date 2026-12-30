@@ -4871,6 +4871,9 @@ void AStreetHUD::DrawHUD()
                 const bool OnScreen=To.X>W*.08&&To.X<W*.92&&To.Y>H*.18&&To.Y<H*.83;
                 const double Run=OnScreen?Delta.Size():FMath::Min(Delta.Size(),154.*Scale);
                 FVector2D Tip=FVector2D(From.X,From.Y)+Forward*Run;
+                // Show the tested approach even when there is no turn.
+                // A lone chevron can disappear against the moving back.
+                Stroke(Tip-Forward*FMath::Min(56.*Scale,.74*Run),Tip);
                 FVector2D Along=Forward;
                 if(!Gap.CrawlTurn.IsZero()&&OnScreen) {
                     const auto Next=Project(Gap.Waypoint()+Gap.CrawlTurn);
@@ -4878,7 +4881,6 @@ void AStreetHUD::DrawHUD()
                     if(Next.Z>0.&&Outgoing.Size()>18.*Scale) {
                         Along=Outgoing.GetSafeNormal();
                         Tip=BendPoint+Along*FMath::Min(Outgoing.Size(),56.*Scale);
-                        Stroke(BendPoint-Forward*FMath::Min(42.*Scale,.74*Run),BendPoint);
                         Stroke(BendPoint,Tip);
                     }
                 }

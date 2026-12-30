@@ -1662,6 +1662,16 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             }
         }
     }
+    const bool LockedWrist=Targeting()&&!Held&&!WatchingScout()&&Rival.Body&&Rival.Flexor.Active;
+    TOptional<V> CutFocus;
+    if(LockedWrist&&Player.CutCenter!=INDEX_NONE) {
+        if(auto* Limb=Cast<Skin>(Player.Torn.Get());Limb&&Limb->IsVisible()) {
+            const auto* CutSection=Limb->GetProcMeshSection(0);
+            if(CutSection&&CutSection->ProcVertexBuffer.IsValidIndex(Player.CutCenter))
+                CutFocus=Limb->GetComponentTransform().TransformPosition(CutSection->ProcVertexBuffer[Player.CutCenter].Position);
+        }
+    }
+    const bool Separating=CutFocus.IsSet()&&Rival.Connected&&Rival.Receiver.Get()==Player.Body&&Rival.ShoulderOpen()>0.;
     const bool PitchFollow=Dt>0.&&(LiftingEye||(PriorTrim>0.&&Lens.Pitch<0.));
     if(PitchFollow) {
         double Down=LiftingEye?FMath::Max(.0,View.Pitch-(HighFocus-HighEye).Rotation().Pitch):OrbitTrim;
@@ -1676,6 +1686,15 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             // Let the lens follow it only to the same centre gate
             // that the swept step has to clear before recovery.
             Down=FMath::Max(Down,View.Pitch-Elevation-(LiftingEye?StreetLens::LockRim(Along,Offset.Z):10.));
+            // The fist and wound can straddle a post. Levelling while
+            // they separate can consume the whole lateral stride margin.
+            // Follow their midpoint from the swept eye, within the same
+            // pitch budget. Mouse aim and the collision sweeps stay put.
+            if(Separating) {
+                const V Midpoint=(*CutFocus+Rival.Flexor.At(1.))*.5-(Camera+Motion);
+                const double Reach=Midpoint|Rot(0.,Framing.Yaw,0.).Vector();
+                if(Reach>0.) Down=FMath::Max(Down,View.Pitch-FMath::RadiansToDegrees(FMath::Atan2(Midpoint.Z,Reach)));
+            }
             // The slab can break before the supporting wrist unloads.
             // Keep the existing elevation through the same compression
             // that drives the arm. The player still controls aim.
@@ -2146,11 +2165,11 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         // attached leg pulls below its roof. The cut centre is shared
         // by the four skin sections and follows the deformed limb.
         // Tear clears Torn as soon as the last attachment gives way.
-        const bool TrackWrist=Tracking&&Targeting()&&!Held&&!WatchingScout()&&Rival.Body&&Rival.Flexor.Active;
+        const bool TrackWrist=Tracking&&LockedWrist;
         // A post can pass outside the last chest sample and across
         // a bent leg. Use the widest surviving hinge of this pose.
         constexpr double ChestEdge=.74;
-        TOptional<V> HingeFocus,CutFocus;
+        TOptional<V> HingeFocus;
         if(TrackWrist&&Player.UsesPads()&&Rival.ShoulderOpen()>0.) {
             double SpanY=ChestEdge*R;
             for(int Leg=0;Leg<4;++Leg) if(!(Player.Severed&(1<<Leg))) {
@@ -2162,14 +2181,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 }
             }
         }
-        if(TrackWrist&&Player.CutCenter!=INDEX_NONE) {
-            if(auto* Limb=Cast<Skin>(Player.Torn.Get());Limb&&Limb->IsVisible()) {
-                const auto* CutSection=Limb->GetProcMeshSection(0);
-                if(CutSection&&CutSection->ProcVertexBuffer.IsValidIndex(Player.CutCenter))
-                    CutFocus=Limb->GetComponentTransform().TransformPosition(CutSection->ProcVertexBuffer[Player.CutCenter].Position);
-            }
-        }
-        if(CoverRun) SplitCentre=CutFocus;
+        if(CoverRun&&Tracking) SplitCentre=CutFocus;
         if(CoverRun&&Tracking&&Targeting()&&!Held&&!WatchingScout()&&Rival.Body&&Rival.Flexor.Active&&Player.UsesPads()) {
             double EdgeSpan=.74*R;
             for(int Leg=0;Leg<4;++Leg) if(!(Player.Severed&(1<<Leg))) {
@@ -2282,8 +2294,11 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                         if(CutFocus.IsSet()) {
                             FCollisionQueryParams CutSight=Sight;
                             CutSight.AddIgnoredComponent(Player.Torn.Get());
+                            // A narrow post can pass between the two
+                            // endpoints even while both remain visible.
                             if(LostAttacker||OutOfView(*CutFocus)||
-                               World->LineTraceTestByChannel(At,*CutFocus,ECC_Visibility,CutSight))
+                               World->LineTraceTestByChannel(At,*CutFocus,ECC_Visibility,CutSight)||
+                               World->LineTraceTestByChannel(At,(*CutFocus+Knuckle)*.5,ECC_Visibility,CutSight))
                                 LensPenalty+=.265*Exposed;
                         }
                         // Charge one limb rim. Revealing it gains nothing
@@ -2829,7 +2844,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 // strike through the belly. Keep the actual pose in
                 // frame and use spare stride room to clear the contact.
                 const bool SpendStride=LosingSubject||OverShelf||ShortRebound||TightFlight||
-                    ((UnderEdge||CrestCovered||SkirtPanel)&&Crop<=0.);
+                    ((UnderEdge||CrestCovered||SkirtPanel||Separating)&&Crop<=0.);
                 // The first rebound already charges a full step for
                 // losing the hit. Spare stride room cannot buy it back.
                 const double Allowance=RecoverStride||TightFlight?MaxSlew:2.6*R;

@@ -4994,6 +4994,12 @@ void FStreet::ProcessContacts(float Dt)
             }
             if((ControlRun||MasonryRun||TitanRun)&&Landed==&Player&&J.Size()>4400.) {
                 const auto* Block=Parts.Find(H.GetComponent());
+                // Compare the largest logged compressor impulse each frame separately from structural strikes.
+                if(TitanRun&&!ProfileRun&&Block&&Block->Finish==TEXT("compressor")&&
+                   (CompressorSight.Step!=Frame||J.SizeSquared()>CompressorJ2)) {
+                    CompressorSight={Frame,H.ImpactPoint,H.ImpactNormal,H.Component,H.Item};
+                    CompressorJ2=J.SizeSquared();
+                }
                 UE_LOG(LogTemp,Display,TEXT("Contact at %d with %s slot %d at %s impulse %s normal %s"),
                     Frame-48,Block?*Block->Finish:*GetNameSafe(H.GetComponent()),H.Item,
                     *H.ImpactPoint.ToCompactString(),*J.ToCompactString(),*H.ImpactNormal.ToCompactString());
@@ -5165,7 +5171,8 @@ void FStreet::ProcessContacts(float Dt)
                             Grouped&&Grouped->Contains(H.Item)&&
                             (H.GetComponent()==CementTrim||!Sites[Grouped->FindChecked(H.Item)].Open);
                         if(Structure&&Landed==&Player&&!ProfileRun&&ShoulderSight.Step!=Frame)
-                            ShoulderSight={Frame,H.ImpactPoint,H.ImpactNormal};
+                            ShoulderSight={Frame,H.ImpactPoint,H.ImpactNormal,H.Component,H.Item,
+                                Struck?Struck->Site:Grouped->FindChecked(H.Item)};
                         UE_LOG(LogTemp,Display,TEXT("Shoulder contact %.2f %s %s work %.1f J at %s"),Time,
                             Structure?TEXT("structure"):TEXT("fixture"),Struck?*Struck->Finish:*GetNameSafe(H.GetComponent()),
                             Work,*H.ImpactPoint.ToCompactString());

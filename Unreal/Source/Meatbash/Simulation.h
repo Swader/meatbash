@@ -1597,11 +1597,14 @@ struct FStreet
     } Counter;
     bool CounterRun=false,WreckRun=false,TitanRun=false;
     // The contact queue is consumed before CalcCamera. Keep only the
-    // world point and normal for the recorded frame of the strike.
+    // contact site and a weak receiver identity for the review rays.
     struct FShoulderSight {
         int Step=INDEX_NONE;
         V Point=V::ZeroVector,Normal=V::ZeroVector;
-    } ShoulderSight;
+        TWeakObjectPtr<UPrimitiveComponent> Receiver;
+        int Slot=INDEX_NONE,Building=INDEX_NONE;
+    } ShoulderSight,CompressorSight;
+    double CompressorJ2=0.;
     bool TryCatch(V From,V To,double Pad,const FHitResult& Obstacle,float Before=0.f,float Dt=0.f);
     void TurnCounter(float Dt,bool Hold);
     void EndCounter();
