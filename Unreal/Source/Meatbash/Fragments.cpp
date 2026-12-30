@@ -332,7 +332,9 @@ void FStreet::BrushPast(FCreature& G)
             C.P+=N*Travel;
             const V Relative=C.Velocity-Speed;
             const double Approach=FMath::Max(0.,-(Relative|N));
-            C.Velocity+=N*(1.17*Approach)-V::VectorPlaneProject(Relative,N)*.27;
+            // A departing fragment can still overlap the moving skin.
+            // Clear it geometrically. Only a closing contact pays slip.
+            if(Approach>0.) C.Velocity+=N*(1.17*Approach)-V::VectorPlaneProject(Relative,N)*.27;
         };
         int ContactsMade=0;
         bool Constrained=false;
@@ -630,6 +632,39 @@ void FStreet::BrushPast(FCreature& G)
                 Time,Id,Inside,Furthest,Half.Z*2.,*C.P.ToCompactString(),int(C.Kind));
         }
     }
+}
+
+// Repeat the real crown overlap with the same sideways motion and
+// opposite normal speeds. Keep this pair out of the street's grit list.
+bool CheckDepartingChip(FStreet& Rig,const FStreet::FChip& AtRest,V Clear)
+{
+    const V Face=(Clear-AtRest.P).GetSafeNormal();
+    if(Face.IsZero()) return false;
+    V Along,Across;
+    Face.FindBestAxisVectors(Along,Across);
+    auto Trial=MakeUnique<FStreet>(Rig.Pawn);
+    Trial->Materials=Rig.Materials;
+    auto& Creature=Rig.Player;
+    TGuardValue<decltype(Creature.TrappedChips)> Keep(Creature.TrappedChips,{});
+    const V Drift=Creature.Body->GetPhysicsLinearVelocity();
+    for(double Speed:{144.,-144.}) {
+        FStreet::FChip Grain=AtRest;
+        Grain.Asleep=false;
+        Grain.Velocity=Drift+Along*331.+Face*Speed;
+        Trial->RegisterChip(Trial->Chips.Add(Grain));
+    }
+    Trial->BrushPast(Creature);
+    bool Valid=true;
+    for(int i=0;i<2;++i) {
+        const auto& Grain=Trial->Chips[i];
+        const V Relative=Grain.Velocity-Drift;
+        const V Expected=Along*(i?331.*.73:331.)+Face*(i?144.*.17:144.);
+        UE_LOG(LogTemp,Display,TEXT("Departing chip closing %d normal %.4f tangent %.4f gap %.5f cm"),
+            i,Relative|Face,Relative|Along,V::Dist(Grain.P,Clear));
+        Valid&=!Grain.Asleep&&Grain.P.Equals(Clear,.001)&&Relative.Equals(Expected,.001);
+    }
+    for(auto* Pool:Trial->ChipPools) if(Pool) Pool->DestroyComponent();
+    return Valid;
 }
 
 void FStreet::ScatterStep(float Dt)

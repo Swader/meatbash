@@ -15045,6 +15045,41 @@ void FStreet::Verify(bool Write)
                     PocketShown>0.&&FMath::Abs(PocketShown-PocketPaid)<.02&&FMath::Abs(PocketFill-1.)<.04&&
                     Held==PocketPanel&&FMath::Abs(PocketHeavy-RestPayout)<.0001,
                     TEXT("A turning light grip returns surplus to the shoulder without losing its seat or draining heavy cover"));
+                // Pick up a farther light panel while the first wrist is
+                // still out. The new span only exists as the hand closes.
+                PocketPanel->SetMassOverrideInKg(NAME_None,5.2f,true);
+                auto ShiftPanel=[&](V At) {
+                    PocketPanel->SetWorldLocation(At+V(.45,0.,0.),false,nullptr,ETeleportType::TeleportPhysics);
+                };
+                ShiftPanel(Player.Pos()+V(119.,0.,61.));
+                Animate(Player,PocketStep);
+                PlaceGrip(PocketStep);
+                const double StartShare=Player.ArmVolume/PocketScan.RestVolume;
+                const V FarSeat=Player.Pos()+V(244.,0.,62.);
+                ShiftPanel(FarSeat);
+                const double FarShare=FMath::Lerp(.019,.184,FMath::SmoothStep(.96,3.16,
+                    V::Dist(Player.Pos(),FarSeat)/Player.Radius()));
+                double FirstShare=0.,Missing=0.,LargestStep=0.,Prior=StartShare;
+                for(int Beat=1;double(Beat)/PayoutHz<PalmCloseSeconds;++Beat) {
+                    GripAge=float(Beat)/PayoutHz;
+                    Animate(Player,PocketStep);
+                    PlaceGrip(PocketStep);
+                    const auto Shape=Player.MeasureBulk(PocketScan);
+                    const double Current=Player.ArmVolume/PocketScan.RestVolume;
+                    if(Beat==1) FirstShare=Current;
+                    Missing=FMath::Max(Missing,1.-Shape.Total/PocketScan.RestVolume);
+                    LargestStep=FMath::Max(LargestStep,FMath::Abs(Current-Prior));
+                    Prior=Current;
+                }
+                UE_LOG(LogTemp,Display,TEXT("Grip transfer %d Hz start %.5f first %.5f last %.5f target %.5f step %.5f missing %.5f"),
+                    PayoutHz,StartShare,FirstShare,Prior,FarShare,LargestStep,Missing);
+                // The fastest part of smooth closure is 1.5 spans per
+                // closure time. A returning hand must not empty the chest
+                // on the first beat or remain starved at full extension.
+                Require(StartShare>0.&&StartShare<.06&&FarShare>.16&&Held==PocketPanel&&
+                    FirstShare>StartShare&&LargestStep<=1.5*(FarShare-StartShare)*PocketStep/PalmCloseSeconds+.0001&&
+                    Missing<.08&&FMath::Abs(Prior-FarShare)<.01,
+                    TEXT("A light handoff transfers tissue through the reach and keeps the chest filled"));
                 Held=nullptr;
                 PocketPanel->DestroyComponent();
                 for(auto* Member:{Player.Hide,Player.Legs,Player.Ribbons,Player.Tendon,Player.Fibres})
@@ -15149,7 +15184,7 @@ void FStreet::Verify(bool Write)
                     if(TrayGrip) {
                         extern bool CheckTraySleeve(FStreet&);
                         Require(CheckTraySleeve(*this),
-                            TEXT("A held display clears both opposing trays without pulling the socket or disturbing a free arm"));
+                            TEXT("The sleeve clears both opposing trays and a fixed support in either order without pulling the socket or disturbing a free arm"));
                     }
                 }
                 Held=nullptr;
@@ -18774,7 +18809,8 @@ void FStreet::Verify(bool Write)
             // The core-height ray clips a hanging shelf above the paw.
             // The path from the shoulder to the print and the entire
             // withdrawal on the floor are open in the first four positions.
-            for(int WithdrawLeg:{0,1}) for(int RetractHz:{24,60,120}) for(int LipTier:{0,1,2,3,4}) {
+            for(int WithdrawLeg:{0,1}) for(int RetractHz:{24,60,120}) for(int LipTier:{0,1,2,3,4,5}) {
+                const bool ShelfBeyond=LipTier==5;
                 const bool RaisedLip=LipTier==1;
                 FCreature WithdrawRig;
                 WithdrawRig.Mass=100.f;
@@ -18788,7 +18824,7 @@ void FStreet::Verify(bool Write)
                 const V WristStation=WithdrawRig.Feet[PalmSlot],OtherStation=WithdrawRig.Feet[BraceSlot];
                 const V WristRay=Dir(WristStation-CrawlOrigin);
                 const V ReturnAxis=LipTier==4?(Up^WristRay)*FMath::Sign(WristRay.Y):-WristRay;
-                V OutPrint=WristStation-ReturnAxis*(.58*ReachSpan);
+                V OutPrint=WristStation-ReturnAxis*((ShelfBeyond?.75:.58)*ReachSpan);
                 // A pad leaving high debris can be level with the core.
                 if(LipTier==3) OutPrint.Z=CrawlOrigin.Z;
                 const double ReturnLimit=WithdrawRig.PadSpeedLimit()*RetractDt*ReachSpan/WithdrawRig.Radius();
@@ -18799,14 +18835,34 @@ void FStreet::Verify(bool Write)
                 // also clips the lip. The returning ankle still fits below.
                 if(LipTier==2) LipSite.Z=OutPrint.Z+.28*ReachSpan;
                 if(LipTier==4) LipSite=CrawlOrigin+.8*Flat(FirstReach-CrawlOrigin)+Up*(.13*ReachSpan);
-                auto* CrawlLip=PrepareShape(TEXT("Cube"),TEXT("cement"),LipSite,V(.08,LipTier==4?.12:.51,LipTier==2?.20:.08)*ReachSpan,ReturnAxis.Rotation());
+                // The last lip is beyond the requested tread. Both straight
+                // reaches from the chest hit it, but a wrist can pass below.
+                V ShelfBox(.08,LipTier==4?.12:.51,LipTier==2?.20:.08);
+                if(ShelfBeyond) {
+                    LipSite=WristStation-ReturnAxis*(.25*ReachSpan)+Up*(.215*ReachSpan);
+                    ShelfBox.Z=.29;
+                }
+                auto* CrawlLip=PrepareShape(TEXT("Cube"),TEXT("cement"),LipSite,ShelfBox*ReachSpan,ReturnAxis.Rotation());
                 Solid(CrawlLip,false);
                 const auto HighLine=Trace(CrawlOrigin,CrawlOrigin+Flat(FirstReach-CrawlOrigin),.118*ReachSpan,WithdrawRig.Body);
                 const double LipGauge=FMath::Clamp(.81*LoadScan(WithdrawRig.Anatomy)[0].Pads[WithdrawLeg].Z,.054,.143)*ReachSpan;
                 const bool WristClear=!Trace(CrawlOrigin,OutPrint,LipGauge,WithdrawRig.Body).bBlockingHit&&
                     !Trace(OutPrint,WristStation,LipGauge,WithdrawRig.Body).bBlockingHit;
                 const bool TwoSeats=WithdrawRig.Pads[0].Support.Get()==BearingDeck&&WithdrawRig.Pads[1].Support.Get()==BearingDeck;
-                Require(TwoSeats&&WristClear&&(RaisedLip?!HighLine.bBlockingHit:HighLine.GetComponent()==CrawlLip),
+                if(ShelfBeyond) {
+                    const V ShelfCuff=FirstReach+Up*FMath::Max(.0,.118*ReachSpan-LipGauge);
+                    Require(TwoSeats&&V::Dist(OutPrint,CrawlOrigin)<2.8*ReachSpan&&HighLine.GetComponent()==CrawlLip&&
+                        Trace(CrawlOrigin,ShelfCuff,.118*ReachSpan,WithdrawRig.Body).GetComponent()==CrawlLip&&
+                        Trace(CrawlOrigin,FirstReach,LipGauge,WithdrawRig.Body).GetComponent()==CrawlLip&&
+                        !Trace(CrawlOrigin,CrawlOrigin+Flat(WristStation-CrawlOrigin),.118*ReachSpan,WithdrawRig.Body).bBlockingHit&&
+                        !Trace(CrawlOrigin,WristStation,LipGauge,WithdrawRig.Body).bBlockingHit&&
+                        !Trace(OutPrint,WristStation,LipGauge,WithdrawRig.Body).bBlockingHit&&
+                        !Trace(OutPrint,FirstReach,LipGauge,WithdrawRig.Body).bBlockingHit,
+                        TEXT("The shelf screens the straight cuff reach while the returning heel clears the entire stroke"));
+                    for(const V& SoleStation:{WristStation,FirstReach})
+                        Require(Trace(SoleStation+Up*(CrawlOrigin.Z-SoleStation.Z),SoleStation-Up*(.4*ReachSpan),2.,WithdrawRig.Body).GetComponent()==BearingDeck,
+                            TEXT("The released ankle has a clear deck under both the next step and the final footprint"));
+                } else Require(TwoSeats&&WristClear&&(RaisedLip?!HighLine.bBlockingHit:HighLine.GetComponent()==CrawlLip),
                     TEXT("The shoulder-height probe meets the low shelves above the returning palm"));
                 if(LipTier==2||LipTier==3) {
                     const double CuffWidth=.118*ReachSpan;
@@ -18845,6 +18901,10 @@ void FStreet::Verify(bool Write)
                 UE_LOG(LogTemp,Display,TEXT("Shelf return %d Hz leg %d raised %d high %s low clear %d stroke %.4f of %.4f inward %.4f pivot %d"),
                     RetractHz,WithdrawLeg,LipTier,*GetNameSafe(HighLine.GetComponent()),int(WristClear),
                     WristReturn.Size2D(),ReturnLimit,WristReturn|ReturnAxis,int(PartnerSeated));
+                if(ShelfBeyond)
+                    Require(WithdrawRig.Pads[WithdrawLeg].Support.Get()!=CrawlLip&&
+                        !Trace(OutPrint,WithdrawRig.Feet[PalmSlot],LipGauge,WithdrawRig.Body).bBlockingHit,
+                        TEXT("The withdrawing heel stays under the shelf and cannot plant on its top face"));
                 if(ReturnBeam) {
                     const auto CrossPrint=Trace(OutPrint,WithdrawRig.Feet[PalmSlot],LipGauge,WithdrawRig.Body);
                     UE_LOG(LogTemp,Display,TEXT("Beam return %d Hz leg %d stroke %.4f of %.4f normal %.4f crossing %s pivot %d"),
@@ -19572,6 +19632,56 @@ void FStreet::Verify(bool Write)
                     ReturnId,StillDrawn,V::Dist(MidToe[0],MidToe[1]),int(InFlight));
                 Require(InFlight&&MidToe[0].Equals(MidToe[1],.01)&&StillDrawn>.01&&StillDrawn<TakeUp,
                     TEXT("The released thigh gives back the loaded stroke over the swing without dropping it on frame two"));
+            }
+            // Same outward step on either side of the rear brace threshold.
+            // A 0.1 ms change in wrist recovery must not straighten the
+            // airborne knee while the other heel still carries the body.
+            {
+                constexpr float HockClock[]={.3773f,.3774f},KneeDt=1.f/24.f;
+                V HockSwing[2]{},HockMean[2]{};
+                bool HockStable=true;
+                for(int HockTrial:{0,1}) {
+                    FCreature FreeKnee;
+                    FreeKnee.Mass=100.f;
+                    const double HockSizeCm=FreeKnee.FreeRadius();
+                    Spawn(FreeKnee,DeckTop+Up*HockSizeCm,0);
+                    Animate(FreeKnee,KneeDt);
+                    const auto& KneePoseScan=LoadScan(FreeKnee.Anatomy)[0];
+                    auto& HockPad=FreeKnee.Pads[2];
+                    const V HockPrint=FreeKnee.Feet[9],HockStart=FreeKnee.Feet[8];
+                    HockStable&=HockPad.Support.Get()==BearingDeck;
+                    HockPad.Release=HockStart;
+                    // Ask for a forward catch. The outside edge of the tread
+                    // limits a sideways request long before the knee loads.
+                    HockPad.CatchShift=FreeKnee.Facing*(.94*HockSizeCm);
+                    HockPad.StartStep(2);
+                    // The wrist advances before the knees solve on each step.
+                    for(int HockBeat=3;HockBeat>0;--HockBeat) {
+                        FreeKnee.Recovery=HockClock[HockTrial]+HockBeat*KneeDt;
+                        Animate(FreeKnee,KneeDt);
+                        HockStable&=HockPad.StepTime>0.f&&!HockPad.Support.IsValid()&&
+                            FreeKnee.Pads[3].Support.Get()==BearingDeck&&FreeKnee.Feet[9].Equals(HockPrint,.1);
+                    }
+                    HockSwing[HockTrial]=FreeKnee.Feet[8];
+                    HockStable&=HockSwing[HockTrial].Z>HockStart.Z+.08*HockSizeCm&&
+                        V::Dist2D(HockSwing[HockTrial],HockStart)>.5*HockSizeCm;
+                    int HockCount=0;
+                    for(int v=0;v<KneePoseScan.P.Num();++v) {
+                        if(KneePoseScan.Bones[v].B!=7||KneePoseScan.Weights[v].B<128||KneePoseScan.P[v].Z<.75) continue;
+                        HockMean[HockTrial]+=FreeKnee.Pose[v];
+                        ++HockCount;
+                    }
+                    HockStable&=HockCount>0;
+                    HockMean[HockTrial]=FreeKnee.Hide->GetComponentTransform().TransformPosition(
+                        HockMean[HockTrial]/double(FMath::Max(1,HockCount)));
+                    for(auto* Member:{FreeKnee.Hide,FreeKnee.Legs,FreeKnee.Ribbons,FreeKnee.Tendon,FreeKnee.Fibres})
+                        Member->DestroyComponent();
+                    FreeKnee.Body->DestroyComponent();
+                }
+                UE_LOG(LogTemp,Display,TEXT("Free knee held %d ankle %.5f thigh %.5f cm"),int(HockStable),
+                    V::Dist(HockSwing[0],HockSwing[1]),V::Dist(HockMean[0],HockMean[1]));
+                Require(HockStable&&V::Dist(HockSwing[0],HockSwing[1])<.1&&V::Dist(HockMean[0],HockMean[1])<.1,
+                    TEXT("Crossing the rear brace threshold preserves the raised ankle and thigh over a planted partner"));
             }
             // Replay the paid diagonal at the end of a curb drop. Compare
             // identical standing prints at full pressure, without an
@@ -46923,6 +47033,40 @@ void FStreet::Verify(bool Write)
                 Require(TurnPast.IsSet()&&Skirting.Feed&&!Skirting.Strike&&Skirting.Move.X*Bank>.1&&
                     Skirting.Move.Equals(TurnPast.Get(V::ZeroVector),.001),
                     TEXT("An intercepted strike lets the loaded jaw advance on either corner of a nearby bus"));
+                // The two pace requests meet at full wrist range. A loaded
+                // meal still sits to one side of the jaw. Its own bearing
+                // cannot become the next target for the animal to follow.
+                {
+                    TGuardValue<V> JawFaceScope(Diner.Facing,V::RightVector);
+                    TGuardValue<float> JawChewScope(Diner.Chew,0.f);
+                    const V JawPriorCut=Supper->GetComponentLocation();
+                    const double JawWrist=TruckRig->Player.Radius()*(FCreature::ReachScale(1.)+FCreature::PadScale(1.));
+                    const V JawGuard=Sheltered+V::RightVector*(JawWrist+Diner.Radius());
+                    const V JawMeal=Sheltered+V(Bank*56.,82.,29.);
+                    TruckRig->Player.Body->SetWorldLocation(JawGuard,false,nullptr,ETeleportType::TeleportPhysics);
+                    Supper->SetWorldLocation(JawMeal,false,nullptr,ETeleportType::TeleportPhysics);
+                    const bool JawReachable=TruckRig->Trace(Sheltered,JawMeal,0.,Diner.Body).GetComponent()==Supper;
+                    const bool JawCovered=TruckRig->Trace(Sheltered,JawGuard,0.,Diner.Body,Supper).GetComponent()==VanPanel;
+                    const auto JawLane=TruckRig->FlankVehicle(Sheltered,JawGuard,Diner.Radius());
+                    for(int JawRate:{24,60,120}) {
+                        Diner.Chew=0.f;
+                        Diner.Facing=V::RightVector;
+                        const auto JawFirst=TruckRig->RivalIntent(JawGuard,Sheltered,1.f/JawRate);
+                        const double JawPickup=Diner.Facing.X*Bank;
+                        Diner.Chew=3*FCreature::BitePeriod;
+                        Diner.Facing=V::RightVector;
+                        const auto JawCarry=TruckRig->RivalIntent(JawGuard,Sheltered,1.f/JawRate);
+                        const bool JawRoute=JawLane.IsSet()&&JawCarry.Move.X*Bank>.1&&
+                            JawCarry.Move.Equals(JawLane.Get(V::ZeroVector),.001);
+                        UE_LOG(LogTemp,Display,TEXT("Meal heading %d side %.0f visible %d cover %d route %d pickup %.4f loaded %.4f"),
+                            JawRate,Bank,int(JawReachable),int(JawCovered),int(JawRoute),JawPickup,Diner.Facing.X*Bank);
+                        Require(JawReachable&&JawCovered&&JawRoute&&JawFirst.Feed&&JawFirst.Move.IsNearlyZero()&&
+                            JawPickup>.01&&JawCarry.Feed&&!JawCarry.Strike&&Diner.Facing.Equals(V::RightVector,.001),
+                            TEXT("A jaw turns to pick up a side cut but keeps guarding the opponent at full reach beside the coach"));
+                    }
+                    Supper->SetWorldLocation(JawPriorCut,false,nullptr,ETeleportType::TeleportPhysics);
+                    TruckRig->Player.Body->SetWorldLocation(Nearby,false,nullptr,ETeleportType::TeleportPhysics);
+                }
                 const V LoadedCourse=TurnPast.Get(V::ZeroVector);
                 const V Inbound=-LoadedCourse.GetSafeNormal()*(.37*Diner.DriveSpeedLimit());
                 VanPanel->SetPhysicsLinearVelocity(Inbound);
@@ -48259,6 +48403,9 @@ void FStreet::Verify(bool Write)
             UE_LOG(LogTemp,Display,TEXT("Crown fragment clearance %.2f cm above core %.2f"),Gap,Tip.Z-Player.Pos().Z);
             Require(!Moved.Asleep&&Airborne.Contains(Id)&&Gap>=-.01,
                 TEXT("A sleeping fragment clears a moving patch of skin"));
+            extern bool CheckDepartingChip(FStreet&,const FStreet::FChip&,V);
+            Require(CheckDepartingChip(*this,Gravel,Moved.P),
+                TEXT("A departing chip clears the shoulder without losing its tangent while a closing chip still bounces and slips"));
             const int ActiveCount=Airborne.Num();
             BrushPast(Player);
             Require(Airborne.Num()==ActiveCount,TEXT("The skin cannot register the same loose chip twice"));

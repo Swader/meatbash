@@ -3482,6 +3482,19 @@ struct FCrestEntry {
     bool Bank;
 };
 
+static double EntrySpeed(const FFlood::FBreaker& Lip,double G,double At)
+{
+    const double Fall=G*At-Lip.Throw.Z;
+    if(At<Lip.MetAt) return FMath::Max(.0,Fall);
+    const double Down=FMath::Max(.0,Fall-Lip.MeanKickZ);
+    // When the tip brakes harder, it lands later. The mean column
+    // can spend only the height the tip actually fell. Keep the lower
+    // time-limited speed for a rising partner that was turned earlier.
+    if(Lip.KickZ<=Lip.MeanKickZ) return Down;
+    const double ExtraDrop=(At-Lip.MetAt)*(Lip.KickZ-Lip.MeanKickZ);
+    return FMath::Sqrt(FMath::Max(.0,Down*Down-2.*G*ExtraDrop));
+}
+
 static TOptional<FCrestEntry> CrestEntry(const FFlood& Pool,const FFlood::FBreaker& Lip,V Tip,int Cell,float Dt)
 {
     if(Dt<=0.f||Pool.Gravity<=0.f||Pool.Qx.IsEmpty()||Lip.HalfWidth<=0.f) return {};
@@ -3509,7 +3522,9 @@ static TOptional<FCrestEntry> CrestEntry(const FFlood& Pool,const FFlood::FBreak
     const int Carried=Pool.CellAt(Pool.Origin+Entry);
     const bool Bank=Carried<0||Pool.H[Carried]<=1.f||Pool.Bed[Carried]>=450.f||
         (!Pool.Aperture.IsEmpty()&&Pool.Aperture[Carried]<=0.f);
-    return FCrestEntry{Run,At,Entry,Water,Close,Age,Down,Bank?Receiver:Carried,Bank};
+    // The centre determines the crossing. The whole column pays the wave.
+    const double ColumnSpeed=EntrySpeed(Lip,Pool.Gravity,Lip.Age-Age);
+    return FCrestEntry{Run,At,Entry,Water,Close,Age,ColumnSpeed,Bank?Receiver:Carried,Bank};
 }
 
 int FFlood::CrestWash(FBreaker& Lip,V Tip,int Cell,float Dt)
@@ -3559,6 +3574,48 @@ int FFlood::CrestWash(FBreaker& Lip,V Tip,int Cell,float Dt)
         }
     }
     return Carried;
+}
+
+// Set the pool level from the tip's ballistic drop, then measure the
+// column against an independent fall through that same vertical distance.
+bool CheckCrestEntryEnergy()
+{
+    FFlood Pool;
+    constexpr float Level=115.f;
+    Pool.H.Init(Level,FFlood::Cells);
+    Pool.Bed.Init(0.f,FFlood::Cells);
+    Pool.Qx=Pool.Qy=Pool.Bed;
+    const double G=Pool.Gravity;
+    bool Good=true;
+    for(int Rate:{24,120}) {
+        const float Dt=1.f/Rate;
+        constexpr double End=.75;
+        const double Wet=.25*Dt;
+        // Free, uniform, tapered, met this tick, rising partner.
+        struct FTrial { double Met,Launch,Kick,Mean; };
+        const FTrial Trials[]={{0.,245.,0.,0.},{.5,245.,140.,140.},{.5,245.,140.,40.},
+            {End-.75*Dt,245.,140.,40.},{.25,345.,-90.,-40.}};
+        for(const auto& [Met,Launch,Kick,Mean]:Trials) {
+            const double T=End-Wet-Met;
+            const double Fall=G*Met-Launch;
+            const double Drop=T*(Fall-Kick+.5*G*T);
+            FFlood::FBreaker Lip{};
+            Lip.Foot=V(-480.*End,0.,Level+Drop-Met*(Launch-.5*G*Met));
+            Lip.Flow=V::ZeroVector; Lip.Throw=V(480.,0.,Launch);
+            Lip.Age=float(End); Lip.HalfWidth=80.f; Lip.FeedDepth=25.f;
+            Lip.SupplyLine.Emplace();
+            Lip.MetAt=Met; Lip.MetFeed=Met>0.?.2:0.;
+            Lip.KickZ=Kick; Lip.MeanKickZ=Mean;
+            Lip.StartGap=Lip.TipAt(FMath::Max(Met,End-Dt),G).Z-Level;
+            const auto Hit=CrestEntry(Pool,Lip,Lip.TipAt(End,G),FFlood::Source,Dt);
+            if(!Hit||Hit->Bank||FMath::Abs(Hit->Age-Wet)>.000001) return false;
+            const double Expected=Kick>Mean?FMath::Sqrt(FMath::Square(Fall-Mean)+2.*G*Drop):Fall-Mean+G*T;
+            UE_LOG(LogTemp,Display,TEXT("Water entry %d Hz meet %.5f tip %.2f mean %.2f paid %.4f expected %.4f"),
+                Rate,Met,Kick,Mean,Hit->Down,Expected);
+            Good&=FMath::Abs(Hit->Down-Expected)<.001;
+        }
+    }
+    return Good;
 }
 
 // The nozzle's detail grid ends well upstream of a moving swimmer.
@@ -4561,7 +4618,7 @@ void FFlood::PrintCrests(bool Breached)
         // A parcel cannot rise by more than its incident head or the
         // depth of the water feeding it. Reuse its impact time even
         // when the first contact was between two solver samples.
-        const double Into=FMath::Max(.0,Gravity*(Lip.Age-Patch.Elapsed)-Lip.Throw.Z-Lip.KickZ);
+        const double Into=EntrySpeed(Lip,Gravity,Lip.Age-Patch.Elapsed);
         const double RiseSpeed=FMath::Min(Into,FMath::Sqrt(2.*Gravity*Lip.FeedDepth));
         const double Height=Patch.Credit*Patch.Elapsed*FMath::Max(.0,RiseSpeed-.5*Gravity*Patch.Elapsed);
         Moves.Reset();

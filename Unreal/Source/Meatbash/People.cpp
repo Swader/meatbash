@@ -2645,6 +2645,36 @@ void FStreet::People(float Dt)
                 }
             }
         }
+        // A long outside step can pull one socket below the captured
+        // pelvis. Let the belt roll before lowering the free hip too.
+        // Use only the swing leg's spare reach and the current bank.
+        double RollToSeat=0.;
+        const int OuterLeg=H.Bank<0.;
+        if(H.HasPose&&Dash>0.&&H.Bank!=0.&&H.Soles[OuterLeg].Support.IsValid()&&
+           !H.Soles[1-OuterLeg].Support.IsValid()&&!H.Falling&&H.Stumble<=0.) {
+            auto SocketLimit=[&](int b) {
+                return H.HipLimit(b,Targets[b],Shift+HipShift[b])-HipShift[b].Z;
+            };
+            const double Gap=FMath::Min(Shift.Z,SocketLimit(1-OuterLeg))-SocketLimit(OuterLeg);
+            if(Gap>0.) {
+                const double Width=Joints[5].Y-Joints[1].Y;
+                RollToSeat=FMath::Sign(H.Bank)*FMath::Min(FMath::Abs(H.Bank),FMath::Atan2(Gap,Width));
+            }
+        }
+        // Follow the step clock, including release into flight. Most
+        // of a correction unwinds in the time of one support phase.
+        if(!H.HasPose||Dash<=0.) H.HipBank=0.;
+        else if(H.HipBank!=0.||RollToSeat!=0.) {
+            H.HipBank=FMath::Lerp(Dash*(1.-StartDrive)*RollToSeat,H.HipBank,FMath::Exp(-3.*Advance/Cruising));
+            if(FMath::IsNearlyZero(H.HipBank)) H.HipBank=0.;
+        }
+        if(H.HipBank!=0.) {
+            const FQuat Tilted=HipTurn*FQuat(V::ForwardVector,H.HipBank);
+            for(int b=0;b<2;++b) {
+                const V Socket=Flat(Joints[1+b*4]);
+                HipShift[b]=Tilted.RotateVector(Socket)-Socket;
+            }
+        }
         for(int b=0;b<2;b++) {
             if(H.Soles[b].Support.IsValid()) Shift.Z=FMath::Min(Shift.Z,H.HipLimit(b,Targets[b],Shift+HipShift[b])-HipShift[b].Z);
         }
@@ -3180,6 +3210,10 @@ void FStreet::People(float Dt)
                     Relative(Pose[4].TransformPosition(TipOf(4))),Relative(Pose[8].TransformPosition(TipOf(8))),
                     Relative(Pose[2].TransformPosition(Joints[2])),Relative(Pose[6].TransformPosition(Joints[6])),(Hip-P)|Side);
             }
+            if(H.HipBank!=0.) for(int b=0;b<2;++b) if(H.Soles[b].Support.IsValid())
+                UE_LOG(LogTemp,Display,TEXT("Hip bank %.3f id %d boot %d bank %.3f roll %.3f ankle %.5f cm"),
+                    Time,PedestrianId,b,FMath::RadiansToDegrees(H.Bank),FMath::RadiansToDegrees(H.HipBank),
+                    H.FootError(b,Targets[b])*PedestrianHeight);
             if(Pace>350.) {
                 // Compare the solved arm arc with the recorded take in
                 // the runner's frame, independent of street turns.
@@ -4990,10 +5024,17 @@ bool FStreet::CheckSprint()
             Runner=MoveTemp(Sprinter);
             Lane->Camera=LaneStart+V::ForwardVector*3000.;
             Lane->People(ArcDt);
+            const V FixedPrint=Runner.Plants[0];
             for(int ArcStep=1;ArcStep<=ArcHz/12;++ArcStep) {
                 OK&=Runner.Soles[0].Support.Get()==Deck;
                 Runner.Route=Rot(0.,Sign*96.*ArcStep*ArcDt,0.).Vector();
                 Lane->People(ArcDt);
+                // Rebuild the rolled ankle from the original fixed print.
+                const auto Rock=LoadScan(Runner.Id)[0].AnkleLift(0,Runner.FootPitch[0]);
+                const V AtBoot=FixedPrint+(Rot(0,Runner.FootYaw[0],0).Vector()*Rock.X+Up*Rock.Y)*PedestrianHeight;
+                const V AtJoint=Runner.Model->GetComponentTransform().TransformPosition(
+                    Runner.Bind[2].TransformPosition(TipOf(2)));
+                OK&=Runner.Soles[0].Support.Get()==Deck&&AtJoint.Equals(AtBoot,.01);
             }
             const V RibLine=Runner.Bind[0].TransformVector(V::RightVector);
             const V HipLine=Runner.Bind[5].TransformPosition(Joints[5])-Runner.Bind[1].TransformPosition(Joints[1]);

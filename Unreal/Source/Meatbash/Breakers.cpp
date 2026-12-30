@@ -223,7 +223,8 @@ void FFlood::PeelCrests()
 bool CheckWaveMeet(UProceduralMeshComponent* Sheet)
 {
     if(!Sheet) return false;
-    bool Good=true;
+    extern bool CheckCrestEntryEnergy();
+    bool Good=CheckCrestEntryEnergy();
     for(int Rate:{24,120}) for(int Sign:{1,-1}) for(int Mode:{0,1,2,3,4}) {
         FFlood Pool;
         Pool.Sheet=Sheet;
@@ -283,6 +284,19 @@ bool CheckWaveMeet(UProceduralMeshComponent* Sheet)
                 const double Change=(Shift[k]-Earlier[k])/(L.Age-Clock[k]);
                 if(FMath::Abs(Change)<.001) { Good=false; continue; }
                 const double At=L.Age-Shift[k]/Change;
+                // Recover the highest point reached before or after contact
+                // from the two measured tip positions. Only descent from
+                // that point rolls the remaining bubbles down the face.
+                const double Apex=L.Throw.Z/Pool.Gravity;
+                const double Top=At>Apex?Apex:FMath::Max(At,Apex+Change/Pool.Gravity);
+                const double Rise=Top*(L.Throw.Z-.5*Pool.Gravity*Top)+Change*FMath::Max(0.,Top-At);
+                if(Rise<=0.) return false;
+                const double Fall=L.Age>Top?FMath::Clamp(1.-(Knot.Position.Z-L.Foot.Z)/Rise,0.,1.):0.;
+                const double Flux=FMath::Min(1.,L.Throw.Z/L.Throw.Size2D());
+                const double Red=255.*FMath::Lerp(Flux,1.,FMath::SmoothStep(0.,1.,FMath::Sqrt(Fall)));
+                UE_LOG(LogTemp,Display,TEXT("Joined roll %d Hz sign %d mode %d older %d drop %.4f red %d expected %.2f"),
+                    Rate,Sign,Mode,int(k==Older),Fall,int(Knot.Color.R),Red);
+                Good&=FMath::Abs(Knot.Color.R-Red)<=1.01;
                 const double Active=k==Older?At-L.Throw.Z/Pool.Gravity:At;
                 const double Depth=L.FeedDepth*(2.+L.Inlet[0].Head+L.Inlet[1].Head)*.25;
                 const double Span=FMath::Min(2.*L.HalfWidth/L.Throw.Size(),Active);
@@ -292,6 +306,45 @@ bool CheckWaveMeet(UProceduralMeshComponent* Sheet)
                 Sum+=Mass*Change;
                 Work+=Mass*Change*(L.Throw.Z-Pool.Gravity*(At-Span/3.)+Change/3.);
             }
+        }
+        if(Crossing) {
+            // Recover each leading lane's actual velocity from the published
+            // strip and the same release with the meeting term removed.
+            double Z[2][Bands],Span[2];
+            auto Height=[&](int k,int x) {
+                return Sheet->GetProcMeshSection(2)->ProcVertexBuffer[((k+1)*FilmRows-1)*Bands+x].Position.Z;
+            };
+            for(int k:{0,1}) {
+                for(int x=0;x<Bands;++x) Z[k][x]=Height(k,x);
+                Span[k]=Strips[k].MetFeed;
+                Strips[k].MetFeed=0.;
+            }
+            Pool.DrawBreakers();
+            double Excess=0.,Balance=0.,Impulse=0.;
+            for(int k:{0,1}) {
+                auto& L=Strips[k];
+                L.MetFeed=Span[k];
+                if(Clock[k]<=0.) return false;
+                for(int x=0;x<Bands;++x) {
+                    const double S=2.*x/(Bands-1)-1.;
+                    const auto& Edge=L.Inlet[S>0.?1:0];
+                    const double Bank=FMath::SmoothStep(.0,1.,FMath::Abs(S));
+                    const double Head=1.-Bank*(1.-Edge.Head);
+                    const double Free=Height(k,x);
+                    const double Change=(Z[k][x]-Free)/Clock[k];
+                    const double Before=(Free-L.Foot.Z+Bank*Edge.Drop)/L.Age+Pool.Gravity*(Clock[k]-.5*L.Age);
+                    const double SignOfLoad=k==Older?1.:-1.;
+                    const double Available=FMath::Max(.0,-SignOfLoad*Before);
+                    Excess=FMath::Max3(Excess,-SignOfLoad*Change,SignOfLoad*Change-Available);
+                    const double Mass=L.HalfWidth*L.FeedDepth*L.Throw.Size()*Span[k]*Head*
+                        ((x==0||x==Bands-1)?.5:1.)/(Bands-1);
+                    Balance+=Mass*Change;
+                    Impulse+=Mass*FMath::Abs(Change);
+                }
+            }
+            UE_LOG(LogTemp,Display,TEXT("Water lanes %d sign %d mode %d excess %.5f cm/s balance %.8f"),
+                Rate,Sign,Mode,Excess,Balance/FMath::Max(1.,Impulse));
+            Good&=Excess<.001&&Impulse>0.&&FMath::Abs(Balance)<.00001*Impulse;
         }
         if(Mode==3) Good&=Clock[0]>1./12.&&Clock[0]<1./8.;
         Good&=!Crossing||(Shift[Older]>0.&&Shift[1-Older]<0.&&FMath::Abs(Clock[1]-Clock[0])<.0001&&
@@ -934,8 +987,38 @@ static void MeetCrests(FFlood& Pool,double Dt)
         const double Fb=FMath::Min(Tb,2.*B.HalfWidth/Sb);
         const double Ma=A.HalfWidth*A.Column()*Fa*Sa,Mb=B.HalfWidth*B.Column()*Fb*Sb;
         const double J=FMath::Min3(Down.Cover*(Fall+Rise)*Ma*Mb/(Ma+Mb),Fall*Ma,Rise*Mb);
-        A.MetAt=Ta; A.MetFeed=Fa; A.KickZ=J/Ma;
-        B.MetAt=Tb; B.MetFeed=Fb; B.KickZ=-J/Mb;
+        // Only the water still rising at impact can brake the falling
+        // strip. The tip is fastest. Some flanks have already turned.
+        double Rib[FilmBands],Feed[FilmBands]{},Active[FilmBands];
+        for(int x=0;x<FilmBands;++x)
+            Rib[x]=.6*FMath::Cos(9.*(2.*x/(FilmBands-1)-1.)+B.Phase);
+        const FFilmBend Bend(B.Phase,Feed,Rib,1.);
+        double Wet[2]{},Moving[2]{};
+        for(int x=0;x<FilmBands;++x) {
+            const double S=2.*x/(FilmBands-1)-1.;
+            const double Flank=FMath::SmoothStep(.0,1.,FMath::Abs(S));
+            const int Edge=S>0.?1:0;
+            const double Head[]={1.-Flank*(1.-A.Inlet[Edge].Head),1.-Flank*(1.-B.Inlet[Edge].Head)};
+            const double Speed=B.Throw.Z*FMath::Sqrt(FMath::Max(.0,Head[1]*Bend.Fraction(x,S,B.BankShear)));
+            Active[x]=FMath::Clamp((Speed-G*Tb)/Rise,0.,1.);
+            for(int k:{0,1}) {
+                const double Area=Head[k]*((x==0||x==FilmBands-1)?.5:1.);
+                Wet[k]+=Area;
+                Moving[k]+=Area*Active[x];
+            }
+        }
+        // Integrate the same inlet as Column(). Match both impulses
+        // by taking the lesser loaded fraction. Unload the flanks first.
+        const double Share=FMath::Min(Moving[0]/Wet[0],Moving[1]/Wet[1]);
+        auto Transfer=[&](FLip& Lip,int k,double Change) {
+            const double Amount=Share*Wet[k];
+            const double Side=Moving[k]>1.?FMath::Clamp((Amount-1.)/(Moving[k]-1.),0.,1.):0.;
+            Lip.KickZ=Change*FMath::Min(1.,Amount);
+            Lip.MeanKickZ=Change*Share;
+            for(int x=0;x<FilmBands;++x) Lip.SupplyLine->Braking[x]=float(Change*Side*Active[x]);
+        };
+        A.MetAt=Ta; A.MetFeed=Fa; Transfer(A,0,J/Ma);
+        B.MetAt=Tb; B.MetFeed=Fb; Transfer(B,1,-J/Mb);
     }
 }
 
@@ -1375,6 +1458,7 @@ void FFlood::DrawBreakers()
                     Delivery[y*Across+x]=BandFeed[x]*Through*(2.*A.HalfHeight)*PanelSpeed*FeedWeight/((Along-1)*(Across-1));
                 }
                 const double Fraction=Bend.Fraction(x,S,A.BankShear);
+                const double Deflection=Slit?0.:A.MeetRise(A.Age,ReleasedAt,x);
                 V D;
                 if(Slit) {
                     D=SlitTravel(A,Gravity,Time,S*A.HalfHeight,SpeedRatio,Side,Wing,Ridge);
@@ -1386,7 +1470,7 @@ void FFlood::DrawBreakers()
                     const double EndSpan=Bend.EndSpan(x);
                     const double Span=A.HalfWidth*S*FMath::Lerp(1.,EndSpan,FMath::Min(1.,Time/A.Life));
                     D=Side*Span+A.Throw*(Time*FMath::Sqrt(Fraction));
-                    D.Z=D.Z*RiseScale[x]-(.5*Gravity*Time*Time+Lower)+A.MeetRise(A.Age,ReleasedAt);
+                    D.Z=D.Z*RiseScale[x]-(.5*Gravity*Time*Time+Lower)+Deflection;
                 }
                 V Pt=Base+D-Origin;
                 // An ejected sheet loses its liquid connection as it
@@ -1447,10 +1531,23 @@ void FFlood::DrawBreakers()
                     // A breaking wave carries clear water beneath its
                     // aerated rim. The foam rolls back down the face as
                     // each strand passes its own ballistic apex.
-                    const double Apex=A.Throw.Z*FMath::Sqrt(Fraction)*RiseScale[x]/Gravity;
-                    // Turn from zero descent at the apex to full return
-                    // speed as the sheet recrosses its launch height.
-                    const double Turn=Apex>0.?FMath::SmoothStep(1.,2.,Time/Apex):0.;
+                    const double Launch=A.Throw.Z*FMath::Sqrt(Fraction)*RiseScale[x];
+                    const double Apex=Launch/Gravity;
+                    double Turn=0.;
+                    if(Deflection==0.) {
+                        if(Apex>0.) Turn=FMath::SmoothStep(1.,2.,Time/Apex);
+                    } else {
+                        // Free fall speed scales with the square root of the
+                        // drop from the apex. A hit on ascent removes head.
+                        // A hit on descent changes only the drop so far.
+                        const double Kick=Deflection/(A.Age-A.MetAt);
+                        const double Before=Launch-Gravity*(A.MetAt-ReleasedAt);
+                        const double Rise=(Launch*Launch+(Kick<0.?Kick*(2.*Before+Kick):0.))/(2.*Gravity);
+                        if(Gravity*Time>Launch+Kick&&Rise>0.) {
+                            const double Fallen=FMath::Clamp(1.-(D.Z+Lower)/Rise,0.,1.);
+                            Turn=FMath::SmoothStep(0.,1.,FMath::Sqrt(Fallen));
+                        }
+                    }
                     const double Lip=FMath::SmoothStep(.24,.74,Progress+.08*Ridge);
                     const double Air=FMath::Lerp(Lip*FMath::Min(1.,RollFlux*RiseScale[x]),1.,Turn);
                     Tint[Id].R=uint8(255.*Air);

@@ -1110,7 +1110,12 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
     // as the exposed rib winds in. The torso itself gives the tendon
     // a minimum turning radius. An unloaded wrist reels at full speed.
     const double Lever=FMath::Max(1./FWeb::RibLength,double(Web.Opening));
-    const float TakeUpRate=FWeb::ReelRate/(1.f+2.f*float((Bearing[0]+Bearing[1])/Lever));
+    // The loaded tendon slides over more of the shoulder as the rib
+    // shortens. Use the tangent angle from the paid tip to the socket.
+    // Only resistance on a bearing pad is amplified by the wrap.
+    const double WrapAngle=FMath::Asin(1./(FWeb::RibLength*Lever));
+    const double ReelDrag=(Bearing[0]+Bearing[1])*FMath::Exp(.61*WrapAngle);
+    const float TakeUpRate=FWeb::ReelRate/(1.f+2.f*float(ReelDrag/Lever));
     const float BeforeReel=Web.Opening;
     Web.Opening=FMath::FInterpConstantTo(Web.Opening,Open?1.f:0.f,Open?Dt:ReelDt,Open?3.7f:TakeUpRate);
     if(!Open) {

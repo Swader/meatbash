@@ -975,6 +975,7 @@ struct FPedestrian
     } Soles[2];
     TOptional<V> TakeoffSeat;
     double TreadRoll=0.;
+    double HipBank=0.;
     double Bank=0.,Cower=0.,Stumble=0.,OffBalance=0.,StruckSide=0.;
     double FootPitch[2]{},FootYaw[2]{};
     FVector2D TurnShoe(const FScan& Scan,int Side,double Target,double Dt,bool WasLocked);

@@ -262,13 +262,18 @@ struct FFlood
         // Only a separating wave has a moving supply surface. Zero is
         // the first parcel. Each successive station leaves one row later.
         static constexpr int Rows=9;
-        struct FSupplyLine {float Height[Rows]{},Sampled=0.f;};
+        struct FSupplyLine {
+            float Height[Rows]{},Sampled=0.f;
+            float Braking[Bands]{}; // signed velocity change at each flank, cm/s
+        };
         TOptional<FSupplyLine> SupplyLine{};
         // One inelastic encounter of airborne liquid. Taper along
         // material already released. A later parcel keeps its launch.
-        double MetAt=0.,MetFeed=0.,KickZ=0.;
-        double MeetRise(double At,double Shed=0.) const {
-            return Shed<MetFeed&&At>MetAt?KickZ*(At-MetAt)*(1.-Shed/MetFeed):0.;
+        double MetAt=0.,MetFeed=0.,KickZ=0.,MeanKickZ=0.;
+        double MeetRise(double At,double Shed=0.,int Lane=Bands/2) const {
+            if(Shed>=MetFeed||At<=MetAt) return 0.;
+            const double Change=Lane==Bands/2?KickZ:SupplyLine->Braking[Lane];
+            return Change*(At-MetAt)*(1.-Shed/MetFeed);
         }
         FVector TipAt(double At,double G) const {
             return Foot+(Flow+Throw-FVector::UpVector*(.5*G*At))*At+FVector::UpVector*MeetRise(At);

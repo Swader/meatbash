@@ -3121,6 +3121,14 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                         const V Elbow=From+Up*Shelf;
                         LimitedStep=Shelf>0.&&!Street.Trace(From,Elbow,Width,G.Body).bBlockingHit&&
                             !Street.Trace(Elbow,ReturnHeel,Width,G.Body).bBlockingHit;
+                        // A low shelf can screen the carried ankle even
+                        // when the forearm can bend down at its intended
+                        // print and withdraw along the open lane below.
+                        if(!LimitedStep&&ReturnHeel.Z<From.Z) {
+                            const V Bend=ReturnHeel+Flat(Foot-ReturnHeel);
+                            LimitedStep=!Street.Trace(From,Bend,HeelGauge,G.Body).bBlockingHit&&
+                                !Street.Trace(Bend,ReturnHeel,HeelGauge,G.Body).bBlockingHit;
+                        }
                     }
                 }
             }
@@ -5610,6 +5618,8 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
         TArray<FSkinPlane> Bevel;
     };
     TArray<FPadSeat,TInlineAllocator<4>> PadSeats;
+    V EarlierFace=V::ZeroVector;
+    bool EarlierLip=false;
     auto Seat=[&](const FOverlapResult& Hit) {
         auto* Object=Hit.GetComponent();
         if(!Hit.bBlockingHit||!Object||!Object->IsPhysicsCollisionEnabled()||
@@ -5626,6 +5636,28 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
         // the top of the next. Their axial reactions can oppose each
         // other even though the entire sleeve can clear the front lip.
         const bool InHand=Welded&&Bracing&&Object==Street.Held;
+        auto BendBand=[&](V Face,const double (&Pressure)[FSkinStrip::ArmRows],double Grade) {
+            if(!Bracing) return BendSleeve(Points,Welded,Face,Pressure,Grade);
+            // A held lip and a fixed support can load the same sleeve
+            // in either order. Slide along the first face and pay the
+            // full depth of the second, keeping the welded end fixed.
+            const double Into=Face|EarlierFace;
+            bool Bent=false;
+            if(InHand!=EarlierLip&&Into<0.) {
+                const V Slide=V::VectorPlaneProject(Face,EarlierFace);
+                const double Share=Slide.Size();
+                // Never add more lateral travel than the requested push.
+                if(Share>=-Into) {
+                    double Draw[FSkinStrip::ArmRows];
+                    for(int i=0;i<FSkinStrip::ArmRows;++i) Draw[i]=Pressure[i]/Share;
+                    Bent=BendSleeve(Points,Welded,Slide/Share,Draw,Grade);
+                }
+            }
+            if(!Bent&&!BendSleeve(Points,Welded,Face,Pressure,Grade)) return false;
+            EarlierFace=Face;
+            EarlierLip=InHand;
+            return true;
+        };
         // A grip on the outer edge carries the whole sleeve on
         // the aisle side. Solve the shared support once, before a
         // tray can push that sleeve through its neighbour.
@@ -5659,7 +5691,7 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                 }
                 // Only an ordinary case has nothing ahead of its lips.
                 if(Clear&&!Layout.Refrigerated()) return;
-                if(Hand&&BendSleeve(Points,Welded,Normal,Load,.74)) return;
+                if(Hand&&BendBand(Normal,Load,.74)) return;
             }
         }
         FBox Assembly(ForceInit);
@@ -5835,7 +5867,7 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
             // face. Each section must clear its deepest point without
             // reversing either triangle or pulling the welded shoulder.
             if(Welded&&!FreeCut&&Object!=Street.Held&&!Object->IsSimulatingPhysics()&&
-               BendSleeve(Points,Welded,Axis,RingDepth,MaxSlope)) return;
+               BendBand(Axis,RingDepth,MaxSlope)) return;
             // After a plate breaks, the trunk is no longer a reliable
             // witness for which side of each fragment the arm occupies.
             // Find the contacting rings on the actual convex shard.
@@ -6254,6 +6286,63 @@ bool CheckTraySleeve(FStreet& Rig)
             Pass,Before,After,Witness,int(Anchored));
         Valid&=Anchored&&Witness<.01&&After<.01&&
             (Pass==2?(Before==0.&&Seated==Raw):Before>.25);
+    }
+    // Both surfaces touch at once on the street. Also put the second
+    // surface outside the initial sleeve box, in each order. The first
+    // bend must reach it before the second can reopen the paid seam.
+    for(int Start=0;Start<3;++Start) {
+        const bool DeckFirst=Start==1,LipFirst=Start==2;
+        const V Base=Root+Up*(600.+400.*Start),Socket(78.,0.,0.);
+        const FQuat Tilt=Rot(-3.2,180.,0.).Quaternion();
+        const V Contact(Edge,0.,DeckFirst?Layout.Tray(0).Z:Middle);
+        const V RackAt=DeckFirst?Base+Socket+V(28.,0.,30.75)-Tilt.RotateVector(V(Edge,0.,-.5*Layout.S.Z)):
+            Base+Socket-Tilt.RotateVector(Contact+V(28.,0.,0.));
+        TGuardValue<V> Grip(Rig.GripPatch,Contact);
+        const double Level=LipFirst?-28.70:-28.30;
+        auto* Deck=Rig.PrepareShape(TEXT("Cube"),TEXT("cement"),Base+V(110.,0.,Level-10.),V(180.,150.,20.),Rot::ZeroRotator);
+        TArray<V> Raw,Clear;
+        for(int i=0;i<Rows;++i) for(int j=0;j<Pitch;++j) {
+            const double T=double(i)/(Rows-1),Angle=2.*UE_DOUBLE_PI*j/Pitch;
+            const V Radial(0.,FMath::Cos(Angle),FMath::Sin(Angle));
+            Raw.Add(Socket+Radial*(DeckFirst?28.+2.*T:28.)+V(44.*T,0.,Start==0?-.65*T:0.));
+            Clear.Add(Socket+Radial*28.+V::ForwardVector*(20.*T));
+        }
+        auto Seat=[&](TArray<V>& Strip){SeatStroke(Rig,Rig.Player,Base,Strip,Pitch,Socket,V::ForwardVector,Faces);};
+        auto Place=[&]{Case->SetWorldLocationAndRotation(RackAt,Tilt,false,nullptr,ETeleportType::TeleportPhysics);};
+        auto First=Raw,Seated=Raw,Idle=Clear;
+        if(DeckFirst) Rig.Solid(Deck,false);
+        if(LipFirst) Place();
+        if(Start) Seat(First);
+        if(!DeckFirst) Rig.Solid(Deck,false);
+        if(!LipFirst) Place();
+        Seat(Seated);
+        Seat(Idle);
+        // Confirm an actual tray intersection, not just its front plane.
+        double Cut=0.,Initial=0.;
+        VisitContactHulls(Case->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+            auto Probe=[&](const TArray<V>& Strip,double& Worst) {
+                for(int t=0;t<Faces.Num();t+=3) {
+                    V Tri[3],Point;
+                    for(int j=0;j<3;++j) Tri[j]=Frame.InverseTransformPosition(Base+Strip[Faces[t+j]]);
+                    if(Bounds.Intersect(FBox(Tri,3))) Worst=ProbeTriangle(Hull,Tri[0],Tri[1],Tri[2],Point,Worst);
+                }
+            };
+            Probe(Raw,Initial);
+            Probe(DeckFirst?First:Raw,Cut);
+        });
+        const auto& Rack=Case->GetComponentTransform();
+        double LipGap=DBL_MAX;
+        bool Anchored=true;
+        for(int i=0;i<Seated.Num();++i) {
+            LipGap=FMath::Min(LipGap,Rack.InverseTransformPosition(Base+Seated[i]).X-Edge);
+            if(i<Pitch) Anchored&=Seated[i]==Raw[i];
+        }
+        const double Before=FBox(LipFirst?First:Raw).Min.Z-Level,Gap=FBox(Seated).Min.Z-Level;
+        UE_LOG(LogTemp,Display,TEXT("Dual seat %d initial %.4f deck %.4f tray %.4f gaps %.4f %.4f anchored %d idle %d"),
+            Start,Initial,Before,Cut,Gap,LipGap,int(Anchored),int(Idle==Clear));
+        Valid&=(!DeckFirst||Initial==0.)&&(!LipFirst||FBox(Raw).Min.Z>Level+.23)&&
+            Before<-.05&&Cut>.05&&Gap>=.229&&LipGap>=.229&&Anchored&&Idle==Clear;
+        Deck->DestroyComponent();
     }
     // The upper arm and elbow cross different trays during a turn.
     // The wrist and grasping pad already clear the lip. The same
@@ -8944,6 +9033,19 @@ void FStreet::Animate(FCreature& G,float Dt,float ApproachTime)
     double Paid=Lifting?FMath::Lerp(Loaded,WristVolume*.184,Payout):
         G.Flexor.Palm>0.?FMath::Lerp(Loaded,G.Flexor.GripVolume,G.Flexor.Palm):
         FMath::Lerp(Loaded,WristVolume*G.StrikingFraction(),Payout);
+    if(Lifting&&GripAge<PalmCloseSeconds&&G.Flexor.Palm>0.&&G.ArmVolume>0.) {
+        // An open hand can catch a new load before the old reach
+        // has folded away. Feed the extra tissue over the remaining
+        // hand closure. Keep the existing support for a heavy load.
+        const double PriorShare=G.ArmVolume/Mantle.RestVolume;
+        if(Paid>PriorShare) {
+            const double Left=PalmCloseSeconds-GripAge;
+            const double Remaining=FMath::SmoothStep(.0,PalmCloseSeconds,Left)/FMath::SmoothStep(.0,PalmCloseSeconds,Left+Dt);
+            const float Kg=Held->GetMass();
+            const double Share=OneHandShare(Kg/(G.PhysicalMass()+Kg),R,Held->Bounds.SphereRadius);
+            Paid-=Share*(Paid-PriorShare)*Remaining;
+        }
+    }
     if(Lifting&&GripAge>=PalmCloseSeconds&&!G.Flexor.GripSpan.IsNearlyZero()&&G.Pose.Num()==Mantle.P.Num()) {
         // The socket follows the turn. Only the span outside it can
         // take up more sleeve as a light grip comes round the breast.

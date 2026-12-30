@@ -144,8 +144,8 @@ FInputFrame FStreet::RivalIntent(V P,V R,float Dt)
     const double Arm=Player.Radius()*(FCreature::ReachScale(1.)+FCreature::PadScale(1.));
     const double Room=(Dist-Arm-Rival.Radius())/Rival.Radius();
     const double Threat=JawHold*(1.-FMath::SmoothStep(-2.,0.,Room));
-    const double Close=JawHold>0.&&!Rival.Open()&&!Mimics.Contains(Rival.Grip.Get())?
-        JawHold*FMath::SmoothStep(0.,2.,Room):0.;
+    const bool Secured=JawHold>0.&&!Rival.Open()&&!Mimics.Contains(Rival.Grip.Get());
+    const double Close=Secured?JawHold*FMath::SmoothStep(0.,2.,Room):0.;
     if(Rival.Stun>0.) {
         // A stunned fighter cannot steer back towards its target
         // in midair. The ground or a wall can still arrest its yaw.
@@ -159,7 +159,9 @@ FInputFrame FStreet::RivalIntent(V P,V R,float Dt)
         Rival.HipRate=Turn.UnrotateVector(Rival.HipRate);
     } else if(Rival.Swing<=0&&Rival.Charge<.43&&V::DistSquared2D(Aim,R)>9.) {
         const double Turn=Rival.InjuredStance()?156.-74.*Rival.Buckle:396.;
-        const Rot Look=FMath::Lerp(Dir(Aim-R).Rotation(),Dir(P-R).Rotation(),Threat+Close);
+        // At arm's length both the advance and retreat requests vanish.
+        // Keep watching the opponent while the jaw carries the meal.
+        const Rot Look=FMath::Lerp(Dir(Aim-R).Rotation(),Dir(P-R).Rotation(),Secured?JawHold:Threat);
         Rival.Facing=FMath::RInterpConstantTo(Rival.Facing.Rotation(),Look,Dt,Turn).Vector();
     }
     if(!Aim.Equals(P)||(Rival.Engaged&&Player.Open())) {
@@ -171,7 +173,7 @@ FInputFrame FStreet::RivalIntent(V P,V R,float Dt)
         // A vehicle between the two jaws blocks the player's
         // stroke. Round it while carrying the meal, even when the
         // player would be in reach across open ground.
-        const bool Carry=AI.Feed&&JawHold>0.&&!Rival.Open()&&!Mimics.Contains(Rival.Grip.Get());
+        const bool Carry=AI.Feed&&Secured;
         const auto Bypass=Carry?FlankVehicle(R,P,Rival.Radius()):TOptional<V>();
         if(Bypass) AI.Move=*Bypass*JawHold;
         else if(AI.Feed&&Threat>0.) {
