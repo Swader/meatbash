@@ -4,6 +4,17 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2415 • The foot at the pier","Windows2405/FailedEscape",15.13,"Windows2415/FailedEscape",15.13,1.92,"Watch the foreleg when the torso moves forward. The earlier fall stretches it across the pier. The new fall takes a different path by the shelf."],
+["Windows 2415 • Concrete in the aisle","Windows2405/FailedEscape",26.68,"Windows2415/FailedEscape",26.68,1.84,"Watch the nearest paw at 27.1 s in the right view. The skin still pulls away from the torso around the column."],
+["Windows 2415 • The way out","Windows2405/FailedEscape",29.06,"Windows2415/FailedEscape",29.06,2.77,"The left player reaches the street. The right player regains full size but stays in the ruined shop."],
+["Windows 2415 • The shield gives way","Windows2405/Cover",7.44,"Windows2415/FailedPaw",7.44,2.13,"Follow the shield fragments into the next hit. The canopy and pole still mask the injured stance."],
+["Windows 2415 • Keeping the rival in frame","Windows2405/Cover",10.29,"Windows2415/FailedPaw",10.29,1.68,"The later camera keeps the rival in view. It still moves back and forth at 11.3 seconds. The failure was camera motion. Paw volume passed."],
+["Windows 2415 • Gripping the display","Windows2405/UnverifiedThrow",3.9,"Windows2415/Breach",3.9,1.66,"The left grip finds 5.4 kg of broken glass. The right grip lifts the 167 kg cabinet. Watch the loose stock fall."],
+["Windows 2415 • Throw through the shop","Windows2396/Breach",5.2,"Windows2415/Breach",5.2,1.94,"In the right take the shelf travels 4.83 m. The camera pulls back across the window and loses the first impact."],
+["Windows 2415 • Folding on landing","Windows2405/Controls",10.62,"Windows2415/Controls",10.62,1.33,"The supporting feet stay visible. The high tips still vanish together during the turn."],
+["Windows 2415 • The catch and pivot","Windows2405/Counter",0.43,"Windows2415/Counter",0.43,1.56,"The wrist releases just before the first second. Follow the taxi as it takes the weight. The near shoulder hides some of the grip."],
+["Windows 2415 • Weight on the palm","Windows2405/Counter",5.55,"Windows2415/Counter",5.55,1.34,"The near foreleg straightens abruptly around 5.8 seconds and the opposite foot then reaches out. The same issue is visible in both runs."],
+["Windows 2415 • Giant at the corner","Windows2405/MissedShoulder",5.43,"Windows2415/Titan",5.43,2.4,"The shoulder meets the structure at 5.93 seconds in the right take. The roof edge conceals the point of contact."],
 ["Windows 2405 • The front of the wave","Windows2396/Surge",2.32,"Windows2405/Surge",2.32,1.65,"Watch the right tip. Foam fills the hollow arch at 2.8 seconds. The wash still loses its shape too quickly."],
 ["Windows 2405 • The backward step","Windows2396/Counter",5.49,"Windows2405/Counter",5.49,1.56,"The stance changes earlier. Both recordings hide part of the forepaw, but peak spread falls from 9.35 to 1.23 times rest in the logs."],
 ["Windows 2405 • Caught on a pier","Windows2396/FailedEscape",15.18,"Windows2405/FailedEscape",15.18,1.89,"In the new take the torso passes the upright while the foreleg wraps around it. The surface stretches into triangular sheets."],

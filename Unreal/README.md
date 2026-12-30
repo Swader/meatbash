@@ -12,17 +12,17 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 [Play Windows 2396](Builds/Continuity2396/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
-Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396 and 2405 write save format 037. Keep a separate copy of older saves.
+Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396 and 2415 write save format 037. Keep a separate copy of older saves.
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
 
-### Windows 2405 results
+### Windows 2415 results
 
-The recommended playtest stays on **2396**. [Try 2405](Builds/Continuity2405/Windows/Meatbash.exe) for the [fuller wave front](Evidence/Windows2405/Surge.mp4) and [counter](Evidence/Windows2405/Counter.mp4). The new counter passed the forepaw check. The [collapse](Evidence/Windows2405/FailedEscape.mp4) exposed a severe failure at 15.75 s. A foreleg stretched around a pier while the torso went past. The creature eventually reached the street at 30.24 s.
+The next [Windows build](Builds/Continuity2415/Windows/Meatbash.exe) changes how the camera backs away from an awning, how a paw clears a concrete corner and how skin slides between shelf and carton. Its [late camera movement](Evidence/Windows2415/FailedPaw.mp4) still fails the reversal check. Windows 2396 is the steadier camera comparison.
 
-The [shop](Evidence/Windows2405/UnverifiedThrow.mp4) picked up a pane and left the shelf bolted. The [giant](Evidence/Windows2405/MissedShoulder.mp4) hit a fixture and missed the structural strike. In the [shield fight](Evidence/Windows2405/Cover.mp4), the camera still clips both fighters under the awning. The [runner](Evidence/Windows2405/Arrival.mp4) steps off the curb cleanly. The [second landing](Evidence/Windows2405/Controls.mp4) still loses the wing tips quickly.
+In [the fall](Evidence/Windows2415/FailedEscape.mp4) the foreleg held together better. The monster regained its stance but stayed inside the shop. The [display throw](Evidence/Windows2415/Breach.mp4) travelled 4.83 m. The arm entered a bottle by 1.41 cm. [Counter](Evidence/Windows2415/Counter.mp4) and [corner traversal](Evidence/Windows2415/Controls.mp4) passed their automated checks. The wing tips still close quickly.
 
-All seven packaged checks and five earlier saves passed before the recordings. At 1440 × 810 the street averaged **36.43 FPS**, the flood **28.61 FPS** and the collapse **19.26 FPS**. Recordings use a fixed 24 Hz step. See [Fieldwork](Evidence/Fieldwork.md) for timings, failed checks and reviews by build.
+Seven packaged checks and five earlier saves passed before recording. At 1440 × 810 the street averaged **36.32 FPS**, the flood **28.57 FPS** and the collapse **18.13 FPS**. Recordings use a fixed 24 Hz step. [Fieldwork](Evidence/Fieldwork.md) lists measurements, failures and reviews.
 
 ### Movement and combat
 
