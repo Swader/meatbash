@@ -5986,6 +5986,13 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
     TArray<FPadSeat,TInlineAllocator<4>> PadSeats;
     V EarlierFace=V::ZeroVector;
     bool EarlierLip=false;
+    auto FrontPlane=[&](const FPart& RackPart,const FTransform& Rack) {
+        const double Lip=TrayFront(RackPart);
+        const V Normal=Rack.GetUnitAxis(EAxis::X);
+        const double Stop=Lip-Rack.InverseTransformPosition(Root).X+Clearance;
+        const bool Outside=Street.GripPatch.X>=Lip-Clearance&&(Normal|Socket)>=Stop;
+        return FSkinPlane{Outside?Normal:V::ZeroVector,Stop};
+    };
     auto Seat=[&](const FOverlapResult& Hit) {
         auto* Object=Hit.GetComponent();
         if(!Hit.bBlockingHit||!Object||!Object->IsPhysicsCollisionEnabled()||
@@ -6028,11 +6035,9 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
         // the aisle side. Solve the shared support once, before a
         // tray can push that sleeve through its neighbour.
         if(InHand&&Part&&Part->Finish==TEXT("display")) {
-            const double Lip=TrayFront(*Part);
             const auto& Rack=Object->GetComponentTransform();
-            const V Normal=Rack.GetUnitAxis(EAxis::X);
-            const double Stop=Lip-Rack.InverseTransformPosition(Root).X+Clearance;
-            if(Street.GripPatch.X>=Lip-Clearance&&(Normal|Socket)>=Stop) {
+            const auto [Normal,Stop]=FrontPlane(*Part,Rack);
+            if(!Normal.IsZero()) {
                 double Load[FSkinStrip::ArmRows]{};
                 const FStreet::FCaseLayout Layout(Part->Size);
                 const V Half=.5*Layout.TraySize()+V(Clearance);
@@ -6496,6 +6501,89 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                 }
                 if(Penetration>First) Across=Push;
                 const double Blend=Across==Push?FMath::Max(Width,3.8*Penetration):Reach;
+                // Extending a loose face's pressure over the far wall can
+                // pull an originally clear ring into that same wall. A
+                // braced sleeve may pass over a shorter edge instead.
+                if(Bracing&&Penetration>First) {
+                    constexpr int Rows=FSkinStrip::ArmRows;
+                    FBox Rings[Rows],Patch(ForceInit);
+                    double Press[Rows]{};
+                    bool Reentered=false;
+                    for(int i=0;i<Rows;++i) {
+                        Rings[i].Init();
+                        for(int j=0;j<Welded;++j) {
+                            const V P=Points[i*Welded+j];
+                            const V Local=From+Frame.InverseTransformVectorNoScale(P);
+                            Rings[i]+=Local;
+                            if(!i||Loaded[i]||Reentered) continue;
+                            const double Draw=FBearingPatch::LocalBend(Footprint,Local,Blend,Penetration,0.);
+                            if(Draw<=0.) continue;
+                            const V End=From+Frame.InverseTransformVectorNoScale(P+Across*Draw);
+                            Chaos::FVec3 Face;
+                            Reentered=Bounds.IsInside(End)&&Hull.PhiWithNormal(End,Face)<0.&&
+                                Hull.PhiWithNormal(Local,Face)>=Clearance;
+                        }
+                        if(!i) continue;
+                        const FBox Band=Rings[i-1]+Rings[i];
+                        if(!Band.Intersect(Footprint)) continue;
+                        Patch+=Band;
+                        Press[i-1]=Press[i]=1.;
+                    }
+                    double Best=FMath::Min(First,Width);
+                    V Shift=V::ZeroVector;
+                    // A clear tray may already have been visited. Spend
+                    // only its free gap before sliding along its lip,
+                    // independently of the order of the two contacts.
+                    V LipAxis=V::ZeroVector;
+                    double LipRoom=DBL_MAX;
+                    if(Reentered) {
+                        const auto* RackPart=Street.Parts.Find(Street.Held);
+                        if(RackPart&&RackPart->Finish==TEXT("display")) {
+                            const auto Lip=FrontPlane(*RackPart,Street.Held->GetComponentTransform());
+                            LipAxis=Lip.Normal;
+                            if(!LipAxis.IsZero()) for(const V& P:Points)
+                                LipRoom=FMath::Min(LipRoom,(P|LipAxis)-Lip.Height);
+                        }
+                    }
+                    if(Reentered&&Patch.IsValid) for(int d=0;d<3;++d) {
+                        const double Side=Joint[d]>Bounds.GetCenter()[d]?1.:-1.;
+                        V Unit=V::ZeroVector; Unit[d]=Side;
+                        const V N=Frame.TransformVectorNoScale(Unit);
+                        V Along=N;
+                        if((N|EarlierFace)<0.) Along=V::VectorPlaneProject(N,EarlierFace.GetSafeNormal()).GetSafeNormal();
+                        const double Need=Side>0.?Footprint.Max[d]-Patch.Min[d]:Patch.Max[d]-Footprint.Min[d];
+                        const double Gain=Along|N;
+                        if(Gain<=1.e-6||Need<=0.||Need>=Best*Gain) continue;
+                        double StrokeSize=Need/Gain;
+                        const double Extra=-(Along|LipAxis)*StrokeSize-FMath::Max(.0,LipRoom);
+                        if(Extra>0.) {
+                            // Preserve the full separation from the carton.
+                            const V Sideways=V::VectorPlaneProject(LipAxis,N);
+                            if(Sideways.SizeSquared()<=1.e-8) continue;
+                            const V Move=Along*StrokeSize+Sideways*(Extra/Sideways.SizeSquared());
+                            if((Move|EarlierFace)<-1.e-6||Move.SizeSquared()>=Best*Best) continue;
+                            StrokeSize=Move.Size();
+                            Along=Move/StrokeSize;
+                        }
+                        Best=StrokeSize;
+                        Shift=Along;
+                    }
+                    if(!Shift.IsZero()) {
+                        for(double& Value:Press) Value*=Best;
+                        auto Trial=Points;
+                        if(BendSleeve(Trial,Welded,Shift,Press,MaxSlope,0.)) {
+                            // A rigid ring translation carries the bounds
+                            // of the whole strip, including its diagonal.
+                            bool Clear=true;
+                            for(int i=1;i<Rows&&Clear;++i) {
+                                const V Delta=Trial[i*Welded]-Points[i*Welded];
+                                Rings[i]=Rings[i].ShiftBy(Frame.InverseTransformVectorNoScale(Delta));
+                                Clear=!(Rings[i-1]+Rings[i]).Intersect(Bounds);
+                            }
+                            if(Clear) {Points=MoveTemp(Trial);return;}
+                        }
+                    }
+                }
                 for(int i=Welded;i<Points.Num();++i) {
                     V& Vertex=Points[i];
                     const V Local=From+Frame.InverseTransformVectorNoScale(Vertex);
@@ -6914,25 +7002,63 @@ bool CheckTraySleeve(FStreet& Rig)
     // A carton has rolled partly through a loaded ring. The two
     // diagonal fibres touch it, but the outermost one starts clear
     // of its far wall. Carry the entire section past the near face.
-    for(double Side:{-1.,1.}) {
+    // A widening cuff can reach the same carton from the far side
+    // after only the narrower rings touched it. Keep the gripped
+    // tray behind the sleeve clear on either side of the arm.
+    for(int SleeveCase:{0,1,2,3}) for(double Side:{-1.,1.}) {
+        const bool Flared=SleeveCase>0,Tilted=SleeveCase>=2,CartonFirst=SleeveCase==3;
         const V Origin=Root+Up*600.,Socket=V::ForwardVector*78.;
         FPart Carton;
         Carton.Kind=FPart::Loose;
         Carton.Finish=TEXT("stock0");
         Carton.UV=FLinearColor(.24f,.63f,1.f,1.f);
-        Carton.Size=V(16.,16.,34.);
-        Carton.Center=Origin+Socket+V(54.,Side*9.,0.);
-        auto* Goods=Rig.Add(Carton);
-        TArray<V> Raw,Clear;
+        Carton.Size=Flared?V(19.32,19.32,27.57):V(16.,16.,34.);
+        Carton.Center=Origin+Socket+(Flared?V(79.49,Side*10.,-10.55):V(54.,Side*9.,0.));
+        const auto PriorRack=Case->GetComponentTransform();
+        const V Touch(Edge,0.,Layout.Tray(2).Z);
+        TGuardValue<V> Grip(Rig.GripPatch,Flared?Touch:Rig.GripPatch);
+        auto* Goods=CartonFirst?Rig.Add(Carton):nullptr;
+        auto* Rack=Case;
+        if(Tilted) {
+            // Both registration orders of the same inclined tray.
+            // z + 3*Side*y = 101 cuts the box enclosing the raw sleeve
+            // but only the straight lift enters the actual tray.
+            const FQuat Tilt=FQuat(V::ForwardVector,-Side*FMath::Atan(3.))*FQuat(V::RightVector,.5*UE_DOUBLE_PI);
+            FPart Panel;
+            Panel.Kind=FPart::Loose;
+            Panel.Finish=TEXT("display");
+            Panel.Size=Layout.S;
+            Panel.Angle=Tilt.Rotator();
+            Panel.Center=Origin+Socket+V(79.49,Side*30.3,10.1)-Tilt.RotateVector(Touch);
+            Rack=Rig.Add(Panel);
+        } else if(Flared) {
+            const FQuat Tilt(Up,Side*.5*UE_DOUBLE_PI);
+            Case->SetWorldLocationAndRotation(Origin+Socket+V(79.49,-Side*46.,0.)-Tilt.RotateVector(Touch),
+                Tilt,false,nullptr,ETeleportType::TeleportPhysics);
+        }
+        if(!Goods) Goods=Rig.Add(Carton);
+        TArray<V> Raw,Clear,Straight;
         for(int i=0;i<Rows;++i) for(int j=0;j<Pitch;++j) {
-            const double X=3.5*i,Angle=2.*UE_DOUBLE_PI*j/Pitch;
+            const double X=(Flared?2.5:3.5)*i,Angle=2.*UE_DOUBLE_PI*j/Pitch;
+            if(Flared) {
+                // Row 32 starts at (.51, +/-19.90, 10.55) in the box.
+                const double Width=29.90-1.7*FMath::Clamp(32-i,0,4);
+                Raw.Add(Socket+V(X,Width*FMath::Cos(Angle),14.92*FMath::Sin(Angle)));
+                const double Lift=FMath::Clamp(.7*(40.-FMath::Abs(X-79.49)),0.,18.5);
+                if(Tilted) Straight.Add(Raw.Last()+Up*Lift);
+                Clear.Add(Raw.Last()+(Tilted?V(0.,-Side*2.7,18.4)*(Lift/18.5):Up*Lift));
+                continue;
+            }
             const V P=Socket+V(X,22.*FMath::Cos(Angle),22.*FMath::Sin(Angle));
             Raw.Add(P);
             Clear.Add(P-V::RightVector*Side*FMath::Clamp(.7*(45.-FMath::Abs(X-54.)),0.,22.));
         }
         auto Seated=Raw,Idle=Clear;
-        SeatStroke(Rig,Rig.Player,Origin,Seated,Pitch,Socket,V::ForwardVector,Faces);
-        SeatStroke(Rig,Rig.Player,Origin,Idle,Pitch,Socket,V::ForwardVector,Faces);
+        {
+            TGuardValue<UPrimitiveComponent*> HeldRack(Rig.Held,Rack);
+            SeatStroke(Rig,Rig.Player,Origin,Seated,Pitch,Socket,V::ForwardVector,Faces);
+            SeatStroke(Rig,Rig.Player,Origin,Idle,Pitch,Socket,V::ForwardVector,Faces);
+        }
         double Before=0.,After=0.,Witness=0.,Reentry=0.;
         VisitContactHulls(Goods->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
             for(int i=0;i<Raw.Num();++i) {
@@ -6953,6 +7079,27 @@ bool CheckTraySleeve(FStreet& Rig)
         });
         bool Anchored=true;
         for(int i=0;i<Pitch;++i) Anchored&=Seated[i]==Raw[i]&&Seated.Last(i)==Raw.Last(i);
+        if(Flared) {
+            double TrayCut=0.,Draw=0.,StraightCut=0.,ClearCut=0.;
+            for(int i=0;i<Raw.Num();++i) Draw=FMath::Max(Draw,V::Dist(Seated[i],Raw[i]));
+            VisitContactHulls(Rack->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+                for(const auto* Strip:{&Raw,&Clear,&Seated,&Straight}) for(int k=0;!Strip->IsEmpty()&&k<Faces.Num();k+=3) {
+                    double& Cut=Strip==&Straight?StraightCut:Strip==&Seated?TrayCut:ClearCut;
+                    V Tri[3],Point;
+                    for(int j=0;j<3;++j) Tri[j]=Frame.InverseTransformPosition(Origin+(*Strip)[Faces[k+j]]);
+                    if(Bounds.Intersect(FBox(Tri,3))) Cut=ProbeTriangle(Hull,Tri[0],Tri[1],Tri[2],Point,Cut);
+                }
+            });
+            if(Tilted) {
+                UE_LOG(LogTemp,Display,TEXT("Tray tilt %.0f carton first %d straight %.4f clear %.4f seated %.4f draw %.4f"),
+                    Side,int(CartonFirst),StraightCut,ClearCut,TrayCut,Draw);
+                Valid&=StraightCut>1.&&Draw<=FMath::Sqrt(18.4*18.4+2.7*2.7);
+                Rig.Remove(Rack);
+            }
+            UE_LOG(LogTemp,Display,TEXT("Carton flare %.0f tray %.4f draw %.4f"),Side,TrayCut,Draw);
+            Valid&=ClearCut<.01&&TrayCut<.01&&Draw<=.28*Rig.Player.Radius();
+            Case->SetWorldTransform(PriorRack,false,nullptr,ETeleportType::TeleportPhysics);
+        }
         UE_LOG(LogTemp,Display,TEXT("Carton sleeve %.0f before %.4f after %.4f reentry %.4f witness %.4f anchored %d idle %d"),
             Side,Before,After,Reentry,Witness,int(Anchored),int(Idle==Clear));
         Valid&=Before>.5&&After<.01&&Reentry<.01&&Witness<.01&&Anchored&&Idle==Clear;

@@ -49310,6 +49310,72 @@ void FStreet::Verify(bool Write)
                     TEXT("The awning lock avoids reversing a full camera step when both cores remain visible on a clear shorter route"));
                 AwnRig->Player.Hide->DestroyComponent();
             }
+            // Both centre rays can fit while the lower and upper frame
+            // edges cut both fighters. Reconstruct the lock after the
+            // lift at f270. Prove a swept route independently of the rig.
+            {
+                const V FringeEye=AwnBase+V(1301.90,634.40,473.81);
+                const V FringeStart=AwnBase+V(1396.78,728.98,98.80);
+                const V FringeShift=V(-.22,1.35,-.01)/3.;
+                const V FringeTravel=(FringeEye-FringeStart).GetSafeNormal()*AwnStep;
+                AwnRig->Camera=FringeEye;
+                AwnRig->Lens=Rot(-76.,272.445,0.);
+                AwnRig->OrbitTrim=60.;
+                AwnRig->ArmFraction=1.;
+                AwnRig->Player.Hide=Model(AwnRig->Player.Anatomy,FringeStart-Up*(AwnR*.97),float(AwnR));
+                V FringeLane=FringeEye;
+                bool FringeClipped=false,FringeClear=true,FringeSafe=true;
+                double FringeRoom=0.,FringeLeft=0.;
+                for(int FringeBeat=0;FringeBeat<=3;++FringeBeat) {
+                    const V FringeCore=FringeStart+FringeBeat*FringeShift;
+                    const V FringeFoe=AwnBase+FMath::Lerp(V(1416.13,275.90,100.41),V(1416.40,273.75,100.43),FringeBeat/3.);
+                    const Rot FringeLook(-16.,(FringeFoe-FringeCore).Rotation().Yaw,0.);
+                    const Rot FringeDown(-76.,FringeLook.Yaw,0.);
+                    AwnRig->Player.Body->SetWorldLocation(FringeCore,false,nullptr,ETeleportType::TeleportPhysics);
+                    AwnRig->Rival.Body->SetWorldLocation(FringeFoe,false,nullptr,ETeleportType::TeleportPhysics);
+                    AwnRig->Player.Facing=Dir(FringeLook.Vector());
+                    AwnRig->Player.Hide->SetWorldLocationAndRotation(FringeCore-Up*(AwnR*.97),AwnRig->Player.Facing.Rotation());
+                    // Signed perpendicular distance to the closer vertical edge.
+                    auto FringeDistances=[&](V AtEye,Rot AtAim) {
+                        const V HeroRay=AtAim.UnrotateVector(FringeCore-AtEye),FoeRay=AtAim.UnrotateVector(FringeFoe-AtEye);
+                        const double Slope=FMath::Tan(FMath::DegreesToRadians(.5*StreetLens::OrbitFOV(HeroRay,AwnR)))/StreetLens::Aspect;
+                        const double Divisor=FMath::Sqrt(1.+Slope*Slope);
+                        return FVector2D((Slope*HeroRay.X-FMath::Abs(HeroRay.Z))/Divisor,
+                            (Slope*FoeRay.X-FMath::Abs(FoeRay.Z))/Divisor);
+                    };
+                    const double FringeRadius=AwnRig->Rival.Radius();
+                    auto FringeChord=[&](V BeforeEye,V ToEye) {
+                        return !World->SweepTestByChannel(BeforeEye,ToEye,FQuat::Identity,ECC_Camera,AwnBall,AwnRay)&&
+                            !World->LineTraceTestByChannel(ToEye,FringeCore,ECC_Visibility,AwnRay)&&
+                            !World->LineTraceTestByChannel(ToEye,FringeFoe,ECC_Visibility,AwnRay);
+                    };
+                    if(!FringeBeat) {
+                        const auto FirstRims=FringeDistances(FringeEye,FringeDown);
+                        FringeClipped=FirstRims.X>0.&&FirstRims.X<AwnR&&FirstRims.Y>0.&&FirstRims.Y<FringeRadius;
+                        continue;
+                    }
+                    const V FringeNext=FringeLane+FringeShift+FringeTravel;
+                    FringeClear&=FringeChord(FringeLane,FringeNext)&&V::Dist(FringeCore,FringeNext)<=539.&&
+                        !World->SweepTestByChannel(FringeCore-Up*(.49*AwnR),FringeNext,FQuat::Identity,ECC_Camera,AwnSight,AwnRay);
+                    FringeLane=FringeNext;
+                    const auto LaneRims=FringeDistances(FringeLane,FringeDown);
+                    FringeRoom=FMath::Min(LaneRims.X-AwnR,LaneRims.Y-FringeRadius);
+                    AwnRig->View=FringeLook;
+                    AwnRig->LockBearing=FringeLook.Yaw;
+                    const V FringeOld=AwnRig->Camera;
+                    AwnRig->OrbitCamera(AwnDt,539.,FringeShift);
+                    const auto LiveRims=FringeDistances(AwnRig->Camera,AwnRig->Lens);
+                    FringeLeft=FMath::Min(LiveRims.X-AwnR,LiveRims.Y-FringeRadius);
+                    FringeSafe&=FringeChord(FringeOld,AwnRig->Camera)&&V::Dist(FringeOld+FringeShift,AwnRig->Camera)<=AwnStep+.01&&
+                        AwnRig->Targeting()&&AwnRig->View.Equals(FringeLook,.001)&&LiveRims.X>0.&&LiveRims.Y>0.;
+                    UE_LOG(LogTemp,Display,TEXT("Awning rims %d cut %d clear %d safe %d lane %.2f actual %.2f %.2f boom %.2f"),
+                        FringeBeat,int(FringeClipped),int(FringeClear),int(FringeSafe),FringeRoom,LiveRims.X-AwnR,LiveRims.Y-FringeRadius,
+                        V::Dist(FringeCore,AwnRig->Camera));
+                }
+                Require(FringeClipped&&FringeClear&&FringeRoom>=0.&&FringeSafe&&FringeLeft>=0.,
+                    TEXT("The lock recovers both vertical core rims when three clear steps fit under the canopy"));
+                AwnRig->Player.Hide->DestroyComponent();
+            }
             // The mast runs between the fist and cut even while both point
             // rays pass. Sample the separation in the same two-bay street.
             struct FAwnGapMark { V Core,Cut,Fist,Eye; double Pitch; };
@@ -60008,6 +60074,170 @@ void FStreet::Verify(bool Write)
                             TEXT("A heel crossing a fixed pier clears the entire corner within its draw and still stops on a direct pull"));
                     }
                     RimPier->DestroyComponent();
+                }
+                // Chipped column, coordinates relative to the inside corner at
+                // (1111.74,1071,160.68). The 884 stroke and 884-504 lengths
+                // are measured. Vary the unrecorded direction to the neighbour.
+                {
+                    constexpr double ChipScale=87.;
+                    const V ChipOrigin=TestBase+V(0.,-2200.,350.);
+                    auto* ChipStem=PrepareShape(TEXT("Cube"),TEXT("cement"),ChipOrigin+V(-20.37,28.,47.32),
+                        V(40.74,56.,398.),Rot::ZeroRotator);
+                    auto* ChipCover=PrepareShape(TEXT("Cube"),TEXT("jacket"),ChipOrigin+V(7.63,28.,123.16),
+                        V(15.26,56.,246.32),Rot::ZeroRotator);
+                    FanRig->Solid(ChipStem,false);
+                    FanRig->Solid(ChipCover,false);
+                    TestArm.Body->SetWorldLocation(ChipOrigin+V(-54.20,-57.62,62.56));
+                    TestArm.Hide->SetWorldTransform(FTransform(FQuat::Identity,ChipOrigin,V(ChipScale)));
+                    const V ChipRim=V(31.72,-62.22,0.).GetSafeNormal();
+                    const V ChipRoute=V(32.20,-62.22,0.).GetSafeNormal();
+                    const V ChipUnder=V(0.,-18.50,-31.72).GetSafeNormal();
+                    // A second triangle touches the same weld. No ankle,
+                    // stance or moving receiver contributes to this stroke.
+                    for(int ChipCase=0;ChipCase<5;++ChipCase) {
+                        ++FanRig->Frame;
+                        const bool TallEdge=ChipCase>0&&ChipCase<4;
+                        const bool CleanPass=ChipCase==3,DirectCover=ChipCase==4;
+                        const V OldTip(62.22,31.72,DirectCover?13.78:-19.);
+                        const V AimTip=DirectCover?V(7.,31.72,13.78):V(-52.61,CleanPass?-35.36:-22.36,13.78);
+                        const double SideStep=ChipCase==2?-86.22:0.;
+                        const double PriorLength=TallEdge?118.01:DirectCover?2.:29.45;
+                        const V PriorOffset(SideStep,-FMath::Sqrt(PriorLength*PriorLength-SideStep*SideStep),0.);
+                        const V AimOffset(0.,DirectCover?-2.:-29.45,0.);
+                        FScan ChipScan;
+                        ChipScan.Index={0,1,2,2,1,3};
+                        ChipScan.Bones.Init(FColor(3,0,0,0),4);
+                        ChipScan.Weights.Init(FColor(255,0,0,0),4);
+                        FProcMeshSection ChipBefore;
+                        ChipBefore.ProcIndexBuffer={0,1,2,2,1,3};
+                        V ChipOld[4],ChipAim[4];
+                        TestArm.Pose.Reset();
+                        for(int k=0;k<4;++k) {
+                            const V RowZ=k<2?V::ZeroVector:-2.*Up;
+                            ChipOld[k]=OldTip+RowZ+(k%2?PriorOffset:V::ZeroVector);
+                            ChipAim[k]=AimTip+RowZ+(k%2?AimOffset:V::ZeroVector);
+                            ChipScan.P.Add((RowZ-V::RightVector*(2.*(k%2)))/ChipScale);
+                            ChipBefore.ProcVertexBuffer.Emplace_GetRef().Position=ChipOld[k]/ChipScale;
+                            ChipBefore.SectionLocalBox+=ChipOld[k]/ChipScale;
+                            TestArm.Pose.Add(ChipAim[k]/ChipScale);
+                        }
+                        ChipScan.BindFans({0,1,2,3});
+                        ChipScan.BindSweeps();
+                        TestArm.Hide->SetProcMeshSection(0,ChipBefore);
+                        TestArm.SlideHide(*FanRig,ChipScan,TestArm.Hide->GetComponentTransform());
+                        // A common half-space at each finite solid certifies
+                        // both entire swept triangles, even between endpoints.
+                        double ChipProof=DBL_MAX,ChipGap=DBL_MAX,ChipDrag=0.,ChipExtra=0.;
+                        for(int k=0;k<4;++k) {
+                            const V Got=TestArm.Pose[k]*ChipScale;
+                            ChipExtra=FMath::Max(ChipExtra,V::Dist(Got,ChipOld[k])-V::Dist(ChipAim[k],ChipOld[k]));
+                            if(DirectCover) {
+                                ChipDrag=FMath::Max(ChipDrag,V::Dist(Got,ChipAim[k]+V(8.26+FSkinPlane::Clearance,0.,0.)));
+                                continue;
+                            }
+                            ChipDrag=FMath::Max(ChipDrag,V::Dist(Got,ChipAim[k]));
+                            for(V P:{ChipOld[k],ChipAim[k]+ChipRoute*(CleanPass?0.:6.)})
+                                ChipProof=FMath::Min3(ChipProof,P|ChipRoute,P|ChipUnder);
+                            for(V P:{ChipOld[k],Got}) ChipGap=FMath::Min3(ChipGap,P|ChipRim,P|ChipUnder);
+                        }
+                        const V Through=FMath::Lerp(OldTip,AimTip,.55);
+                        const bool IntoStem=Through.X<0.&&Through.X>-40.74&&Through.Y>0.&&Through.Y<56.;
+                        UE_LOG(LogTemp,Display,TEXT("Column stroke %d prior %.2f fit %.2f delivered %.2f proof %.4f gap %.4f draw %.4f extra %.4f"),
+                            ChipCase,PriorLength,AimOffset.Size(),V::Dist(TestArm.Pose[0],TestArm.Pose[1])*ChipScale,
+                            DirectCover?0.:ChipProof,DirectCover?0.:ChipGap,ChipDrag,ChipExtra);
+                        Require(ChipExtra<.001&&(DirectCover?ChipDrag<.001:
+                            (IntoStem!=CleanPass&&ChipProof>=FSkinPlane::Clearance&&ChipGap>=-.001&&
+                             (CleanPass?ChipDrag<.001:ChipDrag>0.&&ChipDrag<=ChipScale*.21*(FanRig->Tune.FibreStretch-1.)))),
+                            TEXT("A returning fold clears the two surviving column faces within one stroke, including a stretched seam and a direct stop"));
+                    }
+                    TestArm.Pose.SetNum(3);
+                    ChipCover->DestroyComponent();
+                    ChipStem->DestroyComponent();
+                }
+                // The two faces of edge 30073-30401 and one support at
+                // either end. A is measured from the NW foot of the pier.
+                // B's direction was not logged. Two intersections of the
+                // same old-length and offered-travel spheres give a clear
+                // seam and an inherited cut, both with clear vertices.
+                {
+                    constexpr double SeamCm=87.;
+                    const V SeamBase=TestBase+V(0.,-2200.,940.);
+                    auto* SeamPier=PrepareShape(TEXT("Cube"),TEXT("cement"),SeamBase+V(28.,-28.,199.),
+                        V(56.,56.,398.),Rot::ZeroRotator);
+                    FanRig->Solid(SeamPier,false);
+                    TestArm.Body->SetWorldLocation(SeamBase+V(-45.63,-185.25,35.84));
+                    TestArm.Hide->SetWorldTransform(FTransform(FQuat::Identity,SeamBase,V(SeamCm)));
+                    FScan Seam;
+                    const auto& FootShape=LoadScan(TEXT("brute"))[0];
+                    for(int ToeSourceId:{30073,30401,30400,30611,30071,30074,30582,30583}) {
+                        Seam.P.Add(FootShape.P[ToeSourceId]);
+                        Seam.Bones.Add(FootShape.Bones[ToeSourceId]);
+                        Seam.Weights.Add(FootShape.Weights[ToeSourceId]);
+                    }
+                    Seam.Index={4,5,0,2,0,1,6,7,1,3,1,0};
+                    Seam.BindFans({0,1,2,3,4,5,6,7});
+                    Seam.BindSweeps();
+                    for(bool CutBefore:{false,true}) {
+                        ++FanRig->Frame;
+                        const V SeamA(3.09,18.68,26.73),SeamB=CutBefore?V(59.154285,-73.374872,15.):V(-18.522473,-86.914529,15.);
+                        const V SeamAim(27.20,-159.28,14.96),PitchAB(8.,-FMath::Sqrt(15.72*15.72-208.),12.);
+                        const V SeamOffset[]={V::ZeroVector,V::ZeroVector,2.*Up,-2.*Up,V::RightVector,-Up,-V::RightVector,Up};
+                        const V ClearSide=V(-105.594529,21.612473,0.).GetSafeNormal();
+                        V StartSeam[8],AimSeam[8],LandSeam[8];
+                        FProcMeshSection BeforeSeam;
+                        for(int SeamIndex:Seam.Index) BeforeSeam.ProcIndexBuffer.Add(SeamIndex);
+                        TestArm.Pose.Reset();
+                        double ProofSeam=DBL_MAX;
+                        for(int k=0;k<8;++k) {
+                            const bool SeamFar=k==1||k==3||k>=6;
+                            StartSeam[k]=(SeamFar?SeamB:SeamA)+SeamOffset[k];
+                            AimSeam[k]=(SeamFar?SeamAim+PitchAB:SeamAim)+SeamOffset[k];
+                            // One feasible translation preserves every fitted
+                            // length. At the east exit the two ends keep
+                            // separate old supports until both clear the rim.
+                            const V SeamRoute=AimSeam[k]-SeamAim+V(CutBefore?56.22:-12.,.22,SeamAim.Z);
+                            for(V SeamSite:{StartSeam[k],SeamRoute})
+                                ProofSeam=FMath::Min(ProofSeam,CutBefore?(SeamFar?SeamSite.X-56.:SeamSite.Y):(SeamSite|ClearSide));
+                            if(CutBefore) ProofSeam=FMath::Min(ProofSeam,SeamRoute.X-56.);
+                            ProofSeam=FMath::Min(ProofSeam,V::Dist(StartSeam[k],AimSeam[k])-V::Dist(StartSeam[k],SeamRoute));
+                            BeforeSeam.ProcVertexBuffer.Emplace_GetRef().Position=StartSeam[k]/SeamCm;
+                            BeforeSeam.SectionLocalBox+=StartSeam[k]/SeamCm;
+                            TestArm.Pose.Add(AimSeam[k]/SeamCm);
+                        }
+                        TestArm.Hide->SetProcMeshSection(0,BeforeSeam);
+                        TestArm.SlideHide(*FanRig,Seam,TestArm.Hide->GetComponentTransform());
+                        double SeamExtra=0.,SeamPrior=0.,SeamBite=0.,SeamThrough=0.,SeamPoint=0.;
+                        for(int k=0;k<8;++k) {
+                            LandSeam[k]=TestArm.Pose[k]*SeamCm;
+                            SeamExtra=FMath::Max(SeamExtra,V::Dist(StartSeam[k],LandSeam[k])-V::Dist(StartSeam[k],AimSeam[k]));
+                        }
+                        VisitContactHulls(*SeamPier->GetBodyInstance(),[&](const auto& PostHull,const FTransform& PostFrame,const FBox&) {
+                            for(int q=0;q<=32;++q) {
+                                V AtSeam[8],ProbeSeam;
+                                Chaos::FVec3 AxisSeam;
+                                for(int k=0;k<8;++k) {
+                                    AtSeam[k]=PostFrame.InverseTransformPosition(SeamBase+FMath::Lerp(StartSeam[k],LandSeam[k],q/32.));
+                                    SeamPoint=FMath::Max(SeamPoint,-double(PostHull.PhiWithNormal(AtSeam[k],AxisSeam)));
+                                }
+                                const V FreeSite=PostFrame.InverseTransformPosition(SeamBase+FMath::Lerp(SeamA,SeamAim,q/32.));
+                                SeamThrough=FMath::Max(SeamThrough,-double(PostHull.PhiWithNormal(FreeSite,AxisSeam)));
+                                for(int j=0;j<Seam.Index.Num();j+=3) {
+                                    const double CutDepth=ProbeTriangle(PostHull,AtSeam[Seam.Index[j]],AtSeam[Seam.Index[j+1]],
+                                        AtSeam[Seam.Index[j+2]],ProbeSeam,0.);
+                                    if(!q) SeamPrior=FMath::Max(SeamPrior,CutDepth);
+                                    if(!CutBefore||q==32) SeamBite=FMath::Max(SeamBite,CutDepth);
+                                }
+                            }
+                        });
+                        UE_LOG(LogTemp,Display,TEXT("Column seam %d proof %.4f raw %.4f prior %.4f point %.4f bite %.4f extra %.4f length %.4f"),
+                            int(CutBefore),ProofSeam,SeamThrough,SeamPrior,SeamPoint,SeamBite,SeamExtra,V::Dist(LandSeam[0],LandSeam[1]));
+                        Require(FMath::Abs(V::Dist(SeamA,SeamB)-108.42)<.001&&FMath::Abs(V::Dist(SeamB,AimSeam[1])-95.97)<.001&&
+                            ProofSeam>.21&&SeamThrough>8.&&(CutBefore?SeamPrior>20.:SeamPrior<.001)&&SeamPoint<.001&&
+                            SeamBite<.001&&SeamExtra<.001&&V::Dist(LandSeam[0],LandSeam[1])<108.42,
+                            TEXT("A returning heel seam clears a concrete pier between the toes, including recovery from a pierced face within the offered stroke"));
+                    }
+                    TestArm.Pose.SetNum(3);
+                    SeamPier->DestroyComponent();
                 }
                 // A lifted hip retracts behind the same lip it approached.
                 // Neither pose passes the side in X. A common separating

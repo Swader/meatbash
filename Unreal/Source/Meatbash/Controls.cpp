@@ -2255,7 +2255,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         // same vertical reserve used for the player's centre.
         const bool FollowPair=PitchFollow&&Targeting()&&!Held;
         const V OtherCore=FollowPair?TrackedPosition():V::ZeroVector;
-        auto RivalCrop=[&](V At,double* Guide=nullptr) {
+        auto RivalCrop=[&](V At,bool Rims,double* Guide=nullptr) {
             const Rot Look=FitLens(At);
             const V Near=Look.UnrotateVector(Root-At);
             const V Far=Look.UnrotateVector(OtherCore-At);
@@ -2264,6 +2264,16 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 *Guide=FMath::Max3(.0,FMath::Abs(Far.Z)-Slope*Far.X,FMath::Abs(Near.Z)-Slope*Near.X)/R;
             }
             const double Height=Aperture(Near)/StreetLens::Aspect;
+            if(Rims) {
+                // The centres can fit while the upper and lower edges
+                // cut both cores. Price the worse cut once, in the same
+                // projected units as a lost centre. A sphere's support
+                // along the gate normal (Height,0,+/-1) scales with it.
+                const double Scale=FMath::Sqrt(1.+Height*Height);
+                const auto& Foe=WatchingScout()?Scout:Rival;
+                return FMath::Max3(.0,FMath::Abs(Near.Z)+R*Scale-Near.X*Height,
+                    FMath::Abs(Far.Z)+Foe.Radius()*Scale-Far.X*Height);
+            }
             return FMath::Max(.0,FMath::Abs(Far.Z)-Far.X*Height);
         };
         // Extending a shortened boom can recover both cores. During
@@ -2271,11 +2281,12 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         // Let the lock finish turning instead of chasing it upwards.
         const V BoomRay=PriorEye-Root;
         const bool FramePair=FollowPair&&FMath::Abs(FMath::FindDeltaAngleDegrees(Framing.Yaw,View.Yaw))<=.001&&
-            BoomRay.SizeSquared()<Back*Back&&RivalCrop(Root+BoomRay.GetSafeNormal()*Back)==0.;
+            BoomRay.SizeSquared()<Back*Back&&RivalCrop(Root+BoomRay.GetSafeNormal()*Back,false)==0.;
+        const bool FrameRims=FramePair&&!LockedWrist&&!HoldingWrist&&!Separating;
         auto LensMask=[&](V At,double* Crop=nullptr) {
             double LensPenalty=0.;
             if(FollowPair) {
-                const double Loss=RivalCrop(At,&LensPenalty);
+                const double Loss=RivalCrop(At,FrameRims&&Crop,&LensPenalty);
                 if(Crop&&FramePair) *Crop=Loss;
             }
             if(AcrossArm) {
@@ -2776,7 +2787,10 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 // the same stride in the opened lens that fits the skin.
                 const double StrideGate=WideRecovery?FMath::Min(Gate,RecoveryWidth):Gate;
                 const double SideGate=ThrowSight?FMath::Max(.733,StrideGate):.733;
-                const double TopGate=ThrowSight||OverBody?FMath::Max(.41,FrameHeight((StrideGate-Half)/(Wide-Half))):.41;
+                // A step along the opened gate preserves the near rim.
+                // Charging stride at the narrow angle can reverse that
+                // step as soon as both centres clear the awning.
+                const double TopGate=ThrowSight||OverBody||FrameRims?FMath::Max(.41,FrameHeight((StrideGate-Half)/(Wide-Half))):.41;
                 const double Clip=FMath::Max(Crop,FMath::Max(.0,FMath::Abs(D.Y)+1.55*R-SideGate*D.X)
                     +FMath::Max(.0,FMath::Abs(D.Z)+1.53*R-TopGate*D.X));
                 // Seeing a hip around a pole may still leave the
@@ -2956,11 +2970,16 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             };
             ResolveStep(Target);
             ResolveStep(PriorEye+Advance);
-            if(FramePair&&RivalCrop(PriorEye)>0.) {
+            if(FramePair&&RivalCrop(PriorEye,FrameRims)>0.) {
                 // Extend the current line to the player. A vertical lift
                 // can hit the canopy, while this sweep keeps the player
                 // in the same part of the frame and draws the rival in.
-                ResolveStep(PriorEye+BoomRay.GetSafeNormal()*FMath::Min(MaxSlew,Back-BoomRay.Size()));
+                const double StepBack=FMath::Min(MaxSlew,Back-BoomRay.Size());
+                ResolveStep(PriorEye+BoomRay.GetSafeNormal()*StepBack);
+                // The centre ray can clear a canopy while the shoulder
+                // catches its hem. Try keeping the upper rim in place
+                // through the same bounded sweep before turning aside.
+                if(FrameRims) ResolveStep(PriorEye+(BoomRay-Up*R).GetSafeNormal()*StepBack);
             }
             if(Guarding) {
                 // A lock turn can carry the old eye just outside the

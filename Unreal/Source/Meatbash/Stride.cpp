@@ -1455,6 +1455,58 @@ bool CheckTurningChip(FStreet& Rig,V Base)
         Held<.001&&Longest<.001&&Open<.001;
 }
 
+// A corner of a fixed pier can already run through an edge even
+// though each endpoint is outside. There is then no single departure
+// plane. Let the individual corners keep their own side of the solid
+// until the entire triangle reaches a common face.
+template<typename Valid>
+static bool FreeSeam(const FBox& Box,const V (&Old)[3],const V (&Goal)[3],
+                     const V (&Offered)[3],const double (&Span2)[3],V (&Recovered)[3],Valid&& Allowed)
+{
+    const V Middle=Box.GetCenter(),Half=Box.GetExtent();
+    double LeastStrain=DBL_MAX,LeastWork=DBL_MAX;
+    for(int k=0;k<3;++k) for(double Side:{-1.,1.}) {
+        const double Level=Middle[k]*Side+Half[k]+FSkinPlane::Clearance;
+        V Trial[3];
+        double Work=0.;
+        bool Clear=true;
+        for(int j=0;j<3;++j) {
+            V Point=Goal[j];
+            Point[k]+=Side*FMath::Max(.0,Level-Side*Point[k]);
+            // Project onto the nearest side occupied at the start.
+            // Retaining that half-space certifies the whole chord.
+            double Best=DBL_MAX;
+            for(int d=0;d<3;++d) {
+                const double Delta=Old[j][d]-Middle[d];
+                if(FMath::Abs(Delta)<Half[d]) continue;
+                const double Sign=FMath::Sign(Delta);
+                if(k==d&&Sign!=Side) continue;
+                const double Stop=FMath::Min(FMath::Abs(Delta),Half[d]+FSkinPlane::Clearance);
+                const double Shift=FMath::Max(.0,Stop-Sign*(Point[d]-Middle[d]));
+                if(Shift>=Best) continue;
+                V P=Point;
+                P[d]+=Sign*Shift;
+                if(V::DistSquared(P,Old[j])>V::DistSquared(Offered[j],Old[j])+1.e-6) continue;
+                if(!Allowed(j,P)) continue;
+                Trial[j]=P;
+                Best=Shift;
+            }
+            if(Best==DBL_MAX) {Clear=false;break;}
+            Work+=V::DistSquared(Trial[j],Goal[j]);
+        }
+        if(!Clear) continue;
+        // A cheap push through the short end can still draw the
+        // opposite corner away. Prefer the least unpaid strain.
+        double Strain=0.;
+        for(int j=0;j<3;++j)
+            Strain+=FMath::Max(.0,V::DistSquared(Trial[j],Trial[(j+1)%3])-Span2[j]);
+        if(Strain>LeastStrain||(Strain==LeastStrain&&Work>=LeastWork)) continue;
+        LeastStrain=Strain; LeastWork=Work;
+        for(int j=0;j<3;++j) Recovered[j]=Trial[j];
+    }
+    return LeastWork<DBL_MAX;
+}
+
 void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Before)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_SlideHide);
@@ -2011,10 +2063,10 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                     HoldSkinPatch(Receiver,Box,A,B,Wall);
                             };
                             if(!(Jacket.Faces.IsEmpty()?SweepPatch(Hull):SweepPatch(Jacket))) {
-                                if(Bough) {
-                                    // A tapered fork can already pass between all three
-                                    // corners. Without an entry plane, recover only a
-                                    // continued crossing of this same finite member.
+                                if(Bough||(!TravelPose&&!Post&&Pass+1<MovingPasses&&UsesPads()&&!D.Bones.IsEmpty())) {
+                                    // A fork or pier can lie between all three corners.
+                                    // Without an entry plane, recover only a live paw
+                                    // still crossing this same finite member.
                                     const int PadBone=D.Bones[Faces[t]].R;
                                     const int LegId=PadBone/3-1;
                                     if(PadBone<3||PadBone>12||PadBone%3||(Severed&(1<<LegId))||
@@ -2023,6 +2075,31 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                     V Mark;
                                     if(ProbeTriangle(Hull,B[0],B[1],B[2],Mark,.001)<=.001||
                                        ProbeTriangle(Hull,A[0],A[1],A[2],Mark,.001)<=.001) continue;
+                                    if(!Bough) {
+                                        V Offered[3],Seat[3];
+                                        double Span2[3];
+                                        for(int j=0;j<3;++j) {
+                                            const int Id=Faces[t+j],Next=Faces[t+(j+1)%3];
+                                            Offered[j]=Frame.InverseTransformPosition(Unloaded[Id]);
+                                            Span2[j]=FibreSpan2(Id,Next,V::DistSquared(D.P[Id],D.P[Next]));
+                                        }
+                                        auto Allowed=[&](int j,V P) {
+                                            const V WorldPoint=Frame.TransformPosition(P);
+                                            if(const auto* Stops=Contacts.Find(D.Fan[Faces[t+j]].X))
+                                                for(const auto& Stop:*Stops) if((WorldPoint|Stop.Normal)<Stop.Height-.0001) return false;
+                                            return true;
+                                        };
+                                        if(FreeSeam(Box,A,B,Offered,Span2,Seat,Allowed)) {
+                                            for(int j=0;j<3;++j) {
+                                                const int Id=Faces[t+j];
+                                                if(!MoveCorner(Id,Frame.TransformPosition(Seat[j]),Hit.Surface)) continue;
+                                                Drawn.Add({Id,0});
+                                                Moved=true;
+                                                if(Report) ++ChangedCorners;
+                                            }
+                                        }
+                                        continue;
+                                    }
                                     // Keep the ankle where the tread solved it. Seat
                                     // the fold on its side within the available draw.
                                     const V Pad=Frame.InverseTransformPosition(Now.TransformPosition(
