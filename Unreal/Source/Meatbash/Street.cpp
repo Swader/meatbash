@@ -4152,6 +4152,16 @@ TOptional<FVector> StreetLens::GripPoint(const FStreet& Street)
     return VisibleGrip(Street,Street.Held,Street.GripPatch);
 }
 
+// The world arrow and the verified keyboard stroke are separate.
+bool StreetLens::CrawlMark(const FStreet& S,const FMinimalViewInfo& Eye,FVector Point)
+{
+    const double Depth=(Point-Eye.Location)|Eye.Rotation.Vector();
+    const double Cut=Eye.GetFinalPerspectiveNearClipPlane();
+    if(Depth<=Cut) return false;
+    const FVector Start=FMath::Lerp(Eye.Location,Point,Cut/Depth);
+    return !S.WitnessBarrier(Start,Point,0.,S.Player.Body).bBlockingHit;
+}
+
 TOptional<FVector> StreetLens::CrawlPoint(const FStreet& Street,FString* Reason)
 {
     return Street.Passage.CrawlPoint(Street,Reason);
@@ -4895,7 +4905,10 @@ void AStreetHUD::DrawHUD()
             const auto From=Project(S.Player.Pos());
             const auto To=Project(*CrawlOpening);
             const FVector2D Delta(To.X-From.X,To.Y-From.Y);
-            if(From.Z>0.&&To.Z>0.&&Delta.Size()>14.*Scale) {
+            const auto* CrawlController=GetOwningPlayerController();
+            const auto* CrawlShot=CrawlController&&CrawlController->PlayerCameraManager?
+                &CrawlController->PlayerCameraManager->GetCameraCacheView():nullptr;
+            if(From.Z>0.&&To.Z>0.&&Delta.Size()>14.*Scale&&CrawlShot&&StreetLens::CrawlMark(S,*CrawlShot,*CrawlOpening)) {
                 const auto Forward=Delta.GetSafeNormal();
                 const FVector2D BendPoint(To.X,To.Y);
                 const FLinearColor Guide=PlayerInk;

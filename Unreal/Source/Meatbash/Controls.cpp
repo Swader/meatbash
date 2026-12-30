@@ -184,6 +184,60 @@ TOptional<FVector> StreetLens::ClearRim(UWorld& World,V Pivot,V Eye,double Radiu
     return Open;
 }
 
+FRotator StreetLens::FitLens(const FStreet& S,const FRotator& Framing,FVector Eye,FVector Root,double R,double LockArc,float Dt)
+{
+    if(!S.Targeting()) return Framing;
+    const auto& Foe=S.WatchingScout()?S.Scout:S.Rival;
+    const V Subject=Root-Eye;
+    const V Local=Framing.UnrotateVector(Subject);
+    const double Gate=StreetLens::OrbitFOV(Local,R);
+    // The rival can start behind the camera. Splitting the angle
+    // from the displaced eye then chooses the opposite turn to the
+    // player's lock. Follow the swept shoulder while the core fits.
+    if(!S.Held&&Dt>0.&&FMath::Abs(FMath::FindDeltaAngleDegrees(Framing.Yaw,S.LockBearing))>.001) {
+        if(CoreFits(Local,R,Gate)) return Framing;
+        // The last step can reach the silhouette before the lock.
+        // Keep the part we can see. Switching back to the padded
+        // fit here would unwind the previous step on a parked boom.
+        Rot Edge=Framing;
+        Edge.Yaw=VisibleTurn(Framing,S.Lens.Yaw,Subject,R);
+        if(Edge.Yaw!=Framing.Yaw) return Edge;
+    }
+    const double Fit=StreetLens::LockYaw(Framing,Subject,R,S.TrackedPosition()-Eye,Foe.Radius(),Gate);
+    Rot Result=Framing;
+    Result.Yaw=Dt>0.?FMath::FixedTurn(S.Lens.Yaw,Fit,LockArc):Fit;
+    if(Dt>0.) Result.Yaw=StreetLens::VisibleTurn(Result,S.Lens.Yaw,Subject,R);
+    return Result;
+}
+
+// Measure in world centimetres, even on a scaled mesh. Only test
+// triangles whose local bounds overlap the lens.
+static double LensClearance(const FCreature& Player,V At,double Width)
+{
+    double Best=Width*Width;
+    for(auto* Body:{Player.Hide,Player.Legs,Player.Tendon}) {
+        if(!Body||!Body->IsVisible()||Body->Bounds.GetBox().ComputeSquaredDistanceToPoint(At)>=Best) continue;
+        const FTransform& X=Body->GetComponentTransform();
+        const V Here=X.InverseTransformPosition(At);
+        const V Pad=X.GetScale3D().GetAbs();
+        const FBox Around=FBox::BuildAABB(Here,V(Width)/Pad.ComponentMax(V(UE_SMALL_NUMBER)));
+        for(int i=0;i<(Body==Player.Legs?2:1);++i) {
+            const auto* MeshData=Body->GetProcMeshSection(i);
+            if(!MeshData||!MeshData->bSectionVisible||!MeshData->SectionLocalBox.Intersect(Around)) continue;
+            const auto& Buffer=MeshData->ProcVertexBuffer;
+            const auto& Faces=MeshData->ProcIndexBuffer;
+            for(int k=0;k+2<Faces.Num();k+=3) {
+                const V A=Buffer[Faces[k]].Position,B=Buffer[Faces[k+1]].Position,C=Buffer[Faces[k+2]].Position;
+                if(!Around.Intersect(FBox(A.ComponentMin(B).ComponentMin(C),A.ComponentMax(B).ComponentMax(C)))) continue;
+                const V P=(A-Here)*Pad,Q=(B-Here)*Pad,T=(C-Here)*Pad;
+                if(((Q-P)^(T-P)).SizeSquared()<1.e-12) continue;
+                Best=FMath::Min(Best,FMath::ClosestPointOnTriangleToPoint(V::ZeroVector,P,Q,T).SizeSquared());
+            }
+        }
+    }
+    return FMath::Sqrt(Best);
+}
+
 // Retract against the world immediately, then ease back out. The
 // rotation stays on the mouse even when the arm has to shorten.
 void FStreet::OrbitCamera(float Dt,double Back,V Motion)
@@ -219,23 +273,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
     // Test the same fitted yaw that the player will see. The input
     // yaw can lead the locked camera by a whole turn step. Using it
     // to reject a clear view caused a cut during a fast crossing.
-    auto FitLens=[&](V Eye) {
-        if(!Targeting()) return Framing;
-        const auto& Foe=WatchingScout()?Scout:Rival;
-        const V Subject=Root-Eye;
-        const V Local=Framing.UnrotateVector(Subject);
-        const double Gate=StreetLens::OrbitFOV(Local,R);
-        // The rival can start behind the camera. Splitting the angle
-        // from the displaced eye then chooses the opposite turn to the
-        // player's lock. Follow the swept shoulder while the core fits.
-        if(!Held&&Dt>0.&&FMath::Abs(FMath::FindDeltaAngleDegrees(Framing.Yaw,LockBearing))>.001&&
-           StreetLens::CoreFits(Local,R,Gate)) return Framing;
-        const double Fit=StreetLens::LockYaw(Framing,Subject,R,TrackedPosition()-Eye,Foe.Radius(),Gate);
-        Rot Result=Framing;
-        Result.Yaw=Dt>0.?FMath::FixedTurn(Lens.Yaw,Fit,LockArc):Fit;
-        if(Dt>0.) Result.Yaw=StreetLens::VisibleTurn(Result,Lens.Yaw,Subject,R);
-        return Result;
-    };
+    auto FitLens=[&](V Eye) {return StreetLens::FitLens(*this,Framing,Eye,Root,R,LockArc,Dt);};
     const V Right=Up^Dir(Framing.Vector());
     V Pivot=StreetLens::Shoulder(Root,R);
     FCollisionQueryParams Query;
@@ -1937,7 +1975,12 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                     Corner.Location+(Camera-Corner.Location).GetClampedToMaxSize(.25);
             for(int k=0;k<3&&V::DistSquared(Clear,At)>1.;++k) {
                 const V Candidate=(At+Clear)*.5;
-                if(World->SweepTestByChannel(Camera,Candidate,FQuat::Identity,ECC_Camera,Probe,Query)) At=Candidate;
+                // Use the same closest sweep as the first two hits. At
+                // a thin shelf lip the any-hit query can miss a second
+                // upright even with the lens inside it at the far end.
+                FHitResult Rim;
+                if(World->SweepSingleByChannel(Rim,Camera,Candidate,FQuat::Identity,ECC_Camera,Probe,Query)||
+                   World->OverlapBlockingTestByChannel(Candidate,FQuat::Identity,ECC_Camera,Probe,Query)) At=Candidate;
                 else Clear=Candidate;
             }
             return Clear;
@@ -3445,6 +3488,40 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                     ResolveStep(PriorEye+Axis*MaxSlew);
                     ResolveStep(PriorEye+(Advance+Axis*MaxSlew).GetClampedToMaxSize(MaxSlew));
                 }
+            }
+        }
+        // A low orbit can clear the core and still run into a planted
+        // calf. Protect the same round lens against the published skin.
+        // Resolve only the chosen step, after any slide along scenery.
+        if(AgainstBack&&!Targeting()&&!Held&&Player.Hide&&Player.Hide->IsVisible()) {
+            const double Width=Probe.GetSphereRadius();
+            const V TravelEnd=Goal;
+            double Room=LensClearance(Player,Goal,Width);
+            if(Room<Width) {
+                auto Offer=[&](V At) {
+                    if(Room>=Width||At.Equals(Goal,.01)||V::DistSquared(At,PriorEye)>FMath::Square(MaxSlew+.01)||
+                       FMath::PointDistToSegment(Root,Camera,At)<FMath::Min(R,V::Dist(Camera,Root))-.01) return;
+                    FHitResult Check;
+                    if(World->SweepSingleByChannel(Check,Camera,At,FQuat::Identity,ECC_Camera,Probe,Query)||
+                       World->OverlapBlockingTestByChannel(At,FQuat::Identity,ECC_Camera,Probe,Query)) return;
+                    const double Space=LensClearance(Player,At,Width);
+                    if(Space>Room&&!SkinBlocker(Player,Camera,At,nullptr)) {Room=Space;Goal=At;}
+                };
+                Offer(Reachable);
+                const V Out=(TravelEnd-Root).GetSafeNormal();
+                if(Room<Width) Offer(SlideEye(TravelEnd+Out*(Width-Room+.25)));
+                if(Room<Width) Offer(SlideEye(TravelEnd+Out*Width*2.));
+                // The shelf can also take up all the room behind a
+                // foot. Keep advancing around it on the open side.
+                const V Advance=TravelEnd-PriorEye;
+                const V Skirt=(Out^Advance).GetSafeNormal();
+                for(double Side:{1.,-1.}) if(Room<Width) {
+                    const V Along=(Advance+Skirt*(MaxSlew*Side)).GetClampedToMaxSize(MaxSlew);
+                    Offer(SlideEye(PriorEye+Along));
+                }
+                Offer(FMath::Lerp(PriorEye,TravelEnd,.5));
+                Offer(PriorEye);
+                Offer(Camera+Motion);
             }
         }
     }

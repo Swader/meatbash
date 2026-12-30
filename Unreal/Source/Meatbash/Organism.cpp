@@ -4623,12 +4623,13 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             const double Shortening=Coil>0.?FMath::Min(MaxReach*.33*Coil,
                 FMath::Max(.0,MaxReach+ReachLimit-ToHip.Size())):.0;
             const V WithinReach=OnWall?ToHip.GetClampedToMaxSize(MaxReach-Shortening):ToHip;
-            // Carry the same forepaw stroke that produced the tread
-            // target. A deflection or loose support supplies no extra
-            // reach, and the ankle stays on its swept path.
-            const V WristStep=!Hind&&FreeTrot&&!OnWall?
+            // A free returning heel can carry its hip along the same
+            // stroke as a forepaw. Keep a planted or directed rear
+            // step on its existing axis. The ankle stays on its sweep.
+            const bool CarryStep=FreeTrot&&!OnWall&&(!Hind||(Catch&&FreeRebound&&!Hold.Support.IsValid()));
+            const V SocketStep=CarryStep?
                 Frame.InverseTransformVector(Step)*(FMath::Max(.0,1.-BearingOnFoot)*(1.-FreeHeel)):V::ZeroVector;
-            V SeatedHip=LegSeat.Place(Sole,WithinReach,MaxReach,Minimum,WristStep);
+            V SeatedHip=LegSeat.Place(Sole,WithinReach,MaxReach,Minimum,SocketStep);
             const double ShoulderTravel=.49+.13*Crawl;
             // The compression already carried by this leg sets the
             // elbow bend. At the bottom of the stroke its velocity

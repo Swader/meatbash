@@ -13,6 +13,7 @@ struct FCollisionQueryParams;
 namespace StreetLens {
     inline constexpr double WristBlend=.109, WristLead=.091;
     void IgnoreHeld(const FStreet& Street,FCollisionQueryParams& Query);
+    FRotator FitLens(const FStreet& S,const FRotator& Framing,FVector Eye,FVector Root,double R,double LockArc,float Dt);
     TOptional<FVector> ClearRim(UWorld& World,FVector Pivot,FVector Eye,double Radius,
         const FHitResult& Stop,const FCollisionQueryParams& Query);
     struct FTrafficMark {FVector Roof; const TCHAR* Label;};
@@ -40,6 +41,7 @@ namespace StreetLens {
     TOptional<FCabinetMark> CabinetMark(const FStreet& Street);
     bool CrawlLedge(const FStreet& Street,FVector From,FVector To,double Sweep);
     TOptional<FVector> CrawlPoint(const FStreet& Street,FString* Reason=nullptr);
+    bool CrawlMark(const FStreet& Street,const FMinimalViewInfo& Eye,FVector Point);
     FString CrawlOrder(const FStreet& Street,TOptional<FVector>& Opening,bool* Headroom=nullptr);
     const TCHAR* PartLabel(const FPart& Piece);
     FString CrawlResult(const FStreet& Street,const TOptional<FVector>& ConfirmedOpening,bool Stand,bool* Lifting=nullptr);

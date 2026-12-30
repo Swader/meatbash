@@ -58,6 +58,8 @@ bool ParcelReturned(const FFlood::FBreaker& A,double G,double Time,double Rise)
     return ((A.Flow*A.Age+A.Throw*Time)|Run)>Run.SizeSquared()*A.Life;
 }
 
+bool AirborneFlank(const FFlood& Pool,const FFlood::FBreaker& A,const V& Base,double Speed,double Feed);
+
 // Follow the centre knots used by DrawBreakers. The first two rows
 // trail the free film (progress <= .14). The leading row has landed.
 bool AirborneTail(const FFlood& Pool,const FFlood::FBreaker& A)
@@ -72,7 +74,8 @@ bool AirborneTail(const FFlood& Pool,const FFlood::FBreaker& A)
         const int Cell=Pool.CellAt(Parcel);
         if(Pool.RunoutFraction(Cell)>0.f&&Parcel.Z>Pool.SurfaceZ(Parcel-Pool.Origin,Cell)) return true;
     }
-    return false;
+    // A hit can brake the centre without stopping the shoulders.
+    return A.KickZ<0.&&A.FirstWet>0.f&&A.SupplyLine&&AirborneFlank(Pool,A,Base,Speed,Feed);
 }
 
 V SlitTravel(const FFlood::FBreaker& A,double G,double Time,double Rise,double VelocityScale,
@@ -796,6 +799,73 @@ bool CheckMovingFeed(UProceduralMeshComponent* Sheet)
             }
             Good&=Paid.Num()==1&&Lane.Bows.Num()==2&&Lane.Volume()==Before;
         }
+        // A ridge receives the middle of the measured 776 cm/s sheet.
+        // On the sloping bank two adjacent parcels still fly over water.
+        // Check the same rise without a low side as a submerged control.
+        for(bool Lee:{false,true}) {
+            FFlood Lane;
+            Lane.Sheet=Sheet;
+            Lane.Bed.Init(0.f,FFlood::Cells);
+            Lane.Froth=Lane.Qx=Lane.Qy=Lane.Bed;
+            Lane.H.Init(Level,FFlood::Cells);
+            constexpr int N=FFlood::N,C=N/2;
+            Lane.MeshBounds=FIntRect(C-5,C-2,C+6,C+3);
+            for(int i=0;i<N;++i) Lane.MeshX.Sample[i]=Lane.MeshY.Sample[i]=i;
+            for(int j=-2;j<=2;++j) for(int i=-5;i<=5;++i) {
+                const int Cell=FFlood::Source+i+N*j;
+                const double Lift=i*Sign>=3?42.:i*Sign==1?-Lip.FeedDepth:0.;
+                const double Drop=Lee&&i*Sign>=2&&j*Sign>0?62.:0.;
+                Lane.H[Cell]=float(Lip.Foot.Z+Lift-Drop);
+                Lane.P.Add(Lane.AtCell(Cell)+Up*Lane.H[Cell]);
+                Lane.Colors.Add(FColor::White);
+            }
+            const double Before=Lane.Volume();
+            FFlood::FReturnAir Paid;
+            Lane.Breakers.Add(Lip);
+            // After full release the speed along each lane is constant
+            // and its height is ballistic. Recover that velocity from
+            // the published position and the original release point.
+            const int First=5*Rate/12,Last=Rate/2;
+            const double Shed=Lip.HalfWidth/Lip.Throw.Size();
+            const double T0=double(First)/Rate-Shed,T1=double(Last)/Rate-Shed;
+            const V Mid=Lip.Foot+Lip.Flow*.5+(Lip.Throw-Up*(.5*Lane.Gravity*T1))*T1;
+            const double CentreGap=Mid.Z-Lane.SurfaceZ(Mid,Lane.CellAt(Mid));
+            V Expected[2]{};
+            bool Clear=true;
+            for(int n=Rate/4+1;n<=Last;++n) {
+                Lane.Curl(1.f/Rate,&Paid);
+                Lane.DrawBreakers();
+                if(n<First) continue;
+                const auto* Mesh=Sheet->GetProcMeshSection(2);
+                const bool Alive=Lane.FallingFilm.Num()==1&&Mesh&&Mesh->bSectionVisible&&
+                    Mesh->ProcVertexBuffer.IsValidIndex(FilmRows*Bands-1);
+                if(n==First&&(!Alive||Lane.FallingFilm[0].FirstWet<=0.f)) return false;
+                for(int q=0;q<2;++q) {
+                    const int x=9+q,At=4*Bands+x;
+                    if(n==First) {
+                        const V P=Mesh->ProcVertexBuffer[At].Position;
+                        const V From=Lip.Foot+Lip.Flow*Shed+V::RightVector*(Sign*Lip.HalfWidth*(2.*x/(Bands-1)-1.));
+                        Expected[q]=P+((P-From)/T0-Up*(.5*Lane.Gravity*T1))*(T1-T0);
+                    }
+                    if(n==Last) {
+                        const V Here=Expected[q];
+                        const int Cell=Lane.CellAt(Here);
+                        if(Cell<0) return false;
+                        const double Gap=Here.Z-Lane.SurfaceZ(Here,Cell);
+                        const int Cover=Alive?Mesh->ProcVertexBuffer[At].Color.A:0;
+                        UE_LOG(LogTemp,Display,TEXT("Tail flank %d Hz sign %d lee %d band %d centre %.3f gap %.3f live %d cover %d credits %d"),
+                            Rate,Sign,int(Lee),x,CentreGap,Gap,int(Alive),Cover,Paid.Num());
+                        Clear&=(Lee?Gap>5.:Gap<-12.)&&(Cover>0)==Lee;
+                        if(Lee&&Alive) Clear&=Mesh->ProcVertexBuffer[At].Position.Equals(Here,.01)&&
+                            Mesh->ProcVertexBuffer[At].UV2.Y>0.&&Mesh->ProcVertexBuffer[4*Bands+Bands/2].Color.A==0;
+                    }
+                    if(Lee) Clear&=Alive&&Mesh->ProcVertexBuffer[At].Color.A>0;
+                }
+            }
+            Lane.Curl(.5f,&Paid);
+            Good&=Shed>Lip.MetAt&&T1<Lip.Life&&CentreGap<-15.&&Clear&&Paid.Num()==1&&Lane.Bows.Num()==2&&
+                Lane.Breakers.IsEmpty()&&Lane.FallingFilm.IsEmpty()&&Lane.Volume()==Before;
+        }
         // Stop the tip at 59.7 ms. The feed is still filling at impact.
         // Row seven crosses a raised receiver with two different parcels.
         FFlood Run;
@@ -1223,7 +1293,52 @@ struct FFilmBend {
         }
         return FMath::Max(Head,double(Face.SharedHead));
     }
+    V Flight(const FFlood::FBreaker& A,const V& Side,int x,double Time,double Fraction,
+             double RiseScale,double Fall) const {
+        const double S=2.*x/(FilmBands-1)-1.;
+        // The inlet sets the initial width. The lateral flight stays
+        // inside the 1.72 half-width checked by ClearCrestRun.
+        const double Span=A.HalfWidth*S*FMath::Lerp(1.,EndSpan(x),FMath::Min(1.,Time/A.Life));
+        V D=Side*Span+A.Throw*(Time*FMath::Sqrt(Fraction));
+        D.Z=D.Z*RiseScale-Fall;
+        return D;
+    }
 };
+
+// The tip already paid for the impact. Retain the same strip only
+// while an interior, detached parcel still clears its own receiver.
+bool AirborneFlank(const FFlood& Pool,const FFlood::FBreaker& A,const V& Base,double Speed,double Feed)
+{
+    if(A.Age-Feed>=A.Life) return false;
+    const V Side=Up^Flat(A.Throw).GetSafeNormal(1.e-6,V::ForwardVector);
+    double BandFeed[FilmBands],Rib[FilmBands];
+    for(int x=0;x<FilmBands;++x) {
+        BandFeed[x]=Feed;
+        Rib[x]=.6*FMath::Cos(9.*(2.*x/(FilmBands-1)-1.)+A.Phase);
+    }
+    for(int y=FilmRows-2;y>=2;--y) {
+        const double U=double(y)/(FilmRows-1),Shed=Feed*(1.-U),Time=A.Age-Shed;
+        if(Time<FilmFree*A.Age) break;
+        if(Time>=A.Life) continue;
+        const double Rise=A.SourceLift(Shed,Speed);
+        const FFilmBend Bend(A.Phase,BandFeed,Rib,U);
+        for(int x=1;x<FilmBands-1;++x) {
+            if(x==FilmBands/2) continue;
+            // DrawBreakers independently masks any strand already seen entering.
+            const double S=2.*x/(FilmBands-1)-1.,Flank=FMath::SmoothStep(0.,1.,FMath::Abs(S));
+            const auto& Edge=A.Inlet[S>0.?1:0];
+            const double Lower=Flank*Edge.Drop-(1.-Flank)*Rise;
+            const double Scale=FMath::Sqrt(FMath::Lerp(1.,double(Edge.Head),Flank));
+            V D=Bend.Flight(A,Side,x,Time,Bend.Fraction(x,S,A),Scale,.5*Pool.Gravity*Time*Time+Lower);
+            D.Z+=A.MeetRise(A.Age,Shed,x);
+            if(ParcelReturned(A,Pool.Gravity,Time,D.Z)) continue;
+            const V Parcel=Base+D;
+            const int Cell=Pool.CellAt(Parcel);
+            if(Pool.RunoutFraction(Cell)>0.f&&Parcel.Z>Pool.SurfaceZ(Parcel-Pool.Origin,Cell)) return true;
+        }
+    }
+    return false;
+}
 
 // The tip can be either the rising or the descending parcel. Follow
 // only its lane through the detached rows. Both streams see the same
@@ -1558,6 +1673,23 @@ void FFlood::DrawCrowns()
         const double Travel=(.29*Speed+.34*Wave.Speed)*t;
         const int Centre=CellAt(Origin+Base);
         const double Height=SurfaceZ(Base,Centre);
+        // A loaded rim follows the local water even when the centre
+        // is deep in the impact hollow. Require overlapping open columns
+        // along each spoke, including both neighbours across a corner.
+        const bool Contact=!Wave.Upstream.IsZero();
+        const int RootCell=Contact&&RunoutFraction(Centre)>0.f?Centre:INDEX_NONE;
+        auto SharesWater=[this](int From,int To) {
+            const int DX=To%N-From%N,DY=To/N-From/N;
+            if(FMath::Abs(DX)>1||FMath::Abs(DY)>1||RunoutFraction(To)<=0.f) return false;
+            float Bottom=FMath::Max(Bed[From],Bed[To]);
+            float Top=FMath::Min(Bed[From]+H[From],Bed[To]+H[To]);
+            if(DX&&DY) for(int Neighbour:{From+DX,To-DX}) {
+                if(RunoutFraction(Neighbour)<=0.f) return false;
+                Bottom=FMath::Max(Bottom,Bed[Neighbour]);
+                Top=FMath::Min(Top,Bed[Neighbour]+H[Neighbour]);
+            }
+            return Bottom<Top;
+        };
         const double Free=Wave.ReleasedTips&&t>0.?FMath::Max(0.,1.-Wave.PinchTime(Gravity)/t):0.;
         for(int x=0;x<Spokes;x++) {
             const double Phi=x*(2.*PI/Spokes);
@@ -1585,7 +1717,7 @@ void FFlood::DrawCrowns()
             const double Return=FMath::Max(.001,2.*Speed*Lip.Height/Gravity);
             const double Drain=FMath::SmoothStep(.49,1.,t/Return);
             const double Foam=FMath::SmoothStep(.14,3.8,Crest)*(.43+.57*Lip.Jet)*(1.-.49*Drain);
-            const bool Contact=!Wave.Upstream.IsZero();
+            int PreviousCell=RootCell;
             double RootLevel=Height;
             bool Connected=true;
             for(int y=0;y<Rows;y++) {
@@ -1594,9 +1726,13 @@ void FFlood::DrawCrowns()
                 const V Pt=Base+Out*Span;
                 const int Cell=CellAt(Origin+Pt);
                 const int Id=(k*Rows+y)*Spokes+x;
-                const bool Wet=Connected&&Cell>=0&&H[Cell]>=.12;
+                bool Wet=Connected&&Cell>=0&&H[Cell]>=.12;
+                if(Wet&&PreviousCell!=INDEX_NONE&&Cell!=PreviousCell) {
+                    Wet=SharesWater(PreviousCell,Cell);
+                    PreviousCell=Cell;
+                }
                 const double Surface=Wet?SurfaceZ(Pt,Cell):Height;
-                if(!Wet||FMath::Abs((Contact?Surface:Bed[Cell]+H[Cell])-Height)>20.) {
+                if(!Wet||(PreviousCell==INDEX_NONE&&FMath::Abs((Contact?Surface:Bed[Cell]+H[Cell])-Height)>20.)) {
                     if(Contact) Connected=false;
                     Vert[Id]=Pt+Up*Height;
                     continue;
@@ -1843,14 +1979,8 @@ void FFlood::DrawBreakers(const V& Eye)
                 if(Slit) {
                     D=SlitTravel(A,Gravity,Time,S*A.HalfHeight,SpeedRatio,Side,Wing,Ridge);
                 } else {
-                    // Each row starts at the width sampled by the inlet and
-                    // UV0. Apply the corrugation to its lateral flight, not
-                    // to the source. Keep the same terminal fan inside the
-                    // 1.72 half-width checked by ClearCrestRun.
-                    const double EndSpan=Bend.EndSpan(x);
-                    const double Span=A.HalfWidth*S*FMath::Lerp(1.,EndSpan,FMath::Min(1.,Time/A.Life));
-                    D=Side*Span+A.Throw*(Time*FMath::Sqrt(Fraction));
-                    D.Z=D.Z*RiseScale[x]-(.5*Gravity*Time*Time+Lower)+Deflection;
+                    D=Bend.Flight(A,Side,x,Time,Fraction,RiseScale[x],.5*Gravity*Time*Time+Lower);
+                    D.Z+=Deflection;
                 }
                 V Pt=Base+D-Origin;
                 // An ejected sheet loses its liquid connection as it

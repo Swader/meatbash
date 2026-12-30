@@ -922,6 +922,21 @@ void FStreet::RefreshPassage(V Direction)
 {
     auto Next=FindPassage(Player,Direction,Passage.Heading);
     const double R=Player.Radius();
+    // The survey samples standing room beyond a full crawl stroke.
+    // On the last short approach, recheck the original tread, the
+    // shoulder clearance and the same upright stride before losing it.
+    if(!Next.RoomHere&&!Next.RoomAhead&&Passage.RoomAhead&&Passage.CrawlTurn.IsZero()&&
+       (Passage.Intent|Direction)>.99&&Passage.CanRedraw(*this)&&Passage.CrawlPoint(*this).IsSet()) {
+        const V To=Passage.Waypoint()-Next.From;
+        Next.Heading=Dir(To);
+        Next.Reach=To.Size2D();
+        Next.Elevation=To.Z;
+        Next.RoomAhead=true;
+        Next.StandStep=Passage.StandStep;
+        Next.Intent=Passage.Intent;
+        Next.ThroughCrawl=false;
+        Next.CrawlTurn=V::ZeroVector;
+    }
     if(!Next.RoomHere&&!Next.ShowLane(R)&&Next.Reach>1.16*R&&Next.Elevation==0.&&
        Passage.ShowLane(R)&&!Passage.RoomHere&&!Passage.RoomAhead&&!Passage.ThroughCrawl&&
        Passage.Elevation==0.&&(Passage.Intent|Direction)>.99&&(Passage.Heading|Next.Heading)>.98) {

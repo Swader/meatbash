@@ -9977,6 +9977,100 @@ void FStreet::Verify(bool Write)
                     TEXT("A bead leaving a crown on either slope keeps its measured offset from the same visible finger at release"));
             }
         }
+        // A broad impact (29.07 cm radius, 20.73 cm lift) spans more than
+        // 20 cm of a continuous water slope. Keep the same pinched rim
+        // and compare against a flat copy at release and 5/7 ticks at 24 Hz.
+        for(int RimSign:{-1,1}) for(int RimCase:{0,1,2,3,4}) {
+            constexpr int Spokes=2*FFlood::FRing::TipCount;
+            constexpr float DiskCm=29.07f,HeadCm=20.73f,DepthCm=2.f*DiskCm/.48f;
+            const double Grade=.48*RimSign;
+            // The controls put a second pool above the first, dry
+            // ground, a free drop, or a closed gate at the same level.
+            const bool Bank=RimCase==1,DryBeyond=RimCase==2,DropOnly=RimCase==3;
+            auto WideRim=MakeUnique<FFlood>();
+            WideRim->Sheet=Shower.Sheet;
+            WideRim->Mist=Shower.Mist;
+            WideRim->H.Init(DepthCm,FFlood::Cells);
+            WideRim->Bed.Init(0.f,FFlood::Cells);
+            WideRim->Aperture.Init(1.f,FFlood::Cells);
+            WideRim->Qx=WideRim->Qy=WideRim->Bed;
+            WideRim->MeshBounds=FIntRect(0,0,5,5);
+            WideRim->Colors.Init(FColor::White,25);
+            auto RimLayout=[&](bool FlatRim) {
+                WideRim->P.Reset();
+                for(int j=-2;j<=2;++j) {
+                    WideRim->MeshX.Sample[FFlood::N/2+j]=WideRim->MeshY.Sample[FFlood::N/2+j]=j+2;
+                    for(int i=-2;i<=2;++i) {
+                        const int Lane=FFlood::Source+i+j*FFlood::N;
+                        const bool Outer=!FlatRim&&i!=0;
+                        WideRim->Bed[Lane]=Outer&&Bank?DepthCm+12.f:0.f;
+                        WideRim->H[Lane]=Outer&&DryBeyond?0.f:DepthCm;
+                        WideRim->Aperture[Lane]=Outer&&RimCase==4?0.f:1.f;
+                        if(!FlatRim&&(RimCase==0||DropOnly)) {
+                            WideRim->H[Lane]+=float(i*FFlood::Width*Grade);
+                            WideRim->P.Emplace(i*FFlood::Width,j*FFlood::Width,WideRim->H[Lane]);
+                        }
+                    }
+                }
+            };
+            WideRim->Rings.Add({V::ZeroVector,V::ZeroVector,0.f,DiskCm,.49f*HeadCm,
+                FMath::Sqrt(WideRim->Gravity*DepthCm),FMath::Sqrt(2.f*WideRim->Gravity*HeadCm),
+                DropOnly?V::ZeroVector:V::ForwardVector*RimSign});
+            if(!DropOnly) WideRim->Rings[0].BeamAspect=2.;
+            RimLayout(false);
+            const float Pinch=float(WideRim->Rings[0].PinchTime(WideRim->Gravity)+.000001);
+            WideRim->Rings[0].Age=Pinch;
+            WideRim->Whitewater(*this,1.f/60);
+            auto& Broad=WideRim->Rings[0];
+            const auto Emitted=Broad.ReleasedTips;
+            for(float AtTime:{Pinch,5.f/24,7.f/24}) {
+                if(RimCase&&AtTime!=5.f/24) continue;
+                Broad.Age=AtTime;
+                RimLayout(true);
+                WideRim->DrawCrowns();
+                const auto* FlatRim=WideRim->Sheet->GetProcMeshSection(4);
+                TArray<FProcMeshVertex> BaseRim;
+                if(FlatRim&&FlatRim->bSectionVisible&&FlatRim->ProcVertexBuffer.Num()>=CrownPoints)
+                    BaseRim.Append(FlatRim->ProcVertexBuffer.GetData(),CrownPoints);
+                RimLayout(false);
+                const double Stored=WideRim->Volume();
+                WideRim->DrawCrowns();
+                const auto* Rolling=WideRim->Sheet->GetProcMeshSection(4);
+                int Witness=0,Missing=0,Leak=0,NearTips=0;
+                double DriftCm=0.;
+                if(Rolling&&Rolling->bSectionVisible&&Rolling->ProcVertexBuffer.Num()>=CrownPoints&&BaseRim.Num()==CrownPoints)
+                    for(int x=0;x<Spokes;++x) {
+                        const int Id=CrownPoints-Spokes+x;
+                        const auto& Free=BaseRim[Id];
+                        if(!Free.Color.A) continue;
+                        const auto& Seen=Rolling->ProcVertexBuffer[Id];
+                        if(RimCase) {
+                            if(FMath::Abs(Free.Position.X)<=.5*FFlood::Width) {
+                                NearTips+=Seen.Color.A==Free.Color.A;
+                                continue;
+                            }
+                            ++Witness;
+                            Leak+=Seen.Color.A!=0;
+                            continue;
+                        }
+                        // A surviving tip leaves its root then comes back
+                        // to the column beneath it. Recover the return time
+                        // from the flat tip height above its 0.82 cm seat.
+                        const double Arc=Free.Position.Z-DepthCm-.82;
+                        const double ReturnTime=AtTime+2.*Arc/(WideRim->Gravity*AtTime);
+                        const double Drain=FMath::SmoothStep(.49,1.,AtTime/ReturnTime);
+                        const V Expected=Free.Position+Up*(Grade*FMath::Lerp(BaseRim[x].Position.X,Free.Position.X,Drain));
+                        if(Expected.Z<=DepthCm+Grade*Expected.X) continue;
+                        ++Witness;
+                        Missing+=Seen.Color.A!=Free.Color.A;
+                        DriftCm=FMath::Max(DriftCm,V::Dist(Seen.Position,Expected));
+                    }
+                UE_LOG(LogTemp,Display,TEXT("Crown slope %d case %d time %.5f tips %d lost %d gap %.4f leak %d"),
+                    RimSign,RimCase,AtTime,Witness,Missing,DriftCm,Leak);
+                Require(Witness>0&&!Missing&&!Leak&&DriftCm<.01&&WideRim->Volume()==Stored&&Broad.ReleasedTips==Emitted&&
+                    (RimCase?NearTips>0:Emitted!=0),TEXT("A loaded splash follows continuous water through return without bridging a bank, dry exit or separate drop"));
+            }
+        }
         // Raise the fall speed at the same beam, feed and impact point.
         // Once the two pressure waves are slope limited, only the part
         // of the normal impulse they could not carry can turn upward.
@@ -19169,6 +19263,70 @@ void FStreet::Verify(bool Write)
                         if(Member) Member->DestroyComponent();
                     ShuttleRig.Body->DestroyComponent();
                 }
+            }
+            // Same late return at the two measured pelvis heights.
+            // A free heel is still closing on the road. Its knee can
+            // follow the rising socket along the stroke without moving
+            // the ankle sideways or extending the lower link.
+            for(double CourseSign:{1.,-1.}) {
+                constexpr float CourseDt=1.f/24;
+                const V CourseStep=V(-10.57,10.62,0.)*CourseSign;
+                V CourseAnkle[2],CourseKnee[2],CoursePrint[2];
+                bool CourseReady=true,CourseRoad=true,CourseFree=true;
+                for(int Higher=0;Higher<2;Higher++) {
+                    auto CourseRig=MakeUnique<FStreet>(Pawn);
+                    CourseRig->Tune=Tune;
+                    CourseRig->Invasion=Invasion;
+                    CourseRig->Materials=Materials;
+                    auto& RunnerLeg=CourseRig->Player;
+                    RunnerLeg.Mass=100.f;
+                    RunnerLeg.Facing=Rot(0.,-35.83,0.).Vector();
+                    const V CourseOrigin=DeckTop+Up*(Higher?104.61:101.84);
+                    // Spawn initializes the ankles at the core. Give them a
+                    // common standing print before raising the hips. Starting
+                    // at full rebound would spend this step on free descent.
+                    Spawn(RunnerLeg,DeckTop+Up*RunnerLeg.FreeRadius(),0);
+                    CourseRig->Scans.Add(RunnerLeg.Anatomy,LoadScan(RunnerLeg.Anatomy));
+                    const auto& CourseScan=LoadScan(RunnerLeg.Anatomy)[0];
+                    CourseRig->Animate(RunnerLeg,CourseDt);
+                    RunnerLeg.Body->SetWorldLocation(CourseOrigin,false,nullptr,ETeleportType::TeleportPhysics);
+                    CourseRig->Animate(RunnerLeg,CourseDt);
+                    auto& CourseHeel=RunnerLeg.Pads[2];
+                    CoursePrint[Higher]=RunnerLeg.Feet[8];
+                    CourseReady&=CourseHeel.Support.Get()==BearingDeck&&(RunnerLeg.SupportMask&(1<<8));
+                    CourseHeel.Release=CoursePrint[Higher];
+                    CourseHeel.StartStep(2);
+                    RunnerLeg.Phase=float(10.1848-4.*CourseStep.Size()/RunnerLeg.Radius());
+                    RunnerLeg.LandingBend=.0497;
+                    RunnerLeg.LandingRate=-.4633;
+                    RunnerLeg.LastSpeed=CourseStep/CourseDt;
+                    for(int Tick=1;Tick<=4;++Tick) {
+                        RunnerLeg.Body->SetWorldLocation(CourseOrigin+CourseStep*Tick,false,nullptr,ETeleportType::TeleportPhysics);
+                        RunnerLeg.Body->SetPhysicsLinearVelocity(CourseStep/CourseDt);
+                        if(Tick==4) CourseRoad&=!RunnerLeg.Plants.IsEmpty();
+                        CourseRig->Animate(RunnerLeg,CourseDt,CourseDt);
+                    }
+                    const auto& CoursePaw=CourseRig->Strand.Paws[2];
+                    CourseAnkle[Higher]=CoursePaw.Ankle;
+                    CourseKnee[Higher]=CoursePaw.Hinge;
+                    const double CourseCalf=V::Distance(CourseScan.Knees[2],CourseScan.Pads[2])*RunnerLeg.FreeRadius();
+                    CourseFree&=CourseHeel.StepTime>0.f&&CourseHeel.StepTime<CourseDt&&CourseHeel.CatchShift.IsZero()&&
+                        !CourseHeel.Support.IsValid()&&!(RunnerLeg.SupportMask&(1<<8))&&
+                        CoursePaw.Ankle.Equals(RunnerLeg.Feet[8],.01)&&FMath::Abs(CoursePaw.Ankle.Z-CoursePrint[Higher].Z)<1.4&&
+                        FMath::Abs(V::Distance(CoursePaw.Ankle,CoursePaw.Hinge)-CourseCalf)<.01;
+                    for(auto* Member:{RunnerLeg.Hide,RunnerLeg.Legs,RunnerLeg.Ribbons,RunnerLeg.Tendon,RunnerLeg.Fibres})
+                        if(Member) Member->DestroyComponent();
+                    RunnerLeg.Body->DestroyComponent();
+                }
+                const V CourseLift=CourseKnee[1]-CourseKnee[0];
+                const double CourseAlong=-(CourseLift|CourseStep.GetSafeNormal());
+                const double CourseDrift=V::Distance(CourseAnkle[0],CourseAnkle[1]);
+                UE_LOG(LogTemp,Display,TEXT("Hip course %.0f ready %d road %d free %d print %.4f ankle %.4f knee %s rise %.4f along %.4f cm"),
+                    CourseSign,int(CourseReady),int(CourseRoad),int(CourseFree),V::Distance(CoursePrint[0],CoursePrint[1]),CourseDrift,
+                    *(CourseKnee[0]-DeckTop).ToCompactString(),CourseLift.Z,CourseAlong);
+                Require(CourseReady&&CourseRoad&&CourseFree&&CoursePrint[0].Equals(CoursePrint[1],.01)&&CourseDrift<.01&&
+                    CourseLift.Z>.01&&CourseAlong>.01,
+                    TEXT("At the same free ankle the rising pelvis carries the knee along the signed recovery stroke"));
             }
             // A crosswise landing can carry the hip past the free
             // foot's spread limit while the other heel is in flight.
@@ -37526,6 +37684,58 @@ void FStreet::Verify(bool Write)
                     Player.Pos().Equals(AirborneRoot,.01)&&Player.Radius()==Slim,
                     TEXT("An exit needs a supported stride and room for both shoulders at the actual tread"));
                 Remove(LowRim);
+                {
+                    // A low aisle crosses a slot just wide enough to stand and
+                    // take one step to the right. The belly fits throughout.
+                    TGuardValue<FPassage> SlotRoute(Passage,FPassage{});
+                    TGuardValue<double> SlotClock(FeelAgain,0.);
+                    TArray<UPrimitiveComponent*> SlotPieces;
+                    auto SlotBlock=[&](V Lo,V Hi) {
+                        auto PieceOfSlot=Pedestal;
+                        PieceOfSlot.Center=PassageBase+(Hi+Lo)*(.5*Slim);
+                        PieceOfSlot.Size=(Hi-Lo)*Slim;
+                        SlotPieces.Add(Add(PieceOfSlot));
+                    };
+                    SlotBlock(V(-10.,-2.53,2.44),V(-.15,4.66,3.44));
+                    SlotBlock(V(4.86,-2.53,2.44),V(10.,4.66,3.44));
+                    SlotBlock(V(-10.,-10.,2.44),V(10.,-2.53,3.44));
+                    SlotBlock(V(-10.,4.66,2.44),V(10.,10.,3.44));
+                    const V SlotEntry=PassageBase+Up*Slim;
+                    auto AtSlot=[&](V At) { Player.Body->SetWorldLocation(At,false,nullptr,ETeleportType::TeleportPhysics); };
+                    AtSlot(SlotEntry);
+                    RefreshPassage(V::ForwardVector);
+                    const auto SlotSurvey=Passage;
+                    const V SlotTip=SlotSurvey.Waypoint();
+                    const bool SlotKnown=!SlotSurvey.RoomHere&&SlotSurvey.RoomAhead&&SlotSurvey.Heading.X>.99&&
+                        SlotSurvey.CrawlTurn.IsZero()&&SlotSurvey.StandStep.Y>0.&&SlotSurvey.CrawlPoint(*this).IsSet();
+                    AtSlot(SlotTip);
+                    const bool CanUnfold=CanRise();
+                    AtSlot(SlotEntry+V::ForwardVector*(1.07*Slim));
+                    const double SlotLeft=V::Dist(Player.Pos(),SlotTip)/Slim;
+                    const bool SlotStillClear=!SlotSurvey.Covers(Player.Pos(),Slim)&&!CanRise()&&
+                        SlotSurvey.CanRedraw(*this)&&SlotSurvey.CrawlPoint(*this).IsSet();
+                    auto FollowsSlot=[&](V SlotCourse) {
+                        Passage=SlotSurvey;
+                        RefreshPassage(SlotCourse);
+                        return Passage.RoomAhead&&Passage.CrawlTurn.IsZero()&&Passage.Waypoint().Equals(SlotTip,.1)&&
+                            Passage.StandStep.Equals(SlotSurvey.StandStep,.1)&&Passage.CrawlPoint(*this).IsSet();
+                    };
+                    const bool KeptSlot=FollowsSlot(V::ForwardVector);
+                    const bool LeftSlot=!FollowsSlot(-V::ForwardVector);
+                    // The rear slab advances above the belly but removes the
+                    // standing clearance. The old crawl ray alone still fits.
+                    auto* SlotRoof=SlotPieces[0];
+                    SlotRoof->SetWorldLocation(SlotRoof->GetComponentLocation()+V::ForwardVector*Slim,false,nullptr,ETeleportType::TeleportPhysics);
+                    const bool ShutSlot=!Trace(Player.Pos(),SlotTip,Slim-.12,Player.Body).bBlockingHit&&
+                        !SlotSurvey.CanRedraw(*this)&&!FollowsSlot(V::ForwardVector);
+                    UE_LOG(LogTemp,Display,TEXT("Pocket carry start %.3f left %.3f course %.1f known %d rise %d clear %d kept %d reversed %d shut %d"),
+                        SlotSurvey.Reach/Slim,SlotLeft,SlotSurvey.Heading.Rotation().Yaw,int(SlotKnown),int(CanUnfold),
+                        int(SlotStillClear),int(KeptSlot),int(LeftSlot),int(ShutSlot));
+                    Require(SlotKnown&&CanUnfold&&SlotStillClear&&SlotLeft>1.16&&SlotLeft<1.57&&KeptSlot&&LeftSlot&&ShutSlot,
+                        TEXT("A short approach keeps a verified standing step across a rescan until the player turns or the slab closes"));
+                    AtSlot(AirborneRoot);
+                    for(auto* SlotPart:SlotPieces) Remove(SlotPart);
+                }
                 Remove(Walkway);
                 // The lane runs beyond a broken slab. The open air is
                 // longer than the actual tread under the low ceiling.
@@ -38287,6 +38497,38 @@ void FStreet::Verify(bool Write)
                                Hint.Contains(BendSide>0?TEXT("W + A TO CRAWL"):TEXT("W + D TO CRAWL"))&&
                                Marker->Equals(KeyTip,.05)&&!Trace(Drift,KeyTip,Slim-.12,Player.Body).bBlockingHit) ++WithKey;
                             Time+=1.f/24;
+                        }
+                        // A low aisle can be open while the camera looks through a cabinet.
+                        // The side wall stays behind the cut. The ray is oblique to the eye.
+                        {
+                            StreetLens::FCrawlGuide ScreenLane=LiveLane;
+                            TOptional<V> ScreenMark;
+                            const auto BeforeScreen=ScreenLane.Read(*this,ScreenMark);
+                            FMinimalViewInfo CrawlEye;
+                            CrawlEye.Location=KeyTip+V(-3.,-4.*BendSide,0.)*Slim;
+                            CrawlEye.Rotation=Rot(0.,90.*BendSide,0.);
+                            CrawlEye.FOV=90.f;
+                            CrawlEye.PerspectiveNearClipPlane=2.15*Slim;
+                            const V CutStart=FMath::Lerp(CrawlEye.Location,KeyTip,2.15/4.);
+                            auto MarksLane=[&]() {return ScreenMark.IsSet()&&StreetLens::CrawlMark(*this,CrawlEye,*ScreenMark);};
+                            const bool AtCut=Trace(CrawlEye.Location,KeyTip,0.,Player.Body).bBlockingHit&&
+                                !Trace(CutStart,KeyTip,0.,Player.Body).bBlockingHit&&MarksLane();
+                            AddFoldWall(V(1.9,-1.4,.4),V(2.6,-1.18,1.6));
+                            const auto BehindScreen=ScreenLane.Read(*this,ScreenMark);
+                            const bool OpenStroke=ScreenMark.IsSet()&&ScreenMark->Equals(KeyTip,.05)&&
+                                !Trace(Player.Pos(),KeyTip,Slim-.12,Player.Body).bBlockingHit&&BeforeScreen==BehindScreen&&
+                                BehindScreen.Contains(BendSide>0?TEXT("W + A TO CRAWL"):TEXT("W + D TO CRAWL"));
+                            const bool CrossesPanel=Trace(CutStart,KeyTip,0.,Player.Body).GetComponent()==BendBodies.Last();
+                            const bool BehindPanel=MarksLane();
+                            CrawlEye.PerspectiveNearClipPlane=2.62*Slim;
+                            const bool ClearedPanel=MarksLane();
+                            CrawlEye.PerspectiveNearClipPlane=4.05*Slim;
+                            const bool BehindCut=MarksLane();
+                            Remove(BendBodies.Pop());
+                            UE_LOG(LogTemp,Display,TEXT("Crawl screen %d wall cut %d keys %d panel hit %d arrow %d restored %d clipped %d"),
+                                BendSide,int(AtCut),int(OpenStroke),int(CrossesPanel),int(BehindPanel),int(ClearedPanel),int(BehindCut));
+                            Require(AtCut&&OpenStroke&&CrossesPanel&&!BehindPanel&&ClearedPanel&&!BehindCut,
+                                TEXT("A foreground panel hides the crawl arrow while the supported key stroke stays available"));
                         }
                         AddFoldWall(V(2.5,1.2,0.),V(4.4,1.56,2.4));
                         const auto SideHint=LiveLane.Read(*this,Marker);
@@ -44385,6 +44627,47 @@ void FStreet::Verify(bool Write)
                         TEXT("A turn past a stocked case keeps the clear guide without a cut through the tray or a change of aim"));
                 }
                 FridgeRig->Remove(AisleRack);
+
+                // Continue across the gap to the next cold case. The tray
+                // clips the requested step, then the shorter slide grazes
+                // the can above it. A clear step can follow the body.
+                AisleCase.Center=AisleAt(2031.,2482.,132.);
+                AisleCase.Size.Y=292.00037;
+                FDisplay GrazeStock;
+                GrazeStock.Items.Add({V(45.,-120.7*FridgeSide,-109.175),V(12.,12.,21.65),FVector2D(.45,.64),1});
+                auto* GrazeRack=FridgeRig->Add(AisleCase,V::ZeroVector,V::ZeroVector,&GrazeStock);
+                const V GrazeCore=AisleAt(1958.78,2324.19,101.59),GrazeOld=AisleAt(1960.27,2324.02,100.96);
+                const V GrazeEye=AisleAt(1869.45,2421.35,28.54),GrazeEdge=AisleAt(1893.24,2423.89,37.65);
+                const Rot GrazeBefore(9.847,FridgeYaw+56.989*FridgeSide,0.),GrazePan(9.847,FridgeYaw+50.780*FridgeSide,0.);
+                const V GrazeCarry=GrazeCore+GrazePan.RotateVector(GrazeBefore.UnrotateVector(GrazeEye-GrazeOld));
+                const double GrazeBack=536.+3.6*V::Dist2D(GrazeOld,GrazeCore);
+                FridgeBody->SetWorldLocation(GrazeCore,false,nullptr,ETeleportType::TeleportPhysics);
+                auto GrazePass=[&](V At) {
+                    FHitResult GrazeHit;
+                    return V::Distance(GrazeCarry,At)<=StreetLens::OrbitStep(88.,FridgeDt)+.01&&
+                        FMath::PointDistToSegment(GrazeCore,GrazeEye,At)>=88.&&
+                        !World->SweepSingleByChannel(GrazeHit,GrazeEye,At,FQuat::Identity,ECC_Camera,FridgeProbe,FridgeRays)&&
+                        !World->OverlapBlockingTestByChannel(At,FQuat::Identity,ECC_Camera,FridgeProbe,FridgeRays);
+                };
+                FHitResult GrazeTray,GrazeLabel,GrazeSight;
+                World->SweepSingleByChannel(GrazeTray,GrazeEye,AisleAt(1920.70,2427.63,30.01),FQuat::Identity,ECC_Camera,FridgeProbe,FridgeRays);
+                World->SweepSingleByChannel(GrazeLabel,GrazeEye,GrazeEdge,FQuat::Identity,ECC_Camera,FridgeProbe,FridgeRays);
+                const V GrazeLane=GrazeEye+(GrazeCore-GrazeOld);
+                const bool GrazeReady=GrazeTray.IsValidBlockingHit()&&GrazeTray.GetComponent()==GrazeRack&&
+                    GrazeLabel.IsValidBlockingHit()&&GrazeLabel.GetComponent()==FridgeRig->Displays.FindChecked(GrazeRack).MeshBody&&
+                    World->OverlapBlockingTestByChannel(GrazeEdge,FQuat::Identity,ECC_Camera,FridgeProbe,FridgeRays)&&
+                    GrazePass(GrazeLane)&&!World->SweepSingleByChannel(GrazeSight,StreetLens::Shoulder(GrazeCore,88.),GrazeLane,
+                        FQuat::Identity,ECC_Camera,FridgeProbe,FridgeRays);
+                FridgeRig->Camera=GrazeEye;FridgeRig->Lens=GrazeBefore;FridgeRig->View=GrazePan;
+                FridgeRig->ArmFraction=V::Distance(GrazeEye,GrazeOld)/GrazeBack;
+                FridgeRig->OrbitCamera(FridgeDt,GrazeBack,GrazeCore-GrazeOld);
+                const bool GrazeClear=GrazePass(FridgeRig->Camera);
+                UE_LOG(LogTemp,Display,TEXT("Aisle graze %.0f ready %d tray %.4f stock %.4f fast %d clear %d eye %s"),FridgeSide,
+                    int(GrazeReady),GrazeTray.Distance,GrazeLabel.Time,int(!FridgeChord(GrazeEye,GrazeEdge)),int(GrazeClear),
+                    *(FridgeRig->Camera-AisleAt(0.,0.,0.)).ToCompactString());
+                Require(GrazeReady&&GrazeClear&&FridgeRig->Lens.Equals(GrazePan,.001)&&FridgeRig->View.Equals(GrazePan,.001),
+                    TEXT("Sliding along the tray keeps the camera outside the label on a reachable pan"));
+                FridgeRig->Remove(GrazeRack);
             }
             for(auto* FridgePiece:FridgePieces) FridgePiece->DestroyComponent();
             FridgeBody->DestroyComponent();
@@ -49636,6 +49919,84 @@ void FStreet::Verify(bool Write)
                 }
                 Require(FringeClipped&&FringeClear&&FringeRoom>=0.&&FringeSafe&&FringeLeft>=0.,
                     TEXT("The lock recovers both vertical core rims when three clear steps fit under the canopy"));
+                // Reconstructed from the mast, lock mark and measured boom
+                // at f322. With the rival backing up, the carried eye can
+                // pass the requested range even as the bodies slow down.
+                {
+                    struct FAwnDrift { V Root,Other; double Range; };
+                    const FAwnDrift AwnDrift[]={
+                        {{1396.70,725.50,97.59},{1416.35,273.25,100.42},519.30},
+                        {{1396.62,726.00,97.58},{1416.25,272.82,100.42},519.36},
+                        {{1396.53,726.53,97.58},{1416.16,272.41,100.43},519.47},
+                        {{1396.44,727.08,97.58},{1416.14,271.92,100.45},519.54},
+                        {{1396.34,727.66,97.58},{1416.23,271.33,100.46},519.65},
+                        {{1396.26,727.89,97.59},{1416.36,270.71,100.48},518.45},
+                        {{1396.20,727.54,97.61},{1416.46,270.15,100.49},518.84},
+                        {{1396.16,726.59,97.64},{1416.46,269.72,100.49},520.90},
+                        {{1396.15,725.17,97.52},{1416.40,269.39,100.49},522.53}};
+                    TGuardValue<bool> DriftCover(AwnRig->CoverRun,true);
+                    TGuardValue<int> DriftFrame(AwnRig->Frame,322);
+                    TGuardValue<float> DriftMass(AwnRig->Rival.Mass,126.f);
+                    const double DriftRadius=AwnRig->Rival.Radius();
+                    AwnRig->Rival.Body->SetSphereRadius(AwnRig->Rival.FreeRadius());
+                    AwnRig->Camera=AwnBase+V(1261.,611.,593.14);
+                    AwnRig->Lens=Rot(-76.,272.497,0.);
+                    AwnRig->OrbitTrim=60.;
+                    AwnRig->ArmFraction=1.;
+                    const V DriftPark=AwnBase+V(1267.,596.,582.);
+                    V DriftLast=AwnRig->Camera;
+                    int DriftSign=0,DriftRun=0,DriftPeak=0;
+                    bool DriftLane=true,DriftSafe=true;
+                    for(int t=1;t<UE_ARRAY_COUNT(AwnDrift);++t) {
+                        const auto& DriftMark=AwnDrift[t];
+                        const V DriftRoot=AwnBase+DriftMark.Root,DriftOther=AwnBase+DriftMark.Other;
+                        const V DriftStep=DriftMark.Root-AwnDrift[t-1].Root;
+                        const Rot DriftAim(-16.,(DriftOther-DriftRoot).Rotation().Yaw,0.);
+                        AwnRig->Frame=322+t;
+                        AwnRig->Player.Body->SetWorldLocation(DriftRoot,false,nullptr,ETeleportType::TeleportPhysics);
+                        AwnRig->Rival.Body->SetWorldLocation(DriftOther,false,nullptr,ETeleportType::TeleportPhysics);
+                        AwnRig->Player.Facing=Dir(DriftAim.Vector());
+                        AwnRig->Player.Hide->SetWorldLocationAndRotation(DriftRoot-Up*(AwnR*.97),AwnRig->Player.Facing.Rotation());
+                        AwnRig->View=DriftAim;
+                        AwnRig->LockBearing=DriftAim.Yaw;
+                        auto DriftOpen=[&](V FromDrift,V ToDrift,Rot LookDrift,bool Rims) {
+                            if(V::Dist(FromDrift+DriftStep,ToDrift)>AwnStep+.01||
+                               World->SweepTestByChannel(FromDrift,ToDrift,FQuat::Identity,ECC_Camera,AwnBall,AwnRay)||
+                               World->OverlapBlockingTestByChannel(ToDrift,FQuat::Identity,ECC_Camera,AwnBall,AwnRay)) return false;
+                            const V DriftLocal=LookDrift.UnrotateVector(DriftRoot-ToDrift);
+                            const double DriftGate=FMath::Tan(FMath::DegreesToRadians(.5*StreetLens::OrbitFOV(DriftLocal,AwnR)));
+                            for(V DriftSubject:{DriftRoot,DriftOther}) {
+                                const V DriftRay=LookDrift.UnrotateVector(DriftSubject-ToDrift);
+                                const double DriftWidth=Rims?(DriftSubject==DriftRoot?AwnR:AwnRig->Rival.Radius()):0.;
+                                for(double DriftSlope:{DriftGate,DriftGate/StreetLens::Aspect}) {
+                                    const double DriftEdge=DriftSlope==DriftGate?DriftRay.Y:DriftRay.Z;
+                                    if(DriftSlope*DriftRay.X-FMath::Abs(DriftEdge)<DriftWidth*FMath::Sqrt(1.+DriftSlope*DriftSlope)) return false;
+                                }
+                                if(World->LineTraceTestByChannel(ToDrift,DriftSubject,ECC_Visibility,AwnRay)) return false;
+                            }
+                            return true;
+                        };
+                        DriftLane&=DriftOpen(DriftLast,DriftPark,Rot(-76.,DriftAim.Yaw,0.),true)&&
+                            !World->SweepTestByChannel(DriftRoot-Up*(.49*AwnR),DriftPark,FQuat::Identity,ECC_Camera,AwnSight,AwnRay);
+                        DriftLast=DriftPark;
+                        const V DriftBefore=AwnRig->Camera;
+                        AwnRig->OrbitCamera(AwnDt,DriftMark.Range,DriftStep);
+                        DriftSafe&=DriftOpen(DriftBefore,AwnRig->Camera,AwnRig->Lens,false)&&
+                            AwnRig->Targeting()&&AwnRig->View.Equals(DriftAim,.001);
+                        const double DriftBoom=V::Distance(DriftRoot,AwnRig->Camera);
+                        const double DriftDelta=DriftBoom-V::Distance(DriftRoot,DriftBefore+DriftStep);
+                        const int DriftWay=FMath::Abs(DriftDelta)>.5*StreetLens::OrbitStep(88.,AwnDt)+.01?(DriftDelta>0.?1:-1):0;
+                        DriftRun=!DriftWay?0:DriftWay==-DriftSign?DriftRun+1:1;
+                        DriftPeak=FMath::Max(DriftRun,DriftPeak);
+                        DriftSign=DriftWay;
+                        UE_LOG(LogTemp,Display,TEXT("Awning drift %d lane %d safe %d requested %.2f boom %.2f delta %.2f run %d eye %s"),
+                            AwnRig->Frame,int(DriftLane),int(DriftSafe),DriftMark.Range,DriftBoom,DriftDelta,DriftRun,
+                            *(AwnRig->Camera-AwnBase).ToCompactString());
+                    }
+                    AwnRig->Rival.Body->SetSphereRadius(DriftRadius);
+                    Require(DriftLane&&DriftSafe&&DriftPeak<4,
+                        TEXT("A slow retreat under the awning avoids repeated boom reversals when a clear swept view fits both bodies"));
+                }
                 AwnRig->Player.Hide->DestroyComponent();
             }
             // The mast runs between the fist and cut even while both point
@@ -49855,6 +50216,53 @@ void FStreet::Verify(bool Write)
             AwnArm->DestroyComponent();
             AwnRig->LampMasts->DestroyComponent();
             AwnShade->DestroyComponent();
+            // Hold the swept eye still at a short lock. One step clears both
+            // fighters. The next reaches the near silhouette before the aim.
+            // Reuse each published yaw as the start of the following turn.
+            AwnRig->Player.Body->SetSphereRadius(71.49f);
+            AwnRig->Rival.Body->SetSphereRadius(93.51f);
+            for(double PanSign:{-1.,1.}) for(int PanHz:{24,60,120}) {
+                const float PanDt=1.f/PanHz;
+                const V PanEye=AwnBase+V(1101.84,823.68,139.94);
+                const V PanNear=Rot(0.,-26.*PanSign,0.).Vector()*238.084-Up*45.;
+                const V PanFar(303.36,-422.65*PanSign,-40.46);
+                AwnRig->Player.Body->SetWorldLocation(PanEye+PanNear,false,nullptr,ETeleportType::TeleportPhysics);
+                AwnRig->Rival.Body->SetWorldLocation(PanEye+PanFar,false,nullptr,ETeleportType::TeleportPhysics);
+                AwnRig->Camera=PanEye;
+                AwnRig->LockBearing=(PanFar-PanNear).Rotation().Yaw;
+                AwnRig->View=Rot(-16.,AwnRig->LockBearing,0.);
+                AwnRig->Lens=Rot(-16.,-46.142*PanSign,0.);
+                const double PanRadius=AwnRig->Player.Radius();
+                const double PanStep=StreetLens::LockStep(PanNear,PanRadius,PanDt);
+                double FirstPan=0.,WorstReverse=0.,MinRim=DBL_MAX;
+                bool ReachedRim=false,PanBudget=true;
+                for(int PanTick=0;PanTick<PanHz/4;++PanTick) {
+                    const double PanPrior=AwnRig->Lens.Yaw;
+                    Rot PanRequest=AwnRig->View;
+                    PanRequest.Yaw=FMath::FixedTurn(PanPrior,PanRequest.Yaw,PanStep);
+                    const V PanTrial=PanRequest.UnrotateVector(PanNear);
+                    ReachedRim|=!StreetLens::CoreFits(PanTrial,PanRadius,StreetLens::OrbitFOV(PanTrial,PanRadius));
+                    AwnRig->Lens=StreetLens::FitLens(*AwnRig,PanRequest,PanEye,AwnRig->Player.Pos(),PanRadius,PanStep,PanDt);
+                    const double Toward=-PanSign*FMath::FindDeltaAngleDegrees(PanPrior,AwnRig->Lens.Yaw);
+                    if(!PanTick) FirstPan=Toward;
+                    PanBudget&=FMath::Abs(Toward)<=PanStep+.001;
+                    WorstReverse=FMath::Max(WorstReverse,-Toward);
+                    const V PanLocal=AwnRig->Lens.UnrotateVector(PanNear);
+                    const double PanGate=FMath::Tan(FMath::DegreesToRadians(.5*StreetLens::OrbitFOV(PanLocal,PanRadius)));
+                    for(const auto* PanActor:{&AwnRig->Player,&AwnRig->Rival}) {
+                        const V PanRay=AwnRig->Lens.UnrotateVector(PanActor->Pos()-PanEye);
+                        for(double PanSlope:{PanGate,PanGate*9./16.}) {
+                            const double PanEdge=PanSlope==PanGate?PanRay.Y:PanRay.Z;
+                            MinRim=FMath::Min(MinRim,(PanRay.X*PanSlope-FMath::Abs(PanEdge))/FMath::Sqrt(1.+PanSlope*PanSlope)-PanActor->Radius());
+                        }
+                    }
+                }
+                UE_LOG(LogTemp,Display,TEXT("Parked lock side %.0f Hz %d first %.4f limit %.4f rim %.4f reverse %.4f"),
+                    PanSign,PanHz,FirstPan,PanStep,MinRim,WorstReverse);
+                Require(AwnRig->Targeting()&&!AwnRig->Held&&ReachedRim&&FirstPan>=PanStep-.001&&PanBudget&&MinRim>=-.001,
+                    TEXT("A parked eye takes the first clear lock step and keeps both fighters inside the actual gate"));
+                Require(WorstReverse<=.001,TEXT("A steady lock against a fixed rim cannot send the lens back the way it came"));
+            }
             AwnRig->Rival.Body->DestroyComponent();
             AwnRig->Player.Body->DestroyComponent();
         }
