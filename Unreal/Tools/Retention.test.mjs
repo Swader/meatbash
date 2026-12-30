@@ -32,6 +32,7 @@ test('prune only old generated payloads and repeated captures', t=>{
     assert(file.startsWith(base+path.sep))
     for(let d=path.dirname(file);d!==base;d=path.dirname(d))dirs.add(d)
     fs.mkdirSync(path.dirname(file),{recursive:true})
+    if(name.endsWith('.log')&&text.startsWith('-Street'))text='LogInit: Command Line: '+text
     fs.writeFileSync(file,text,{flag:'wx'})
     files.push(file)
   }
@@ -95,5 +96,30 @@ test('prune only old generated payloads and repeated captures', t=>{
   }
   const crossing=collect(base,config,future).plan.filter(p=>p.file.endsWith('/Controls.mp4'))
   assert.deepEqual(crossing.map(p=>p.file),['Evidence/Living1/Crossing/Controls.mp4'])
+  // Capture route is in the Unreal command line even when every
+  // launch uses the same folder and file name.
+  function replay(n,mode,flags){
+    const p='Evidence/Windows'+n+'/'
+    add(p+mode+'.mp4',take())
+    add(p+'Package'+mode+'.log',flags)
+  }
+  for(const n of [20,21,22,23]){
+    replay(n,'Controls','-StreetControls -StreetLeap')
+    replay(n+4,'Controls',n%2?'-StreetCorner -StreetControls':'-StreetControls -StreetLimbSweep -StreetCorner')
+    replay(n+8,'Controls',n%2?'-StreetHatch -StreetSnack -StreetControls':'-StreetControls -StreetSnack -StreetHatch')
+    replay(n,'Arrival','-StreetArrival -StreetObserve=0')
+    replay(n+4,'Arrival','-StreetArrival -StreetObserve=1')
+    replay(n+8,'Arrival','-StreetArrival -StreetTuning="local mix.txt"')
+  }
+  replay(32,'Controls','-StreetControls -StreetHatch')
+  replay(33,'Controls','-StreetControlsExtra -StreetLeap')
+  replay(34,'Controls','LogInit: Command Line: -StreetCover\nLogTemp: -StreetControls -StreetLeap')
+  replay(35,'Controls','LogTemp: -StreetControls -StreetLeap')
+  const variants=collect(base,config,future).plan.filter(p=>/^Evidence\/Windows\d+\/(Controls|Arrival)\.mp4$/.test(p.file))
+  assert.deepEqual(variants.map(p=>p.file).sort(),[
+    'Evidence/Windows20/Arrival.mp4','Evidence/Windows20/Controls.mp4',
+    'Evidence/Windows24/Arrival.mp4','Evidence/Windows24/Controls.mp4',
+    'Evidence/Windows28/Controls.mp4'
+  ])
   assert.throws(()=>collect(base,{...config,builds:0},future))
 })

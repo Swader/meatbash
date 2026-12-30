@@ -140,19 +140,25 @@ export function collect(base,config,now=Date.now()){
         if(route&&!/^(Opening|Controls|Glide|Corner|Surge|Arrival|Counter|Breach|Cover|Latch|Climb|Cable|Wings|Shield|Crossing|StriderClimb|MawClimb|Leap|Hang|Flank|Kick|Traverse|Pendulum|Wet|Dry)$/.test(route))continue
         const log=[mode,'Package'+mode,mode+'Engine',file,'Package'+file].map(n=>path.join(location,n+'.log')).find(f=>fs.existsSync(f)&&fs.statSync(f).isFile())
         if(!log)continue
-        let seconds=takeSeconds[file]
+        let seconds=takeSeconds[file],variant
         const size=fs.statSync(log).size
         const fd=fs.openSync(log,'r')
         try{
           const head=Buffer.alloc(Math.min(size,65536))
           fs.readSync(fd,head,0,head.length,0)
-          const flags=head.toString()
-          if(!flags.includes('-Street'+mode))continue
-          if(mode==='Controls'&&flags.includes('-StreetCrossing'))seconds=17
+          // A single Controls.mp4 path can be the corner, leap, hatch or
+          // another route. Only trust the actual launch, never later log text.
+          const line=head.toString().match(/^LogInit: Command Line: (.*)$/m)?.[1]
+          if(!line)continue
+          const flags=line.toLowerCase().split(/\s+/).filter(a=>a.startsWith('-street'))
+          // A custom tuning file can change in place. Keep those takes.
+          if(!flags.includes('-street'+mode.toLowerCase())||flags.some(a=>a.startsWith('-streettuning')))continue
+          if(mode==='Controls'&&flags.includes('-streetcrossing'))seconds=17
+          variant=flags.filter(a=>a!=='-streetlimbsweep').sort().join(' ')
         }finally{fs.closeSync(fd)}
         const movie=completedTake(p,seconds)
         if(!movie)continue
-        const label=kind+'/'+route+'/'+file
+        const label=kind+'/'+route+'/'+file+'/'+variant
         const count=1+(slots.get(label)??0)
         slots.set(label,count)
         if(count<=limit)continue
