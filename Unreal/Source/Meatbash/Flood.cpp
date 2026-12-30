@@ -5878,7 +5878,7 @@ void FFlood::Draw(FStreet& S)
     const bool Timing=S.SurgeRun&&S.ProfileRun;
     Jet();
     const double Nozzle=Timing?FPlatformTime::Seconds():0.;
-    DrawBreakers();
+    DrawBreakers(S.Camera);
     const double BreakEnd=Timing?FPlatformTime::Seconds():0.;
     DrawFront(S);
     const double Advanced=Timing?FPlatformTime::Seconds():0.;

@@ -1998,6 +1998,7 @@ struct FStreet
     V SightAim(V From,FHitResult* SightHit=nullptr) const;
     void OrbitCamera(float Dt,double Back,V Motion);
     double ArmFraction=1.,OrbitTrim=0.;
+    TOptional<V> LastReleasePoint;
     TOptional<double> LockShoulder;
     class UDirectionalLightComponent* Sun=nullptr;
     class USkyLightComponent* Sky=nullptr;

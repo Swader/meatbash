@@ -521,13 +521,13 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
             FMath::SinCos(&Sine,&Cosine,Frequency*SkinDt);
             const double Loss=FMath::Exp(-Decay*SkinDt);
             const double C=Cosine*Loss,S=Sine*Loss/Frequency;
+            const bool CarriedPanel=PriorSpeed&&!H.HemSwing.IsZero();
             H.HemSwing.X=Position*(C+Decay*S)+Relative*S;
             H.HemSwing.Y=BeltSpeed+Relative*(C-Decay*S)-Rate*Rate*Position*S;
-            // The open rear pleat hangs free. At the sides the cloth
-            // rests on the hips until the moving seam pulls it off.
-            // A newly visible belt provides a velocity sample, but
-            // no previous swing to transmit around the hip.
-            if(PriorSpeed&&Position*H.HemSwing.X>0.) SideSwing=H.HemSwing.X;
+            // The first impulse starts at the back. Once the panel is
+            // moving, the new offset selects the free hip even if the
+            // hem crossed centre during this skin interval.
+            if(CarriedPanel) SideSwing=H.HemSwing.X;
             // The hanging panel is carried by the yoke. At steady road
             // speed the spine still moves with each loaded step. Keep
             // absolute cloth velocity, seeding it from the first interval.
@@ -3067,7 +3067,19 @@ void FStreet::People(float Dt)
             // A less forceful runner lets the forearm open on the
             // backward pass, then folds it to clear the hip.
             const V ElbowAxis=(Lift^Reach).GetSafeNormal();
-            const double Release=Free*.17*(1.-Carriage)*FMath::SmoothStep(.17,.79,-Lift.X);
+            constexpr double SwingRoom=.17;
+            double OpeningArc=SwingRoom*(1.-Carriage);
+            if(Free>0.&&Lift.X<-.17&&Cadence!=1.&&H.Stumble<=0.&&!H.Falling&&Withdraw==0.) {
+                // At the same speed a slower step gives the wrist a longer
+                // swing. Scale the shoulder-to-wrist radius inversely with
+                // cadence, within the existing range of free elbow bends.
+                const double ElbowBend=FMath::Acos(Lift|Reach);
+                const double ShapeRatio=(Upper.SizeSquared()+Lower.SizeSquared())/(2.*Upper.Size()*Lower.Size());
+                const double GoalCos=(ShapeRatio+FMath::Cos(ElbowBend-OpeningArc))/FMath::Square(Cadence)-ShapeRatio;
+                const double Arc=ElbowBend-FMath::Acos(FMath::Clamp(GoalCos,-1.,1.));
+                OpeningArc=FMath::Lerp(OpeningArc,FMath::Clamp(Arc,0.,FMath::Min(ElbowBend,2.*SwingRoom)),1.-StartDrive);
+            }
+            const double Release=Free*OpeningArc*FMath::SmoothStep(.17,.79,-Lift.X);
             if(Release>0.&&!ElbowAxis.IsNearlyZero()) Reach=FQuat(ElbowAxis,-Release).RotateVector(Reach);
             const V FreePole=Lift;
             const double ForeAcross=Reach.Y;
@@ -4418,7 +4430,7 @@ bool FStreet::CheckSprint()
     for(double DashSide:{-1.,1.}) {
         static const FGait DashTake;
         const auto& DashScan=LoadScan(Runner.Id)[0];
-        double DashLag=0.,PriorEdge=0.,PriorSweep=0.;
+        double DashLag=0.,PriorEdge=0.,PriorSweep=0.,PriorCross=0.;
         for(int DashHz:{24,60,120}) {
             FPedestrian DashCoat;
             DashCoat.Id=Runner.Id;
@@ -4507,6 +4519,54 @@ bool FStreet::CheckSprint()
             OK&=AlongEdge>.2&&EdgePeak>1.&&EdgeExcess*PedestrianHeight<.001&&EdgeReturn>.05&&EdgeReturn<AlongEdge&&
                 (DashHz==24||FMath::Abs(AlongEdge-PriorSweep)<.1);
             if(DashHz==24) PriorSweep=AlongEdge;
+
+            // Start three keys after the opposite foot lands. A quarter
+            // second later the loose back has crossed the centreline.
+            // Compare the published silhouette at the same physical time.
+            FPedestrian EdgeCoat;
+            EdgeCoat.Id=Runner.Id;
+            EdgeCoat.Model=Runner.Model;
+            EdgeCoat.Speed=DashCoat.Speed;
+            double CrossStart=0.;
+            for(int CrossStep=0;CrossStep<=DashHz/4;++CrossStep) {
+                const double CrossTime=double(CrossStep)/DashHz;
+                const double CrossPhase=.5+3./FGait::Poses+1.57*CrossTime;
+                const double CrossAngle=FMath::Lerp(DashTake.At(FGait::Run,CrossPhase,10).X,
+                    DashTake.At(FGait::Dash,CrossPhase,10).X,MixRun);
+                DashBelt=FQuat(Up,DashSide*CrossAngle);
+                for(auto& CrossBone:DashPose) CrossBone=FTransform(DashBelt);
+                if(CrossStep==DashHz/4) CrossStart=EdgeCoat.HemSwing.X*DashSide*PedestrianHeight;
+                Deform(EdgeCoat,DashScan,DashPose,Lane->Time+CrossTime,Lane->Tune.Gravity);
+            }
+            const auto& CrossRim=EdgeCoat.Model->GetProcMeshSection(0)->ProcVertexBuffer;
+            if(CrossRim.Num()!=DashScan.P.Num()) {OK=false;break;}
+            double CrossRest=0.,CrossLive=0.,CrossFixed=0.,CrossSeam=0.;
+            int CrossFree=0,CrossBack=0;
+            for(int i=0;i<DashScan.P.Num();++i) {
+                const V X=DashScan.P[i];
+                const int CrossLead=DashScan.Bones[i].R;
+                if(X.Z<=.463||X.Z>=.493||X.X>=.02||FMath::Abs(X.Y)<=.117||
+                    (CrossLead!=0&&CrossLead!=1&&CrossLead!=5)) continue;
+                const V At=DashBelt.UnrotateVector(CrossRim[i].Position);
+                if(X.Y*DashSide>0.) {
+                    ++CrossBack;
+                    CrossFixed=FMath::Max(CrossFixed,V::Dist(X,At)*PedestrianHeight);
+                } else {
+                    ++CrossFree;
+                    CrossRest=FMath::Max(CrossRest,-DashSide*X.Y);
+                    CrossLive=FMath::Max(CrossLive,-DashSide*At.Y);
+                    const V CrossStitch(X.X,-.117*DashSide,.531);
+                    CrossSeam=FMath::Max(CrossSeam,FMath::Abs(V::Dist(X,CrossStitch)-V::Dist(At,CrossStitch))*PedestrianHeight);
+                }
+            }
+            const double CrossSwing=-EdgeCoat.HemSwing.X*DashSide*PedestrianHeight;
+            const double CrossCm=(CrossLive-CrossRest)*PedestrianHeight;
+            UE_LOG(LogTemp,Display,TEXT("Street skirt reversal %.0f %d Hz back %.4f to %.4f edge %.4f fixed %.5f arc %.5f cm"),
+                DashSide,DashHz,CrossStart,-CrossSwing,CrossCm,CrossFixed,CrossSeam);
+            OK&=CrossFree>=12&&CrossBack>=12&&(DashHz!=24||CrossStart>0.)&&CrossSwing>.8&&
+                CrossCm>0.&&CrossCm<=CrossSwing&&CrossFixed<.001&&CrossSeam<.001&&
+                (DashHz==24||FMath::Abs(PriorCross-CrossCm)<.1);
+            if(DashHz==24) PriorCross=CrossCm;
         }
     }
     // Rotate the belt over an eighth of a second and hold it there.
@@ -5338,6 +5398,76 @@ bool FStreet::CheckSprint()
             LeadBoot,Phase,int(Runner.Soles[LeadBoot].Support.Get()==Deck),Rise,AngleError,BendError);
         OK&=Runner.HasPose&&Runner.TurningStart&&Phase>.25&&Phase<.5&&Runner.Soles[LeadBoot].Support.Get()==Deck&&
             Rise>1.5&&AngleError<.005&&BendError<.005;
+    }
+    // Same speed, rig and heel phase. A long step permits a longer
+    // rear wrist arc. The front hand and the planted boot stay on the take.
+    {
+        auto CadenceLane=MakeUnique<FStreet>(Pawn);
+        CadenceLane->Player.Body=Player.Body;
+        CadenceLane->Won=true;
+        CadenceLane->Camera=LaneStart+V::ForwardVector*3000.;
+        CadenceLane->Lens=Rot::ZeroRotator;
+        CadenceLane->Crowd.SetNum(36);
+        for(auto& Waiting:CadenceLane->Crowd) Waiting.Escaped=true;
+        static const FGait ReachTake;
+        const double SprintMix=FMath::SmoothStep(381.,608.,421.);
+        const double Nominal=FMath::Lerp(ReachTake.At(FGait::Run,0.,10).Y,ReachTake.At(FGait::Dash,0.,10).Y,SprintMix);
+        for(int PaceId:{0,10,35}) for(int Sock:{0,1}) for(int RateHz:{24,60,120}) {
+            const float FrameDt=1.f/RateHz;
+            const double Factor=1.+.073*FMath::Sin(2.4*PaceId);
+            const double Key=.20+.5*Sock;
+            auto& GaitRunner=CadenceLane->Crowd[PaceId];
+            GaitRunner=FPedestrian{};
+            GaitRunner.Id=Runner.Id;
+            GaitRunner.Body=Runner.Body;
+            GaitRunner.Model=Runner.Model;
+            GaitRunner.Body->SetWorldLocation(LaneStart);
+            GaitRunner.Last=LaneStart;
+            GaitRunner.Plants[0]=GaitRunner.Plants[1]=LaneStart-Up*88.;
+            GaitRunner.Model->SetWorldLocationAndRotation(GaitRunner.Plants[0],Rot::ZeroRotator);
+            GaitRunner.Bind.Init(FTransform::Identity,10);
+            GaitRunner.Heading=GaitRunner.Route=V::ForwardVector;
+            GaitRunner.Speed=421.f;
+            GaitRunner.Alarm=GaitRunner.Decision=1.f;
+            GaitRunner.Danger=LaneStart-V::ForwardVector*600.;
+            GaitRunner.Cycle=float((Key-2.*Factor*FrameDt/Nominal)*2.*PI);
+            CadenceLane->People(FrameDt);
+            const V InitialPrint=GaitRunner.Plants[Sock];
+            OK&=GaitRunner.Soles[Sock].Support.Get()==Deck;
+            CadenceLane->People(FrameDt);
+            const double UsedPhase=GaitRunner.Cycle/(2.*PI);
+            OK&=FMath::Abs(UsedPhase-Key)<1.e-5&&FMath::Abs(GaitRunner.WalkStep.Size2D()/FrameDt-421.)<.01&&
+                GaitRunner.Soles[Sock].Support.Get()==Deck&&!GaitRunner.Soles[1-Sock].Support.IsValid()&&
+                InitialPrint.Equals(GaitRunner.Plants[Sock],.01)&&!GaitRunner.Falling&&GaitRunner.Stumble==0.;
+            const double Carriage=FMath::Cos(1.71*PaceId);
+            const double Weight=FMath::Lerp(SprintMix,1.,.4+.32*Carriage);
+            auto Captured=[&](int Track) {
+                return FMath::Lerp(ReachTake.At(FGait::Run,UsedPhase,Track),
+                    ReachTake.At(FGait::Dash,UsedPhase,Track),Weight).GetSafeNormal();
+            };
+            for(int ArmSide:{0,1}) {
+                const int ArmLink=3+4*ArmSide;
+                const V Lift=Captured(ArmLink-1),Reach=Captured(ArmLink);
+                const double A=V::Dist(Joints[ArmLink],Joints[ArmLink+1]);
+                const double B=V::Dist(Joints[ArmLink+1],TipOf(ArmLink+1));
+                auto SpanAt=[&](double Release) {
+                    return (Lift*A+FQuat((Lift^Reach).GetSafeNormal(),-Release).RotateVector(Reach)*B).Size()*PedestrianHeight;
+                };
+                const bool Back=ArmSide!=Sock;
+                const double Before=SpanAt(Back?.17*(1.-Carriage):0.);
+                const double Target=Back?FMath::Clamp(Before/Factor,SpanAt(0.),SpanAt(.34)):Before;
+                const V Socket=GaitRunner.Bind[ArmLink].TransformPosition(Joints[ArmLink]);
+                const V Elbow=GaitRunner.Bind[ArmLink+1].TransformPosition(Joints[ArmLink+1]);
+                const V Wrist=GaitRunner.Bind[ArmLink+1].TransformPosition(TipOf(ArmLink+1));
+                const double Delivered=V::Dist(Socket,Wrist)*PedestrianHeight;
+                if(Back) UE_LOG(LogTemp,Display,TEXT("Street free elbow id %d boot %d Hz %d phase %.5f base %.3f target %.3f delivered %.3f cm"),
+                    PaceId,Sock,RateHz,UsedPhase,Before,Target,Delivered);
+                OK&=FMath::Abs(Delivered-Target)<.01&&FMath::Abs(V::Dist(Socket,Elbow)-A)<1.e-5&&
+                    FMath::Abs(V::Dist(Elbow,Wrist)-B)<1.e-5;
+                if(Back&&PaceId) OK&=PaceId==10?Target>Before+1.:Target<Before-1.;
+            }
+            GaitRunner.Escaped=true;
+        }
     }
     // The alarm is behind the runner. Compare the free sightline
     // with the independent +Z skull axis of the two start captures.

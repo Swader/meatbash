@@ -449,6 +449,97 @@ bool CheckMovingFeed(UProceduralMeshComponent* Sheet)
 {
     if(!Sheet) return false;
     bool Good=true;
+    // Two struck noses, one empty strip. The eye is at world zero,
+    // above a flat receiver. A horizontal ray through the exposed
+    // column must meet a front. Air below it must remain open.
+    for(int Sign:{-1,1}) for(int Mode:{0,1,2,3,4,5,6}) {
+        using FLip=FFlood::FBreaker;
+        constexpr int Bands=FLip::Bands,Span=FLip::Rows*Bands;
+        const V Along(Sign,0.,0.),Side=Up^Along;
+        FFlood Pool;
+        Pool.Sheet=Sheet;
+        Pool.Origin=Along*(Mode==4?600.:-600.);
+        if(Mode==6) Pool.Origin=-Along*(.25*774.6+5.)-Side*300.;
+        FLip A{};
+        A.Foot=Pool.Origin+Up*(106.977-324.);
+        A.Flow=Along*(.42*774.6);
+        A.Throw=Along*(.58*774.6)+Up*237.0064;
+        A.Age=.25f; A.Life=.7679557f; A.Phase=-2.27826f;
+        A.HalfWidth=73.3289f; A.FeedDepth=Mode==3?0.f:28.6592f;
+        A.MetFeed=A.MetAt=.124; A.KickZ=A.MeanKickZ=-115.48;
+        A.SupplyLine.Emplace();
+        for(float& Change:A.SupplyLine->Braking) Change=float(A.KickZ);
+        const double Gap=Mode==1?4.633:Mode==2?-11.15:29.647;
+        const double Level=A.TipAt(A.Age,Pool.Gravity).Z-Gap;
+        Pool.Bed.Init(-324.f,FFlood::Cells);
+        Pool.H.Init(float(Level+324.),FFlood::Cells);
+        Pool.Qx.Init(0.f,FFlood::Cells);
+        Pool.Qy=Pool.Froth=Pool.Qx;
+        const auto Still=Pool.Qx;
+        const double Water=Pool.Volume();
+        Pool.Breakers.Add(A); Pool.Breakers.Add(A);
+        Pool.Breakers[0].Foot-=Side*120.;
+        Pool.Breakers[1].Foot+=Side*120.;
+        const int Used=FFlood::BreakerLimit-int(Mode!=5);
+        for(int k=2;k<Used;++k)
+            Pool.Breakers.Add({Pool.Origin-Along*800.+Up*(-115.),V::ZeroVector,Along*230.+Up*410.,38.f,.13f,.84f,0.f});
+        Pool.DrawBreakers();
+        const auto* Mesh=Sheet->GetProcMeshSection(2);
+        if(!Mesh||Mesh->ProcVertexBuffer.Num()!=Span*FFlood::BreakerLimit) return false;
+        const auto& Nodes=Mesh->ProcVertexBuffer;
+        const auto& Faces=Mesh->ProcIndexBuffer;
+        for(int Bank:{0,1}) {
+            const int Tip=(Bank+1)*Span-Bands+Bands/2;
+            const auto& Lead=Nodes[Tip];
+            const V P=Lead.Position,Run=P-Nodes[Tip-Bands].Position;
+            const V Across=Nodes[Tip+1].Position-Nodes[Tip-1].Position;
+            if(Mode==6) {
+                // Both banks straddle the silhouette. The knot's average
+                // points at the eye but its negative neighbour turns away.
+                const V View=-Pool.Origin-P;
+                const V Left=P-Nodes[Tip-1].Position,Right=Nodes[Tip+1].Position-P;
+                int Fitted=0;
+                for(int i=Used*Span;i<Nodes.Num();++i)
+                    if(Nodes[i].Color.A&&Nodes[i].Position.Equals(Nodes[Tip+2].Position,.001)) ++Fitted;
+                Good&=((Across^Up)|View)>0.&&((Left^Up)|View)<0.&&((Right^Up)|View)>0.&&Fitted==1;
+            }
+            const double Offer=A.Throw.Size()*A.Age*4.*A.HalfWidth/((FLip::Rows-1)*(Bands-1));
+            const double Share=FMath::Min(1.,Offer/(Run^Across).Size());
+            const double Air=Lead.Color.R/255.,Fill=FMath::Lerp(1.,Share,Air);
+            const double Depth=FMath::Clamp(P.Z-Level,0.,A.FeedDepth*Share/Fill);
+            const double HalfRun=.5*(Run|(Across^Up).GetSafeNormal());
+            const bool Due=Mode<2;
+            int Cut=0,Below=0,Bridge=0,Seam=0;
+            for(int t=0;t<Faces.Num();t+=3) {
+                if(Faces[t]<uint32(Used*Span)) continue;
+                const auto& L=Nodes[Faces[t]];
+                const auto& M=Nodes[Faces[t+1]];
+                const auto& N=Nodes[Faces[t+2]];
+                if(!L.Color.A&&!M.Color.A&&!N.Color.A) continue;
+                auto Hit=[&](V At) {
+                    V Point,Normal;
+                    return FMath::SegmentTriangleIntersection(At-Along*3.,At+Along*3.,L.Position,M.Position,N.Position,Point,Normal);
+                };
+                Cut+=Hit(P+Side*.13-Up*(.47*Depth));
+                Below+=Hit(P+Side*.13-Up*(Depth+1.));
+                Bridge+=Hit(P-Side*(Bank?120.:-120.)-Up*(.47*Depth));
+            }
+            for(int i=Used*Span;i<Nodes.Num();++i) if(Nodes[i].Color.A&&Nodes[i].Position.Equals(P,.001)) {
+                const auto& Film=Nodes[i];
+                const double Chord=FMath::Min(Depth,HalfRun);
+                const double Ink=Fill*(1.-FMath::Exp2(-Chord*(.0098+.011*Air+.62*Air*Air)));
+                Good&=FMath::Abs(Film.UV2.Y-Ink)<.00001&&FMath::Abs(Film.UV2.X-Fill*(1.-FMath::Exp2(-Chord*.0098)))<.00001&&
+                    FMath::Abs(Film.Color.A-255.*Ink)<1.01&&Film.UV0.Equals(Lead.UV0,.0001)&&Film.Color.R==Lead.Color.R;
+                ++Seam;
+            }
+            UE_LOG(LogTemp,Display,TEXT("Crest end sign %d mode %d bank %d exposed %.3f half %.3f seam %d cuts %d below %d bridge %d"),
+                Sign,Mode,Bank,Depth,HalfRun,Seam,Cut,Below,Bridge);
+            Good&=P.Equals(Pool.Breakers[Bank].TipAt(A.Age,Pool.Gravity)-Pool.Origin,.001)&&
+                (!Due||(Depth>4.5&&HalfRun>1.&&Lead.Color.A>0))&&Seam==int(Due)&&Cut==int(Due)&&!Below&&!Bridge;
+        }
+        Good&=Pool.Volume()==Water&&Pool.Qx==Still&&Pool.Qy==Still&&Pool.Froth==Still&&
+            Pool.Breakers.Num()==Used&&Pool.Bows.IsEmpty()&&Pool.Sprays.IsEmpty();
+    }
     // Same 40 cm drop across three columns. Equal forward currents
     // have zero shear, just like still or retreating water.
     for(int Rate:{24,60,120}) for(int Sign:{-1,1}) {
@@ -1550,7 +1641,7 @@ void FFlood::DrawCrowns()
     if(!Sheet->IsMeshSectionVisible(4)) Sheet->SetMeshSectionVisible(4,true);
 }
 
-void FFlood::DrawBreakers()
+void FFlood::DrawBreakers(const V& Eye)
 {
     const int Strips=FMath::Min(BreakerLimit,Breakers.Num()+FallingFilm.Num());
     const int Overflow=Breakers.Num()+FallingFilm.Num()-Strips;
@@ -1609,7 +1700,10 @@ void FFlood::DrawBreakers()
     }
     // Each lip owns a disjoint span of the mesh. Read the completed
     // water field and join all workers before uploading the section.
-    auto BuildStrip=[this,&MeshPoints,&WriteFrame,&ST,&Tint](int k,FBreaker& A) {
+    struct FEnd {float Down,Cover;};
+    FEnd Faces[BreakerLimit][Across]{};
+    const V Viewer=Eye-Origin;
+    auto BuildStrip=[this,&MeshPoints,&WriteFrame,&ST,&Tint,&Faces,Viewer](int k,FBreaker& A) {
         int Id=k*Across*Along;
         const V SprayAxis=Flat(A.Throw).GetSafeNormal(1.e-6,V::ForwardVector);
         const V Side=Up^SprayAxis;
@@ -1907,6 +2001,22 @@ void FFlood::DrawBreakers()
                 // Keep its two extinction limits separate from the mist.
                 if(!Slit&&Path>0.&&Wet.Cover>0.f)
                     Limits=FVector2D(1.-FMath::Pow(2.,-.0098*Path),1.-Transmission)*(Wet.Cover*Fill);
+                if(y==Along-1) {
+                    // SpraySheet is two-sided. Only close the silhouette
+                    // where the top and the outward end both face the eye.
+                    // Never look through two copies of the same column.
+                    const V Look=Viewer-MeshPoints[Id];
+                    // The last top triangle at each segment uses the
+                    // previous row on its right. A mean knot normal can
+                    // expose the back of a folded neighbour.
+                    auto Outside=[&](int LeftTip) {
+                        const V Edge=MeshPoints[LeftTip+1]-MeshPoints[LeftTip];
+                        const V LastRun=MeshPoints[LeftTip+1]-MeshPoints[LeftTip+1-Across];
+                        return ((Edge^Up)|Look)>0.&&((LastRun^Edge)|Look)>0.;
+                    };
+                    const bool Open=!Slit&&Path>0.&&x>0&&x+1<Across&&Outside(Id-1)&&Outside(Id);
+                    Faces[k][x]=Open?FEnd{float(Path),float(Wet.Cover*Fill)}:FEnd{};
+                }
             } else if(Area>Supply) Tint[Id].A=uint8(Tint[Id].A*Share);
             WriteFrame(Id,Slope,AxisU.GetSafeNormal(1.e-16),Limits);
         }
@@ -1924,9 +2034,86 @@ void FFlood::DrawBreakers()
             while(i<Across*Along&&!Tint[k*Across*Along+i].A) ++i;
             if(i==Across*Along) Vacant[Available++]=k;
         }
-        if(Available) ParallelFor(TEXT("WaterRunout"),Available,4,[this,&BuildStrip,&Vacant,Overflow](int j) {
-            BuildStrip(Vacant[j],FallingFilm[Overflow-1-j]);
+        if(Available) ParallelFor(TEXT("WaterRunout"),Available,4,[this,&BuildStrip,&Vacant,&Faces,Overflow](int j) {
+            const int Lent=Vacant[j];
+            BuildStrip(Lent,FallingFilm[Overflow-1-j]);
+            // This slot no longer describes Breakers[Lent]. A falling
+            // tail has no leading face, even when its centre is clear.
+            for(auto& End:Faces[Lent]) End=FEnd{};
         });
+    }
+    // Show the cut face of the last half-panel using only clear
+    // strips left over after the returning film. Its top edge stays
+    // at the simulated tip. The cap reaches no deeper than its path.
+    static_assert(Along==9);
+    constexpr int Points=Along*Across;
+    struct FClaim {int Source; double Size;};
+    TArray<FClaim,TInlineAllocator<BreakerLimit>> Claims;
+    int Empty[BreakerLimit],Spare=0;
+    for(int k=0;k<FMath::Min(Slots,BreakerLimit);++k) {
+        const int Nose=(k+1)*Points-Across;
+        double Size=0.;
+        for(int x=1;x<Across-1;++x) {
+            const auto& End=Faces[k][x];
+            if(End.Down>0.&&(Faces[k][x-1].Down>0.||Faces[k][x+1].Down>0.))
+                Size+=End.Down*End.Cover*V::Dist2D(MeshPoints[Nose+x-1],MeshPoints[Nose+x+1]);
+        }
+        if(k<Breakers.Num()&&Size>0.) Claims.Add({k,Size});
+        else {
+            int i=k*Points;
+            while(i<(k+1)*Points&&!Tint[i].A&&
+                (Published?Published[i].UV2:Columns[i]).IsZero()) ++i;
+            if(i==(k+1)*Points) Empty[Spare++]=k;
+        }
+    }
+    // If even two ends per slot do not fit, close only the excess
+    // over the first omitted area. At an order swap both shares go
+    // continuously to zero, regardless of the free-list order.
+    const int Used=FMath::Min(Claims.Num(),2*Spare);
+    double Cutoff=0.;
+    if(Used&&Used<Claims.Num()) {
+        Claims.Sort([](const FClaim& A,const FClaim& B){return A.Size>B.Size;});
+        Cutoff=Claims[Used].Size;
+    }
+    for(int j=0;j<Used;++j) {
+        const int k=Claims[j].Source,Nose=(k+1)*Points-Across;
+        const double Fraction=1.-Cutoff/Claims[j].Size;
+        const int Base=Empty[j/2]*Points,Start=Base+(j%2?6*Across:0);
+        const auto& Lip=Breakers[k];
+        const V Forward=Dir(Lip.Throw),Side=Up^Forward;
+        const double Pitch=FMath::Clamp(4.*Lip.HalfWidth,76.,1./.0031);
+        for(int x=0;x<Across;++x) {
+            const int From=Nose+x;
+            const auto& End=Faces[k][x];
+            const V Top=MeshPoints[From];
+            const V Span=MeshPoints[From+(x+1<Across)]-MeshPoints[From-(x>0)];
+            const V Out=(Span^Up).GetSafeNormal(1.e-8,Forward);
+            const V Axis=(Up^Out)*Side.X-Up*Forward.X;
+            // Each view through the side spends at most the last
+            // half-panel of water. Its projected width times this
+            // chord cannot exceed the supplied area after spreading.
+            const double HalfRun=.5*FMath::Max(0.,(Top-MeshPoints[From-Across])|Out);
+            const double Air=Tint[From].R/255.;
+            for(int r=0;r<3;++r) {
+                const int At=Start+r*Across+x;
+                const double Drop=.5*r*End.Down*Fraction;
+                const double Path=FMath::Min(HalfRun,End.Down*Fraction-Drop);
+                const double Clear=End.Cover*(1.-FMath::Exp2(-.0098*Path));
+                const double Wet=End.Cover*(1.-FMath::Exp2(-Path*(.0098+.011*Air+.62*Air*Air)));
+                MeshPoints[At]=Top-Up*Drop;
+                ST[At]=ST[From]+FVector2D(Forward.X,Forward.Y)*(Drop/Pitch);
+                Tint[At]=FColor(Tint[From].R,128,128,uint8(255.*Wet));
+                WriteFrame(At,Out,Axis,FVector2D(Clear,Wet));
+            }
+            // Row 2 has zero remaining path. Collapse rows 3 and 4
+            // each to a point, then duplicate the second seam in row
+            // 5 with no ink. No triangle spans the two water bodies.
+            if(!(j%2)) for(int r=3;r<Along;++r) MeshPoints[Base+r*Across+x]=MeshPoints[Nose+Across/2];
+            else {
+                MeshPoints[Base+4*Across+x]=MeshPoints[Nose+Across/2];
+                MeshPoints[Base+5*Across+x]=Top;
+            }
+        }
     }
     if(Rebuild) Sheet->CreateMeshSection(2,MeshPoints,Index,Direction,ST,{},Columns,{},Tint,FilmAxes,false);
     else Sheet->UpdateMeshSection(2,MeshPoints,{},ST,Tint,{});

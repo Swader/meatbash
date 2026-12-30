@@ -13,6 +13,8 @@ const trace=[
   'Vertical bounds 0.62 player 0.1 0.9 rival 0.2 0.8',
   'Loaded muscle brute 0.62 inward faces 0 of 12540',
   'Counter dodge 0.583 grounded 1',
+  ...Array.from({length:288},(_,i)=>
+    `Foot bulk ${i+1} mask 9 cut 0 ratios 1.006 1.014 1.012 0.985`),
   'Wrist caught at 0.667',
   'Pivot foot 0.681 pad 8 leg N V(Z=280.00)',
   'Wrist compression 0.695 load 0.742 indent 1.48 cm',
@@ -30,6 +32,15 @@ function run(log) {
   if(error) throw error
   return {status,stderr,report:JSON.parse(stdout)}
 }
+test('a folded paw can spread across debris while every skin edge stays short',()=>{
+  const bad=run(trace.replace('147 mask 9 cut 0 ratios 1.006','147 mask 9 cut 0 ratios 9.353'))
+  assert.equal(bad.status,1)
+  assert.match(bad.stderr,/paw spread above twice rest at f147 leg 0 ratio 9.353/)
+  const missing=run(trace.replace(/Foot bulk 288 [^\n]*\n/,''))
+  assert.equal(missing.status,1)
+  assert.match(missing.stderr,/expected 288 paw samples, got 287/)
+  assert.equal(run(trace).status,0)
+})
 test('the bus turn cannot stack the fighters through a caught wrist',()=>{
   const frame=(t,x,y)=>`Fighter bounds ${t} player 0.3 0.7 rival ${x} 0.8\nVertical bounds ${t} player 0.3 0.9 rival 0.2 ${y}`
   const crossed=frame(.7,.4,.6)
@@ -48,7 +59,6 @@ test('a free forefoot cannot drop with its hip across a level catch',()=>{
     '[100]LogTemp: Display: Miss step 2.150 power 1.000 foot 1 travel 39.60 duration 0.296 lean 1.632',
     ...[0,1].flatMap(i=>[
       '['+(100+i)+']LogTemp: Display: Foreleg 1 frame '+(52+i)+' ground Road height 0.0 N 1.00 ankle V(0) knee V(0) hip V(Z='+(i?68.96:83.63)+')',
-      'Foot bulk '+(52+i)+' mask 9 cut 0',
       'Strike support '+(52+i)+' speed 156.4, 2 planted, sole clearance cm 1.2 '+(i?2.9:17.5)+' 9.3 1.9'
     ])
   ].join('\n')

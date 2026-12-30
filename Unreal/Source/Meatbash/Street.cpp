@@ -4326,6 +4326,11 @@ FString StreetLens::CrawlWindup(const FStreet& S,const FHitResult& Hit,bool& Rea
 {
     const auto& P=S.Player;
     Ready=false;
+    if(S.Defeat||P.Charge<=0.f||S.Counter.Turning()) return {};
+    // The mantle can recover while the lens still cuts through the pile.
+    // Keep the empty-hand strike cue until normal sight takes over.
+    if(!P.Trapped&&P.Squeeze<=.05f&&(S.BurialClip<=0.f||S.Held||S.Targeting()||
+       (!S.Won&&S.Stage==FStreet::Hunting&&S.Rival.Open()&&!S.WatchingScout()))) return {};
     if(!P.ReadyToAct()||P.Parry>0.f) return TEXT("RECOVERING");
     const bool Lift=P.Trapped&&P.Strike.Z>.8;
     const bool Loaded=Lift?P.Charge>FCreature::LiftThreshold:P.Charge>=CrawlPower;
@@ -4755,9 +4760,8 @@ void AStreetHUD::DrawHUD()
     // The reticle and the charge prompt must report the same contact.
     const FHitResult Stop=S.Player.Charge>0.f&&!S.Defeat&&(OrbitSight||S.BurialClip>0.)?
         StreetLens::StrikeHit(S):FHitResult();
-    const bool UnderCharge=!S.Defeat&&(S.Player.Trapped||S.Player.Squeeze>.05f)&&S.Player.Charge>0.f&&!S.Counter.Turning();
     bool Loaded=false;
-    const FString Action=UnderCharge?StreetLens::CrawlWindup(S,Stop,Loaded):FString();
+    const FString Action=StreetLens::CrawlWindup(S,Stop,Loaded);
     const bool StrikeSight=OrbitSight||(Loaded&&S.BurialClip>0.&&Stop.bBlockingHit);
     bool TrafficShown=false;
     bool ShowBearing=false;
@@ -4871,9 +4875,10 @@ void AStreetHUD::DrawHUD()
     if(S.WatchingScout()) Meter(W*.79,TEXT("WITNESS SCOUT"),S.Scout,FLinearColor(.024f,.68f,1.f));
     if(!S.Won&&!S.WatchingScout()&&S.Stage==FStreet::Hunting) Meter(W*.79,*S.Opponent,S.Rival,FLinearColor(1,.54f,.05f));
     TOptional<V> CrawlOpening;
+    const FString NoticeText=StreetLens::NoticeLine(S);
     if(!S.Defeat&&S.Counter.Turning())
         Label(W*.04,H*.06,TEXT("ARM CAUGHT     /     RELEASE PARRY TO THROW"),1.04f,Paper);
-    else if(UnderCharge) {
+    else if(!Action.IsEmpty()&&NoticeText.IsEmpty()) {
         const bool Lift=S.Player.Trapped&&S.Player.Strike.Z>.8;
         const float X=W*.04f,Y=H*.06f;
         Label(X,Y,Action,1.22f,Loaded?PlayerInk:Paper);
@@ -4966,6 +4971,5 @@ void AStreetHUD::DrawHUD()
         if((Lifting||S.Player.Squeeze>.05f)&&!ResultText.IsEmpty())
             Label(W*.04,H*.101,ResultText,.91f,Lifting&&(CrawlGuide.Stand||CrawlOpening.IsSet())?PlayerInk:Paper,W*.92f);
     }
-    const FString NoticeText=StreetLens::NoticeLine(S);
     if(!NoticeText.IsEmpty()) Label(W*.04,H*.06,NoticeText,1.04f,Paper);
 }

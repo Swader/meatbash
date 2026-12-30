@@ -315,7 +315,7 @@ struct FFlood
     void CatchCrests();
     void PrintCrests(bool Breached);
     void EndBreaker(int k,FVector Tip,int i,bool Landing,float Dt,FReturnAir* AfterFlow);
-    void DrawBreakers();
+    void DrawBreakers(const FVector& Eye=FVector::ZeroVector);
     void DrawContacts(FStreet& S);
     double SurfaceZ(FVector LocalPoint,int Cell) const;
     void DrawCrowns();

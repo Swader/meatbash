@@ -1701,6 +1701,14 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         }
     }
     const bool Separating=CutFocus.IsSet()&&Rival.Connected&&Rival.Receiver.Get()==Player.Body&&Rival.ShoulderOpen()>0.;
+    // Tearing detaches the piece before the striking wrist returns.
+    // Keep the last loaded spot in the visibility test until the
+    // shoulder starts closing. Never steer aim after a flying piece.
+    if(Separating) LastReleasePoint=CutFocus;
+    else if(!LockedWrist||!Rival.Connected||Rival.Receiver.Get()!=Player.Body||
+            Player.CutCenter==INDEX_NONE||Rival.Recovery<FCreature::CollarClose)
+        LastReleasePoint.Reset();
+    const auto& ReleasePoint=CutFocus.IsSet()?CutFocus:LastReleasePoint;
     const bool PitchFollow=Dt>0.&&(LiftingEye||(PriorTrim>0.&&Lens.Pitch<0.));
     if(PitchFollow) {
         double Down=LiftingEye?FMath::Max(.0,View.Pitch-(HighFocus-HighEye).Rotation().Pitch):OrbitTrim;
@@ -2328,7 +2336,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 const V Knuckle=Rival.Flexor.At(1.);
                 if(Exposed>0.) {
                     if(World->LineTraceTestByChannel(At,Knuckle,ECC_Visibility,Sight)) LensPenalty+=.53*Exposed;
-                    else if(CutFocus.IsSet()||HingeFocus.IsSet()) {
+                    else if(ReleasePoint.IsSet()||HingeFocus.IsSet()) {
                         // A clear cut is useful only alongside the attacker.
                         // Never trade the live fist for the lower rim.
                         const Rot Look=FitLens(At);
@@ -2338,14 +2346,14 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                         };
                         const bool LostAttacker=OutOfView(Knuckle)||OutOfView(Rival.Pos())||
                             World->LineTraceTestByChannel(At,Rival.Pos(),ECC_Visibility,Sight);
-                        if(CutFocus.IsSet()) {
+                        if(ReleasePoint.IsSet()) {
                             FCollisionQueryParams CutSight=Sight;
-                            CutSight.AddIgnoredComponent(Player.Torn.Get());
+                            if(auto* Piece=Player.Torn.Get()) CutSight.AddIgnoredComponent(Piece);
                             // A narrow post can pass between the two
                             // endpoints even while both remain visible.
-                            if(LostAttacker||OutOfView(*CutFocus)||
-                               World->LineTraceTestByChannel(At,*CutFocus,ECC_Visibility,CutSight)||
-                               World->LineTraceTestByChannel(At,(*CutFocus+Knuckle)*.5,ECC_Visibility,CutSight))
+                            if(LostAttacker||OutOfView(*ReleasePoint)||
+                               World->LineTraceTestByChannel(At,*ReleasePoint,ECC_Visibility,CutSight)||
+                               World->LineTraceTestByChannel(At,(*ReleasePoint+Knuckle)*.5,ECC_Visibility,CutSight))
                                 LensPenalty+=.265*Exposed;
                         }
                         // Charge one limb rim. Revealing it gains nothing

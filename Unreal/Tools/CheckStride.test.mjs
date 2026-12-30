@@ -1,7 +1,7 @@
 // node --test Unreal/Tools/CheckStride.test.mjs
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {check,checkSurge,checkCover,checkCoverBoom,coverPhases} from './CheckStride.mjs';
+import {check,checkSurge,checkPawSpread,checkCoverBoom,coverPhases} from './CheckStride.mjs';
 
 test('cover detects a boom reroute separately from a long wall pan',()=>{
     const take=end=>Array.from({length:287},(_,i)=>{
@@ -38,13 +38,13 @@ test('cover detects rapid boom reversals independently of yaw and single impacts
 test('cover checks every paw even after a different leg is lost',()=>{
     const take=Array.from({length:288},(_,i)=>
         'Foot bulk '+(i+1)+' mask 1 cut 2 ratios 0.971 0.000 0.985 1.006').join('\r\n');
-    assert.deepEqual(checkCover(take),{peak:1.006,issues:[]});
+    assert.deepEqual(checkPawSpread(take),{peak:1.006,issues:[]});
     const bad=take.replace('0.985','2.880');
-    assert.match(checkCover(bad).issues[0],/f1 leg 2 ratio 2.88/);
-    assert.throws(()=>checkCover(take.replace('0.985','NaN')),/invalid/);
-    assert.throws(()=>checkCover(take.replace('0.000','1.00')),/cut paw/);
-    assert.throws(()=>checkCover(take.split('\r\n').slice(0,-1).join('\r\n')),/288/);
-    assert.throws(()=>checkCover(take.replace('bulk 2 ','bulk 1 ')),/invalid/);
+    assert.match(checkPawSpread(bad).issues[0],/f1 leg 2 ratio 2.88/);
+    assert.throws(()=>checkPawSpread(take.replace('0.985','NaN')),/invalid/);
+    assert.throws(()=>checkPawSpread(take.replace('0.000','1.00')),/cut paw/);
+    assert.throws(()=>checkPawSpread(take.split('\r\n').slice(0,-1).join('\r\n')),/288/);
+    assert.throws(()=>checkPawSpread(take.replace('bulk 2 ','bulk 1 ')),/invalid/);
 });
 
 test('cover phases preserve torn paws and show onset before peak spread',()=>{

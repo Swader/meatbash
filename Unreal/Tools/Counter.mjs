@@ -1,6 +1,7 @@
 // Compare recorded StreetCounter runs, including Windows package logs.
 import fs from 'node:fs'
 import path from 'node:path'
+import {checkPawSpread} from './CheckStride.mjs'
 import {skinEdges,checkSkinEdges} from './SkinEdges.mjs'
 
 const check=process.argv[2]==='--check'
@@ -274,6 +275,9 @@ for(const file of files) {
     if(!camera.length||lens[0][0]!==50||lens.at(-1)[0]!==336||camera.length!==286)
       throw Error(`${file} needs a continuous camera trace through the last recovery`)
     checkSkinEdges(file,report.finalEdges,288)
+    // Many short edges can fan apart without a single 50 cm extension.
+    const paws=checkPawSpread(log)
+    if(paws.issues.length) throw Error(file+' '+paws.issues[0])
     for(const block of deflections) if(!block.contact||block.sharedFrames<3)
       throw Error(`${file} lost a recoiling arm at ${block.time}`)
     for(const grip of gripView) if(grip.stackedAt!==null)

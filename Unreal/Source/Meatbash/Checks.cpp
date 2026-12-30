@@ -21762,6 +21762,78 @@ void FStreet::Verify(bool Write)
                     Member->DestroyComponent();
                 OpeningHeel->Body->DestroyComponent();
             }
+            // The directed backward catch continues after the first glancing
+            // blow. Compare the same free forepaw with the morsel off its line.
+            TArray<V> UnopposedPrint[13];
+            for(int BackLane:{0,1}) {
+                TGuardValue<int> BackClock(Frame,FMath::Max(2,Frame));
+                FCreature BackWalker;
+                BackWalker.Mass=100.f;
+                BackWalker.Facing=V::ForwardVector;
+                const V BackRoot=DeckTop+Up*BackWalker.FreeRadius(),BackStride(-112.057,17.389,0.);
+                Spawn(BackWalker,BackRoot,0);
+                Animate(BackWalker,1.f/24.f);
+                const auto& BackScan=LoadScan(BackWalker.Anatomy)[0];
+                const double BackBulk=BackScan.PadBulk(BackScan.P,0);
+                auto& BackHeel=BackWalker.Pads[0];
+                BackHeel.Release=BackWalker.Feet[6];
+                BackHeel.Support.Reset();
+                BackHeel.CatchShift=BackStride;
+                BackHeel.StartStep(0,Tune.Gravity);
+                const V BackRoad(BackHeel.Release.X,BackHeel.Release.Y-(BackLane?0.:88.),DeckTop.Z);
+                FPart BackCut;
+                BackCut.Kind=FPart::Meat;BackCut.Finish=TEXT("cut");BackCut.Food=18.f;
+                BackCut.Size=V(59.,46.,41.);
+                BackCut.Center=BackRoad+V(-99.31,11.37,16.78);
+                BackCut.Angle=Rot(6.901574,119.699228,-8.050366);
+                auto* BackPiece=Add(BackCut);
+                auto& BackTrack=RigidReceivers.FindChecked(BackPiece);
+                double BackStart=DBL_MAX,BackOffer=DBL_MAX,BackGap=DBL_MAX,BackPeak=0.;
+                bool BackPaid=false,BackReady=!Parts.FindChecked(BackPiece).BearsPad(BackWalker);
+                for(int BackTick=1;BackTick<=12;++BackTick) {
+                    ++Frame;
+                    // Replay the roll into the paw, then a cut that stays
+                    // in the path. Do not advance Chaos between poses.
+                    if(BackTick==6) BackPiece->SetWorldLocationAndRotation(BackRoad+V(-103.94,11.61,16.78),
+                        Rot(6.902183,127.873214,-8.049986),false,nullptr,ETeleportType::TeleportPhysics);
+                    FPhysicsCommand::ExecuteRead(BackPiece->BodyInstance.GetPhysicsActor(),[&](const FPhysicsActorHandle&) {
+                        BackTrack.ReadLocked(BackPiece->BodyInstance,Frame);
+                    });
+                    BackWalker.Body->SetWorldLocation(BackRoot+BackStride*(FMath::Min(10,BackTick)/10.),
+                        false,nullptr,ETeleportType::TeleportPhysics);
+                    Animate(BackWalker,1.f/24.f);
+                    if(BackTick<5) continue;
+                    BackReady&=BackTrack.Continuous&&BackHeel.Support.Get()!=BackPiece;
+                    if(BackTick==5) BackReady&=BackHeel.StepTime>0.f&&!BackHeel.Support.IsValid();
+                    BackPaid|=(BackTrack.ShaftPaid&ShaftShare(BackWalker))!=0;
+                    BackPeak=FMath::Max(BackPeak,BackScan.PadBulk(BackWalker.Pose,0)/BackBulk);
+                    auto& BackPrint=UnopposedPrint[BackTick];
+                    const auto& BackFrame=BackWalker.Hide->GetComponentTransform();
+                    if(!BackLane) for(int Id:BackScan.Soles[0]) BackPrint.Add(BackFrame.TransformPosition(BackWalker.Pose[Id]));
+                    VisitContactHulls(BackPiece->BodyInstance,[&](const auto& Hull,const FTransform& Basis,const FBox&) {
+                        Chaos::FVec3 Gauge;
+                        int BackIndex=0;
+                        for(int Id:BackScan.Soles[0]) {
+                            const V Tip=BackFrame.TransformPosition(BackWalker.Pose[Id]);
+                            const double PaidGap=Hull.PhiWithNormal(Basis.InverseTransformPosition(Tip),Gauge);
+                            if(BackTick==5) BackStart=FMath::Min(BackStart,PaidGap);
+                            if(BackTick==7||BackTick==8) BackOffer=FMath::Min(BackOffer,
+                                double(Hull.PhiWithNormal(Basis.InverseTransformPosition(BackPrint[BackIndex]),Gauge)));
+                            BackGap=FMath::Min(BackGap,PaidGap);
+                            ++BackIndex;
+                        }
+                    });
+                }
+                UE_LOG(LogTemp,Display,TEXT("Back step %d ready %d start %.3f offer %.3f gap %.3f paid %d peak %.4f"),
+                    BackLane,BackReady,BackStart,BackOffer,BackGap,BackPaid,BackPeak);
+                Require(BackReady&&BackStart>0.&&BackStart<DBL_MAX&&(BackLane?BackOffer<-.25:BackOffer>0.)&&
+                    BackPaid==(BackLane!=0)&&BackGap>=-.25&&BackPeak<=2.,
+                    TEXT("A returning forepaw clears the yielding cut without bearing on it or spreading past twice rest"));
+                Remove(BackPiece);
+                for(auto* Member:{BackWalker.Hide,BackWalker.Legs,BackWalker.Ribbons,BackWalker.Tendon,BackWalker.Fibres})
+                    Member->DestroyComponent();
+                BackWalker.Body->DestroyComponent();
+            }
             // Four bites leave an edible cut heavy enough to bear a
             // juvenile. Roll the outside of that same piece into a free
             // rear pad beside the tread rays. Test release and an upward catch.
@@ -38112,6 +38184,52 @@ void FStreet::Verify(bool Write)
                     Require(ShortMiss&&ClearRay&&PadHit&&LostPad&&LiftReady&&!ReadyPad&&SpentOrder.Contains(TEXT("LOW ENERGY")),
                         TEXT("A charged low strike shows the actual pad edge and loses it on turning. Lifts keep their own threshold"));
                     for(auto* Member:BendBodies) Remove(Member);
+                    // The body can stand before the chase arm can leave the wreckage.
+                    // A centre ray sees the cabinet. The fist clips a loose slab first.
+                    TGuardValue<float> StandingFold(Player.Squeeze,0.f),StandingClip(BurialClip,float(RestRadius));
+                    TGuardValue<bool> StandingLock(Locked,false);
+                    TGuardValue<UPrimitiveComponent*> StandingHand(Held,nullptr);
+                    Player.Trapped=false;Player.Energy=100.f;Player.Charge=.89f;Player.Strike=V::ForwardVector;
+                    Player.Body->SetSphereRadius(RestRadius);
+                    FPart StandingRack;
+                    StandingRack.Kind=FPart::Prop;StandingRack.Finish=TEXT("display");
+                    StandingRack.Center=BendBase+V::ForwardVector*(3.6*RestRadius);
+                    StandingRack.Size=V(75.,316.,138.);
+                    FDisplay StandingStock;
+                    auto* StandingCase=Add(StandingRack,V::ZeroVector,V::ZeroVector,&StandingStock);
+                    FPart StandingChip=Pedestal;
+                    StandingChip.Kind=FPart::Loose;
+                    StandingChip.Center=BendBase+V(2.,BendSide*.62,0.)*RestRadius;
+                    StandingChip.Size=V(.25,.42,1.4)*RestRadius;
+                    auto* StandingSlab=Add(StandingChip);
+                    const auto StandingStop=StreetLens::StrikeHit(*this);
+                    const bool StandingPair=StandingStop.IsValidBlockingHit()&&StandingStop.GetComponent()==StandingSlab&&
+                        Trace(BendBase,StandingRack.Center,0.,Player.Body).GetComponent()==StandingCase;
+                    const FString StandingFirst=StreetLens::CrawlWindup(*this,StandingStop,ReadyPad);
+                    const bool StandingMaterial=ReadyPad&&StandingFirst.Contains(TEXT("MASONRY"))&&!StandingFirst.Contains(TEXT("CABINET"));
+                    Held=StandingSlab;
+                    const bool StandingBusy=StreetLens::CrawlWindup(*this,StreetLens::StrikeHit(*this),ReadyPad).IsEmpty()&&!ReadyPad;
+                    Held=nullptr;
+                    Remove(StandingSlab);
+                    const auto StandingFace=StreetLens::StrikeHit(*this);
+                    const FString StandingNext=StreetLens::CrawlWindup(*this,StandingFace,ReadyPad);
+                    FMinimalViewInfo StandingView;
+                    StandingView.Location=BendBase+V(.8,-4.*BendSide,0.)*RestRadius;
+                    StandingView.Rotation=(StandingFace.ImpactPoint-StandingView.Location).Rotation();
+                    StandingView.PerspectiveNearClipPlane=RestRadius;
+                    const bool StandingSeen=StandingFace.GetComponent()==StandingCase&&ReadyPad&&StandingNext.Contains(TEXT("CABINET"))&&
+                        StreetLens::StrikePoint(*this,StandingFace,ReadyPad,&StandingView).IsSet();
+                    Player.Strike=-V::ForwardVector;
+                    const bool StandingMiss=StreetLens::CrawlWindup(*this,StreetLens::StrikeHit(*this),ReadyPad).Contains(TEXT("NO CONTACT"))&&!ReadyPad;
+                    BurialClip=0.f;
+                    Player.Strike=V::ForwardVector;
+                    const bool StandingDone=StreetLens::CrawlWindup(*this,StreetLens::StrikeHit(*this),ReadyPad).IsEmpty()&&!ReadyPad;
+                    UE_LOG(LogTemp,Display,TEXT("Standing palm %d pair %d first %s held %d next %s seen %d miss %d street %d"),
+                        BendSide,StandingPair,*StandingFirst,StandingBusy,*StandingNext,StandingSeen,StandingMiss,StandingDone);
+                    Require(StandingPair&&StandingMaterial&&StandingBusy&&StandingSeen&&StandingMiss&&StandingDone,
+                        TEXT("The recovered cutaway names the first palm contact until the player turns, lifts an item or returns to street view"));
+                    Remove(StandingCase);
+                    Player.Body->SetSphereRadius(Slim);
                 }
                 // A low aisle around the end of a transverse wall. Only
                 // the middle of the far lane has shoulder room. One bay
@@ -49320,6 +49438,88 @@ void FStreet::Verify(bool Write)
                 Require(GapSafe&&!GapCores&&!GapHands&&!GapCuts&&!GapAlone,
                     TEXT("The lock keeps the hand, injury and intervening motion visible through the hit and withdrawal"));
             }
+            // Start the last loaded frame from the actual preceding eye. Both
+            // endpoints are clear here, but continuing the recorded pan by
+            // one tick takes the release point behind the same 14 cm post.
+            const V RipStart=AwnBase+V(1077.07,637.52,285.65);
+            const V RipPan=AwnBase+V(1076.97,683.98,255.13);
+            const V RipSite=AwnBase+V(1532.57,520.08,71.97);
+            const V RipHand=AwnBase+V(1523.89,495.30,106.08);
+            const V RipFoe=AwnBase+V(1609.07,321.82,104.67);
+            const V RipRoot=AwnBase+V(1427.55,654.79,98.75);
+            const V RipCoast=(AwnBase+V(1367.09,742.72,100.36)-RipRoot)/6.;
+            FHitResult RipPost;
+            const bool RipBlocked=!World->LineTraceTestByChannel(RipPan,RipHand,ECC_Visibility,AwnRay)&&
+                !World->LineTraceTestByChannel(RipPan,RipSite,ECC_Visibility,AwnRay)&&
+                World->LineTraceSingleByChannel(RipPost,RipPan+(RipPan-RipStart),RipSite,ECC_Visibility,AwnRay)&&
+                RipPost.GetComponent()==AwnRig->LampMasts;
+            const Rot RipAim(-16.,334.192,0.);
+            AwnRig->Camera=RipStart;
+            AwnRig->View=RipAim;
+            AwnRig->LockBearing=RipAim.Yaw;
+            AwnRig->Lens=Rot(-28.698,334.083,0.);
+            AwnRig->OrbitTrim=12.698;
+            AwnRig->ArmFraction=1.;
+            AwnRig->Player.Severed=2;
+            AwnRig->Player.Facing=Dir(RipFoe-RipRoot);
+            AwnRig->Rival.Body->SetWorldLocation(RipFoe,false,nullptr,ETeleportType::TeleportPhysics);
+            AwnRig->Rival.ContactPoint=RipHand;
+            AwnRig->Rival.Strike=(RipHand-RipFoe).GetSafeNormal();
+            GapSkin->SetWorldLocation(RipSite);
+            V RipLast=AwnBase+V(1441.15,629.97,101.74),RipLane=RipStart;
+            V RipPast=RipStart-(AwnBase+V(1069.59,640.51,295.54));
+            double RipDetour=0.;
+            bool RipProof=true,RipSafe=true;
+            int RipLost=0,RipPreview=0;
+            for(int RipTick=0;RipTick<3;++RipTick) {
+                // Interpolate the two recovery steps toward the next recorded
+                // core. Withdraw the hand by the measured loss in reach. Only
+                // the test observes the last loaded site after the tear.
+                const V RipCore=RipRoot+RipCoast*double(RipTick),RipShift=RipCore-RipLast;
+                const V RipPalm=RipHand-AwnRig->Rival.Strike*(RipTick==0?0.:RipTick==1?15.7:15.6);
+                if(RipTick==1) AwnRig->Player.Torn=nullptr;
+                AwnRig->Player.Body->SetWorldLocation(RipCore,false,nullptr,ETeleportType::TeleportPhysics);
+                AwnRig->Player.Hide->SetWorldLocationAndRotation(RipCore-Up*(AwnR*.97),AwnRig->Player.Facing.Rotation());
+                for(int j=0;j<=FTendon::Segments;++j)
+                    AwnRig->Rival.Flexor.P[j]=FMath::Lerp(RipFoe,RipPalm,double(j)/FTendon::Segments);
+                const float RipAge=(4.f*.34f+1.f+float(RipTick))*AwnDt;
+                AwnRig->Rival.Swing=AwnRig->Rival.ContactTime-RipAge;
+                AwnRig->Rival.Recovery=FCreature::ReturnTime-FMath::Max(.0f,RipAge-FCreature::ImpactDuration);
+                auto RipClear=[&](V FromRip,V ToRip) {
+                    if(V::Dist(FromRip+RipShift,ToRip)>AwnStep+.01||
+                       World->SweepTestByChannel(FromRip,ToRip,FQuat::Identity,ECC_Camera,AwnBall,AwnRay)) return false;
+                    const V RipSide=(Up^AwnRig->Player.Facing)*(.61*AwnR);
+                    for(V RipFrom:{StreetLens::Shoulder(RipCore,AwnR),RipCore,RipCore+Up*(.85*AwnR),
+                                   RipCore-Up*(.49*AwnR),RipCore+RipSide,RipCore-RipSide})
+                        if(!World->SweepTestByChannel(RipFrom,ToRip,FQuat::Identity,ECC_Camera,AwnSight,AwnRay)) return true;
+                    return false;
+                };
+                auto RipSeen=[&](V FromRip,Rot LookRip) {
+                    for(V RipMark:{RipCore,RipFoe,RipSite,RipPalm,(RipSite+RipPalm)*.5}) {
+                        const V RipLocal=LookRip.UnrotateVector(RipMark-FromRip);
+                        if(FMath::Abs(RipLocal.Y)>.733*RipLocal.X||FMath::Abs(RipLocal.Z)>.398*RipLocal.X||
+                           World->LineTraceTestByChannel(FromRip,RipMark,ECC_Visibility,AwnRay)) return false;
+                    }
+                    return true;
+                };
+                const V RipNext=RipLane+RipShift+V(-12.,-27.,-7.);
+                RipProof&=RipClear(RipLane,RipNext)&&RipSeen(RipNext,Rot(-24.948+3.75*RipTick,RipAim.Yaw,0.));
+                RipLane=RipNext;
+                const V RipBefore=AwnRig->Camera;
+                AwnRig->OrbitCamera(AwnDt,539.,RipShift);
+                const V RipEye=AwnRig->Camera,RipStep=RipEye-RipBefore-RipShift;
+                RipSafe&=RipClear(RipBefore,RipEye)&&AwnRig->Targeting()&&AwnRig->View.Equals(RipAim,.001);
+                RipLost+=!RipSeen(RipEye,AwnRig->Lens);
+                if(!RipTick) RipPreview=World->LineTraceTestByChannel(RipEye+(RipEye-RipBefore),RipSite,ECC_Visibility,AwnRay);
+                RipDetour=FMath::Max(RipDetour,RipPast.Size()+RipStep.Size()-(RipPast+RipStep).Size());
+                RipPast=RipStep;
+                RipLast=RipCore;
+            }
+            UE_LOG(LogTemp,Display,TEXT("Awning release post %d lane %d safe %d lost %d preview %d detour %.3f budget %.3f"),
+                int(RipBlocked),int(RipProof),int(RipSafe),RipLost,RipPreview,RipDetour,AwnStep);
+            Require(RipBlocked&&RipProof,TEXT("A swept lane stays clear when the load pan would cross the post"));
+            Require(RipSafe&&!RipLost&&RipDetour<=AwnStep+.01,
+                TEXT("The lock shows the release and the returning fist without reversing a full step under the awning"));
             AwnRig->Player.Torn=nullptr;
             GapSkin->DestroyComponent();
             AwnRig->Player.Hide->DestroyComponent();

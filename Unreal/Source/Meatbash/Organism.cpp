@@ -693,7 +693,11 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                 // A tyre or side panel can intercept the printed toe
                 // without taking a roof load. Keep the shell clearance
                 // and share one contact across its convex members.
-                SweepToe=(Car||CrawlBeam||((Anchored||!Shell)&&!Yielding&&LooseTread(Fixture)))&&Object!=Street.Held&&
+                // A free heel can wrap around a rolling offcut. Its
+                // previous print then has no single supporting plane.
+                // Keep the first closing point for the ankle solve.
+                const bool MovingCut=FreePad&&Yielding&&Fixture&&Fixture->LooseCut();
+                SweepToe=(Car||CrawlBeam||MovingCut||((Anchored||!Shell)&&!Yielding&&LooseTread(Fixture)))&&Object!=Street.Held&&
                     Object!=G.Grip.Get()&&G.Pads[Leg].Support.Get()!=Object;
                 // The street can lift the deflected sole back into the
                 // rolling cut. Keep that bearing through the remaining
@@ -868,7 +872,9 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                                             ToeFace=Normal;
                                             Closed=((Local-To[j])|ToeFace)+FSkinPlane::Clearance;
                                         }
-                                        if(Fraction>=FirstToe) break;
+                                        // A yielding cut already receives the pad
+                                        // reaction at its exposed surface below.
+                                        if(Yielding||Fraction>=FirstToe) break;
                                         FirstToe=Fraction;
                                         ToeFrom=Origin[j];ToeAt=FMath::Lerp(Origin[j],Aim,Fraction);
                                         // Both bodies receive the reaction at the

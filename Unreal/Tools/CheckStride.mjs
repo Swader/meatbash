@@ -116,15 +116,15 @@ export function check(log,legacyRadius) {
     return {estimated,samples,issues,starts};
 }
 
-// The 12-second cover take starts on four feet. The leg centres can
+// Cover and Counter start on four feet. The leg centres can
 // look healthy while points on one paw stay on a distant obstacle.
 // PadBulk measures the spatial spread of the same rest vertices.
-export function checkCover(log) {
+export function checkPawSpread(log) {
     let count=0,peak=0,first;
     for(const [,frame,cut,text] of log.matchAll(/Foot bulk (\d+) mask \d+ cut (\d+) ratios ([^\r\n]+)/g)) {
         const pads=text.trim().split(/\s+/).map(Number);
         if(+frame!==++count||pads.length!==4||!pads.every(Number.isFinite))
-            throw Error('invalid cover paw sample at f'+frame);
+            throw Error('invalid paw sample at f'+frame);
         for(const [leg,ratio] of pads.entries()) {
             if(+cut&(1<<leg)) {
                 if(ratio!==0) throw Error('cut paw retained at f'+frame+' leg '+leg);
@@ -134,7 +134,7 @@ export function checkCover(log) {
             if(!first&&ratio>2) first='paw spread above twice rest at f'+frame+' leg '+leg+' ratio '+ratio;
         }
     }
-    if(count!==288) throw Error('expected 288 cover paw samples, got '+count);
+    if(count!==288) throw Error('expected 288 paw samples, got '+count);
     return {peak,issues:first?[first]:[]};
 }
 
@@ -265,7 +265,7 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.u
     for(const path of files) {
         try {
             const log=fs.readFileSync(path,'utf8');
-            const result=cover?checkCover(log):surge?checkSurge(log):check(log,radius);
+            const result=cover?checkPawSpread(log):surge?checkSurge(log):check(log,radius);
             if(cover) {
                 console.log(path+'   peak paw spread ratio '+fmt(result.peak));
                 for(const row of coverPhases(log)) console.log('  '+row);
