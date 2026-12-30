@@ -232,6 +232,9 @@ struct FFlood
         float BankShear=0.f;
         // Fraction of launch head both shoulders can carry after spreading.
         float SharedHead=0.f;
+        // Last descending endpoint before its foam cap is added (cm).
+        // Zero stays clear. A new endpoint has no sample yet.
+        float PendingDepth=-1.f;
         // Pressure can change between the leading and trailing parcels.
         // A closed height stops feeding this pulse even if it reopens.
         static constexpr int Bands=13;
@@ -308,7 +311,7 @@ struct FFlood
     int CrestWash(FBreaker& Lip,FVector Tip,int Cell,float Dt);
     void Curl(float Dt,FReturnAir* AfterFlow=nullptr);
     void AdvanceBreakers(float Dt,int First,FReturnAir* AfterFlow);
-    int CoveredTip(const FBreaker& Lip,FVector& Tip) const;
+    int CoveredTip(FBreaker& Lip,FVector& Tip) const;
     void CatchCrests();
     void PrintCrests(bool Breached);
     void EndBreaker(int k,FVector Tip,int i,bool Landing,float Dt,FReturnAir* AfterFlow);

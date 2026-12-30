@@ -3978,6 +3978,30 @@ const TCHAR* StreetLens::PartLabel(const FPart& Piece)
         Piece.Masonry()||Piece.ShopInfill()?TEXT("MASONRY"):TEXT("DEBRIS");
 }
 
+namespace StreetLens {
+    // An empty choice means a visible rack but no load. No choice
+    // means the player is looking elsewhere and no search was needed.
+    TOptional<FStreet::FGripChoice> PreviewGrip(const FStreet& S,bool SeeRack)
+    {
+        FHitResult Pointed;
+        const V From=S.Player.Pos();
+        S.SightAim(From,&Pointed);
+        const auto* Part=S.Parts.Find(Pointed.GetComponent());
+        // A swing can reach a bolted case before the hand can. Warn
+        // about the loose piece F would lift without marking the case.
+        const bool SwingRack=Pointed.IsValidBlockingHit()&&Part&&Part->Kind==FPart::Prop&&
+            S.Displays.Contains(Pointed.GetComponent())&&V::DistSquared(From,Pointed.ImpactPoint)<=
+            FMath::Square(S.Player.Radius()*(FCreature::ReachScale(1.)+FCreature::PadScale(1.)));
+        if(SeeRack||SwingRack||(Pointed.IsValidBlockingHit()&&Part&&
+            (Part->Kind==FPart::Loose||S.Displays.Contains(Pointed.GetComponent()))&&
+            Pointed.GetComponent()->Bounds.GetBox().ComputeSquaredDistanceToPoint(From)<=FMath::Square(FStreet::PickupReach))) {
+            const auto Pick=S.ChooseLoad();
+            return Pick;
+        }
+        return {};
+    }
+}
+
 // A broken pane can sweep several different weights under the cursor
 // before the palm could close on any one of them. Filter the label only.
 bool StreetLens::FGripPreview::Ready(UPrimitiveComponent* Pick,int Frame,double Time)
@@ -4220,8 +4244,14 @@ static bool HasBite(const FCreature& G)
 bool StreetLens::FeedingAtLock(const FStreet& S,bool Visible)
 {
     const auto& G=S.Rival;
-    return Visible&&S.Targeting()&&!S.WatchingScout()&&!S.Counter.Turning()&&
-        G.Feeding&&G.ReadyToAct()&&G.Charge<=0.f&&G.Parry<=0.f&&HasBite(G);
+    if(!S.Targeting()||S.WatchingScout()||S.Counter.Turning()||!G.Feeding||
+        !G.ReadyToAct()||G.Charge>0.f||G.Parry>0.f||!HasBite(G)) return false;
+    if(Visible) return true;
+    // A meal can cover the aim point while the rival eats in full
+    // view. Only its own grip can qualify on a clear shoulder ray.
+    const V At=S.TrackedPosition();
+    const auto Stop=S.Trace(S.Camera,At,0.,S.Player.Body,G.Body);
+    return Stop.GetComponent()==G.Grip.Get()&&!S.Trace(S.Camera,At+Up*51.,0.,S.Player.Body,G.Body).bBlockingHit;
 }
 
 FString StreetLens::NoticeLine(const FStreet& S)
@@ -4615,7 +4645,7 @@ void AStreetHUD::DrawHUD()
     };
     if(S.Interactive()) Label(W*.787,H*.06,TEXT("ESC    /    STREETS AND CONTROLS"),.92f,Paper);
     const bool LockSight=!S.SideView&&!S.Defeat&&S.Targeting();
-    bool VisibleLock=false;
+    bool VisibleLock=false,VisibleRival=false;
     auto Meter=[&](float X,const TCHAR* Name,FCreature& G,FLinearColor Color){
         const bool Core=G.Open()&&G.CarriesCore&&S.Stage==FStreet::Hunting;
         FString Identity=FString::Printf(TEXT("%s    %03d KG"),Name,FMath::RoundToInt(G.Mass));
@@ -4626,7 +4656,7 @@ void AStreetHUD::DrawHUD()
         // through a blocked sightline and the handoff back to the mouse.
         const bool Selected=LockSight&& &G==(S.WatchingScout()?&S.Scout:&S.Rival);
         if(Selected) Identity+=TEXT("   /   LOCKED");
-        if(Selected&&StreetLens::FeedingAtLock(S,VisibleLock))
+        if(Selected&&(VisibleLock||VisibleRival)&&StreetLens::FeedingAtLock(S,VisibleLock))
             Label(X,H-111*Scale,TEXT("FEEDING"),.98f,Color);
         Label(X,H-82*Scale,Identity,1.04f,Price>0.f?FLinearColor(1.f,.56f,.2f):Core?FLinearColor(1,.38f,.16f):Paper,
             Selected?243*Scale:0.f);
@@ -4690,14 +4720,8 @@ void AStreetHUD::DrawHUD()
     // Ask the hand only while looking at a nearby load or its mount.
     if(!S.WasLift&&!S.Held&&Grip.IsEmpty()&&S.Orbit()&&!S.Targeting()&&!S.Defeat&&!S.Player.Trapped&&
        !S.Counter.Turning()&&!S.Player.Charge&&!S.Player.Swing&&!S.CameraLoad()) {
-        FHitResult Pointed;
-        const V From=S.Player.Pos();
-        S.SightAim(From,&Pointed);
-        const auto* Part=S.Parts.Find(Pointed.GetComponent());
-        if(SeeRack||(Pointed.IsValidBlockingHit()&&Part&&
-            (Part->Kind==FPart::Loose||S.Displays.Contains(Pointed.GetComponent()))&&
-            Pointed.GetComponent()->Bounds.GetBox().ComputeSquaredDistanceToPoint(From)<=FMath::Square(FStreet::PickupReach))) {
-            const auto Pick=S.ChooseLoad();
+        if(const auto Picked=StreetLens::PreviewGrip(S,SeeRack)) {
+            const auto& Pick=*Picked;
             if(GripPreview.Ready(Pick.Item,S.Frame,S.Time)) {
                 const FString Offer=StreetLens::GripOffer(S,Pick.Item);
                 const auto Spot=VisibleGrip(S,Pick.Item,Pick.Patch);
@@ -4814,7 +4838,7 @@ void AStreetHUD::DrawHUD()
                 MarkFighter(Projection,Trail,Hue);
                 // The shoulder can remain visible over cover when the
                 // centre is hidden. Keep the name and leave aim blocked.
-                if(!TrailScout) ShowBearing=false;
+                if(!TrailScout) {ShowBearing=false;VisibleRival=true;}
                 const int Turn=TrailScout?S.ScoutTurn(S.Camera):0;
                 if(Turn) {
                     const float X=Projection.X+Turn*20*Scale,Y=Projection.Y-7*Scale;

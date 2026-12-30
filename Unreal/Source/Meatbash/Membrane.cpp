@@ -973,14 +973,25 @@ void FStreet::FWeb::Spread(FCreature& G,const FScan& Scan) const
         // the tendon has drawn its sleeve back along the rib. Only the
         // length still paid to this station can pull skin sideways.
         const double PaidLength=RibLength*Radius*Paid*AcrossSpan;
-        V Shift=(SpanPull*Deploy).GetClampedToMaxSize(PaidLength)+(Pull-SpanPull)*Shear;
+        V SpanDraw=SpanPull*Deploy;
+        V Shift=(Pull-SpanPull)*Shear;
         // A sleeve sliding along a rib still rides up with the rib.
         if(Pull.Z>0.&&Loaded.Z>Current.Z)
             Shift.Z=FMath::Max(Shift.Z,FMath::Min(Pull.Z,Loaded.Z-Current.Z));
-        // Two layers run from the posed shoulder to the fold. A snag
-        // above it and a returning rib below it share the same limit.
-        Shift.Z=FMath::Clamp(Shift.Z,-.5*PaidLength,.5*PaidLength);
-        P+=Basis.InverseTransformVector(Shift*Back);
+        if(Shift.Z>0.&&Y*(SpanDraw|Across)>0.) {
+            // Unfold the two runs over the crest. Their combined rise
+            // and outward draw share one length. Preserve the bend angle.
+            const double DrawSquared=SpanDraw.SizeSquared()+4.*Shift.Z*Shift.Z;
+            if(DrawSquared>PaidLength*PaidLength) {
+                const double DrawRatio=PaidLength/FMath::Sqrt(DrawSquared);
+                SpanDraw*=DrawRatio;
+                Shift.Z*=DrawRatio;
+            }
+        } else {
+            SpanDraw=SpanDraw.GetClampedToMaxSize(PaidLength);
+            Shift.Z=FMath::Clamp(Shift.Z,-.5*PaidLength,.5*PaidLength);
+        }
+        P+=Basis.InverseTransformVector((SpanDraw+Shift)*Back);
         SleeveNodes[n].Seat(P,Bind.Y,SpineSeat);
     });
     // Opening the ribs draws on the whole fold. A large change of

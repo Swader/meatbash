@@ -489,7 +489,15 @@ inline bool HoldSkinPatch(const Convex& Hull,const FBox& Bounds,
     // narrower than the normal search can resolve. Test the remaining
     // triangle/box separating axes. A plane outside the box is also
     // outside the actual convex, including cases with a bevel.
-    if(Loss==DBL_MAX&&From.Num()==3) {
+    // A proposed stop can still have a small axial debt even when
+    // every point clears a sloping rim. For an exact crossing query
+    // accept a separating edge plane before demanding more stroke.
+    if((Loss==DBL_MAX||Clearance==0.)&&From.Num()==3) {
+        // Keep the original pressure solution if these extra axes
+        // cannot prove separation. Contact prices determine the next
+        // vertex's stroke as well as the current one.
+        const bool HaveStop=Loss<DBL_MAX;
+        const FSkinPlane Priced=HaveStop?Stop:FSkinPlane{};
         const V Mid=Bounds.GetCenter(),Half=Bounds.GetExtent();
         auto Check=[&](V Axis) {
             if(!Axis.Normalize()) return;
@@ -504,6 +512,8 @@ inline bool HoldSkinPatch(const Convex& Hull,const FBox& Bounds,
             Check(D^V::RightVector);
             Check(D^V::UpVector);
         }
+        if(Clearance==0.&&Loss<1.e-8) return false;
+        if(HaveStop) Stop=Priced;
     }
     // An edge resting on a bevel can overlap the box on all axes.
     // The contact cone can be narrower than the resolution of the

@@ -1179,7 +1179,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         Query.AddIgnoredComponent(Body);
         TArray<FBearingPatch,TInlineAllocator<12>> Patches;
         TArray<FSphere,TInlineAllocator<2>> Cores;
-        struct FBarrier {V Axis;double Limit,Margin;int Patch=INDEX_NONE,Order=INDEX_NONE,HeelBounds=INDEX_NONE;};
+        struct FBarrier {V Axis;double Limit,Margin;int Patch=INDEX_NONE,Order=INDEX_NONE,HeelBounds=INDEX_NONE;double Crown=0.,Rim=0.;};
         struct FHeelEdge {
             FBox Bounds;
             FQuat ToMember;
@@ -1542,7 +1542,31 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                     // same cooked surface as a tread. There is no projecting
                     // rubble edge. Only anticipate travel up to core contact.
                     const bool RollingStock=Tube&&Moving&&!Member&&Stone&&Stone->Kind==FPart::Loose&&Stone->TimberStock();
-                    const double Edge=(Under||RollingStock)?.24:Stone&&Stone->Kind==FPart::Loose?FMath::Min(4.6,Stone->Size.GetMin()*.16):.89;
+                    // At rest a wide unbroken slab can bear directly on the
+                    // crown. Keep the extra clearance near its rim and when
+                    // approaching at speed, where the edge can catch a fold.
+                    const double Compression=FMath::SmoothStep(.13,.74,double(Squeeze));
+                    double Bearing=0.;
+                    const double Overhead=(SurfacePoint.Z-Root.Z)/Gap;
+                    if(Overhead>.765&&!RollingStock&&!Member&&!Panel&&Stone&&Stone->Kind==FPart::Loose&&
+                       Compression>0.) {
+                        const V Half=Stone->Size*.5;
+                        const auto FaceRotation=Object->GetComponentQuat();
+                        const V Site=FaceRotation.UnrotateVector(SurfacePoint-AnchorPoint);
+                        const V FacingAxis=FaceRotation.UnrotateVector((SurfacePoint-Root).GetSafeNormal());
+                        if(FBearingPatch::Covers(FBox(-Half,Half),Site,FacingAxis,Scale,Stone->Outline)) {
+                            // Keep room for the elastic recoil of a blow.
+                            // The resting crown takes up that space again.
+                            double Strain=0.;
+                            if(Tissue.Awake) for(const V& Shift:Tissue.Offsets)
+                                Strain=FMath::Max(Strain,Shift.SizeSquared());
+                            Bearing=Compression*FMath::SmoothStep(.765,.96,Overhead)*
+                                (1.-FMath::SmoothStep(.0,.11*Scale,Lead))*
+                                (1.-FMath::SmoothStep(.0,Cell*Cell,Strain));
+                        }
+                    }
+                    const double Reserve=Stone&&Stone->Kind==FPart::Loose?FMath::Min(4.6,Stone->Size.GetMin()*.16):.89;
+                    const double Edge=(Under||RollingStock)?.24:Reserve;
                     const double TravelToCore=Under?0.:RollingStock?FMath::Min(Lead,FMath::Max(0.,Gap-Radius())):Lead;
                     const double Limit=FMath::Max(.07,(Gap-Edge-TravelToCore)/Scale);
                     if(Member||Panel||(Stone&&(Stone->Kind==FPart::Loose||Stone->Kind==FPart::FallingSpan||Stone->Kind==FPart::Timber))) {
@@ -1597,7 +1621,10 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                             } else for(const auto& Corner:Stone->Outline) Include(Corner);
                         }
                         const double Stop=FMath::Max(.07,Limit-(Gap/Scale-Bounds.Depth));
-                        Planes.Add({Axis,Stop,(Under||RollingStock)?.011:.092+.086*FMath::SmoothStep(.13,.74,double(Squeeze)),Patch});
+                        const double Cushion=(Under||RollingStock)?.011:.092+.086*Compression;
+                        Planes.Add({Axis,Stop,Cushion,Patch});
+                        Planes.Last().Crown=Bearing;
+                        if(Bearing>0.) Planes.Last().Rim=FMath::Max(.07,(Gap-.24-TravelToCore)/Scale);
                         return;
                     }
                     auto* Same=Planes.FindByPredicate([&](const FBarrier& Plane){return Plane.Patch<0&&(Plane.Axis|Axis)>.9999999;});
@@ -1731,6 +1758,20 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
             for(auto& Plane:Barriers)
                 Plane.Margin=FMath::Min(Plane.Margin,.42*Plane.Limit);
         };
+        // Pressed between several walls, the muscle needs room to roll
+        // around the corner. Let a broad roof take the spare clearance
+        // only while the free flanks can accept the displaced volume.
+        for(auto& Face:Planes) if(Face.Crown>0.) {
+            double Open=1.;
+            for(const auto& Side:Planes) {
+                if(FMath::Abs(Side.Axis|Face.Axis)>.6||Side.Limit>=1.2) continue;
+                const double Reach=BearingAt(Side,Side.Axis*Side.Limit,Side.Limit);
+                Open=FMath::Min(Open,1.-Reach*(1.-FMath::SmoothStep(.82,1.2,Side.Limit)));
+            }
+            Face.Crown*=Open;
+            Face.Limit=FMath::Lerp(Face.Limit,Face.Rim,Face.Crown);
+            Face.Margin=FMath::Lerp(Face.Margin,.02,Face.Crown);
+        }
         FinishLimits(Planes);
         if(Mobile) for(auto& Toe:Toes) FinishLimits(Toe.Edges);
         // Index fixed rays by direction on a cube. The four corners of
@@ -1993,20 +2034,6 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         // A plate can fold a free wrist long after the ankle solve.
         // Carry the last printed contact with the moving root. Let the
         // muscle spend one stroke recovering before fitting new loads.
-        auto SlideFibre=[&](V Start,V Request,int Leg,int Vertex) {
-            auto SlideFoot=[&](V& Move) {
-                if(Leg<0||D.P[Vertex].Z>=.59) return;
-                const auto& Toe=Toes[Leg];
-                const double Contact=D.PadInfluence(Vertex,Crushed&&Toe.Seated);
-                const V From=Center+Start-Toe.Local;
-                V Tangent=Move;
-                for(const auto& Plane:Toe.Edges) SlideAt(From,Tangent,Plane);
-                Move=FMath::Lerp(Move,Tangent,Contact);
-            };
-            V Move=Request;
-            SlideFoot(Move);
-            return FBearingPatch::SlideFold(Start,Request,SlideMantle(Start,Move),Leg>=0,FitMantle,SlideFoot);
-        };
         TConstArrayView<FProcMeshVertex> PriorFold;
         FTransform CarriedSkin=FTransform::Identity;
         if(Mobile&&Dt>0.&&PriorFrame&&SkinStep!=INDEX_NONE&&SkinStep+1==Street.Frame) {
@@ -2018,6 +2045,59 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
             }
         }
         const double ReleasedPadStroke=PadSpeedLimit()*Dt/Scale;
+        // Project the whole finite bound along the ankle's inward
+        // normal. A print beyond its far support can keep all tangent
+        // motion and spend only the gap back to that support.
+        auto FarHeel=[&](const FBarrier& Plane,V From,V& Move) {
+            if(Plane.HeelBounds<0) return false;
+            const auto& Lip=HeelEdges[Plane.HeelBounds];
+            const V Axis=Lip.ToMember.RotateVector(Plane.Axis);
+            const double Far=(Lip.Bounds.GetCenter()|Axis)+(Lip.Bounds.GetExtent()|Axis.GetAbs());
+            const double Gap=(From|Plane.Axis)-Far;
+            if(Gap<0.) return false;
+            const double Into=-(Move|Plane.Axis);
+            const double Room=FMath::Max(.0,Gap-.31/Scale);
+            if(Into>Room&&Lip.Weight(From+Move)>0.) Move+=Plane.Axis*(Into-Room);
+            return true;
+        };
+        auto SlideFibre=[&](V Start,V Request,int Leg,int Vertex) {
+            // Strain relaxation acts on the same muscle as the ankle fit.
+            // Limit its total recovery from the carried print, allowing
+            // any extra clearance already forced by a hard contact.
+            V FromOld=V::ZeroVector;
+            double Share=0.;
+            if(Crushed&&Leg>=0&&D.P[Vertex].Z<.59&&!Toes[Leg].Seated&&!Toes[Leg].Embedded&&!PriorFold.IsEmpty()) {
+                FromOld=Center+Start-CarriedSkin.TransformPosition(PriorFold[Vertex].Position);
+                Share=D.PadInfluence(Vertex,false);
+                const double Reach=FMath::Max(ReleasedPadStroke,FromOld.Size());
+                const V Recovery=(FromOld+Request).GetClampedToMaxSize(Reach)-FromOld;
+                Request=FMath::Lerp(Request,Recovery,Share);
+            }
+            auto SlideFoot=[&](V& Move) {
+                if(Leg<0||D.P[Vertex].Z>=.59) return;
+                const auto& Toe=Toes[Leg];
+                const double Contact=D.PadInfluence(Vertex,Crushed&&Toe.Seated);
+                const V From=Center+Start-Toe.Local;
+                V Tangent=Move;
+                for(const auto& Plane:Toe.Edges) {
+                    if(Crushed&&!Toe.Seated&&!Toe.Embedded&&!PriorFold.IsEmpty()&&FarHeel(Plane,From,Tangent)) continue;
+                    SlideAt(From,Tangent,Plane);
+                }
+                Move=FMath::Lerp(Move,Tangent,Contact);
+            };
+            V Move=Request;
+            SlideFoot(Move);
+            const V End=FBearingPatch::SlideFold(Start,Request,SlideMantle(Start,Move),Leg>=0,FitMantle,SlideFoot);
+            // The tangent can turn a legal step away from the previous
+            // print. Keep the paid portion along that same clear path.
+            if(Share<=0.||V::DistSquared(End,Start-FromOld)<=FMath::Square(ReleasedPadStroke)) return End;
+            const V Step=End-Start;
+            const double Size=Step.Size();
+            if(Size<=1.e-10) return End;
+            const V Along=Step/Size;
+            const double Paid=FLimbMotion::WireTravel(FromOld,Along,ReleasedPadStroke,Size);
+            return End-Along*((Size-Paid)*Share);
+        };
         ParallelFor(TEXT("MantleClearance"),Pose.Num(),1536,[&](int i) {
             const V BeforeLoad=Pose[i]-Center;
             const V Fibre=(Transfer||Brace)?PressureAt(i):V::ZeroVector;
@@ -2030,7 +2110,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                 double Stress=0.,Peak=0.;
                 for(const auto& Plane:Candidates(Delta)) {
                     const double H=Delta|Plane.Axis;
-                    const double Depth=H-Plane.Limit*.79;
+                    const double Depth=H-Plane.Limit*(.79+.21*Plane.Crown);
                     if(Depth<=0.) continue;
                     const double Weight=BearingAt(Plane,Delta,H);
                     if(Weight==0.) continue;
@@ -2080,7 +2160,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                     const double Weight=BearingAt(Plane,Delta,H);
                     if(Weight==0.) continue;
                     TouchesLip|=H>Plane.Limit-Plane.Margin;
-                    const double Ratio=H*Bearing/Plane.Limit*Weight;
+                    const double Ratio=H*FMath::Lerp(Bearing,1.,.64*Plane.Crown)/Plane.Limit*Weight;
                     Closest=FMath::Max(Closest,Ratio);
                     PressureAxis+=Plane.Axis*FMath::Square(FMath::Max(0.,Ratio-.54));
                 }
@@ -2194,6 +2274,22 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         Relative+=Toe.Peel*FMath::Min(Edge,Room/NormalDraw);
                     }
                     V Fitted=Relative*FitAgainst(Relative,Toe.Edges);
+                    // The ankle can be on the other side of a thin member.
+                    // Keep the carried heel on its approach side instead
+                    // of pulling it through to the ankle's tangent.
+                    if(Pinned&&!Toe.Embedded&&!PriorFold.IsEmpty()&&Fitted!=Relative) {
+                        const V OldHeel=CarriedSkin.TransformPosition(PriorFold[i].Position)-Toe.Local;
+                        if(V::DistSquared(OldHeel,Fitted)>FMath::Square(ReleasedPadStroke)) {
+                            V Step=Relative-OldHeel;
+                            bool Clear=true;
+                            for(const auto& Plane:Toe.Edges) {
+                                const double H=Relative|Plane.Axis;
+                                if(H<=Plane.Limit-Plane.Margin||BearingAt(Plane,Relative,H)<=0.) continue;
+                                if(!FarHeel(Plane,OldHeel,Step)) {Clear=false;break;}
+                            }
+                            if(Clear) Fitted=OldHeel+Step;
+                        }
+                    }
                     if(PriorSole&&V::DistSquared(*PriorSole,Fitted)>FMath::Square(ReleasedPadStroke)) {
                         // Recover toward the compressed print. Applying the
                         // soft layer to the carried position each tick also
@@ -2800,7 +2896,12 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                     }
                 }
                 for(auto* Rigid:FoldSupports) {
-                    const bool Slide=!Pass&&Common&&!Rigid->IsInstanceSimulatingPhysics();
+                    const bool Moving=Rigid->IsInstanceSimulatingPhysics();
+                    const auto* Carrier=Moving&&Common&&Crushed?
+                        Street.RigidReceivers.Find(Rigid->OwnerComponent.Get()):nullptr;
+                    const bool Carried=Carrier&&Carrier->Continuous&&Carrier->Step==Street.Frame;
+                    const bool Slide=!Pass&&Common&&(!Moving||Carried);
+                    const bool StillMember=Pass&&Carried&&!PriorFold.IsEmpty()&&Carrier->Start.Equals(Carrier->End);
                     int FoldMember=INDEX_NONE;
                     VisitContactHulls(*Rigid,[&](const auto& Hull,const FTransform& BodyFrame,const FBox& Box) {
                         ++FoldMember;
@@ -2902,7 +3003,17 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                             const V Touch=P+PressAxis*Push;
                                             const double Share=FSkinPlane::FoldShare(Box,P,Touch,.11*Scale,Feather);
                                             const V Travel=FSkinPlane::FoldTravel(Hull,Box,P,PressAxis,Share*(Push+.08));
-                                            if(!Travel.IsZero()) MoveWeld(Id,ToHull.InverseTransformVector(Travel));
+                                            if(Travel.IsZero()) continue;
+                                            V SharedMove=ToHull.InverseTransformVector(Travel);
+                                            // Pressure shared by neighbouring folds is a
+                                            // soft drive. It cannot spend a second stroke
+                                            // or pull a released digit through the member.
+                                            // Directly embedded faces still separate below.
+                                            if(Crushed&&!Toes[k].Seated&&!Toes[k].Embedded&&!PriorFold.IsEmpty()) {
+                                                const V Start=Pose[Id]-Center;
+                                                SharedMove=SlideFibre(Start,SharedMove,k,Id)-Start;
+                                            }
+                                            if(!SharedMove.IsNearlyZero(1.e-10)) MoveWeld(Id,SharedMove);
                                         }
                                     }
                                 }
@@ -2934,9 +3045,16 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                     V Points[3];
                                     for(int j=0;j<3;++j) Points[j]=ToHull.TransformPosition(Pose[Faces[Face+j]]);
                                     if(Slide&&Face<Common&&!Toes[k].Seated) {
+                                        // Test both ends in the member's own frame. A loose
+                                        // panel can still separate two sides of the heel
+                                        // after it comes to rest. The last sweep resolves
+                                        // rotation and any motion outside this local fold.
                                         V Old[3];
-                                        for(int j=0;j<3;++j) Old[j]=ToHull.TransformPosition(PriorToSkin.TransformPosition(
-                                            OldSkin->ProcVertexBuffer[Faces[Face+j]].Position));
+                                        for(int j=0;j<3;++j) {
+                                            const V Site=OldSkin->ProcVertexBuffer[Faces[Face+j]].Position;
+                                            Old[j]=Carried?Carrier->Start.InverseTransformPosition(PriorFrame->TransformPosition(Site)):
+                                                ToHull.TransformPosition(PriorToSkin.TransformPosition(Site));
+                                        }
                                         FSkinPlane Wall;
                                         if(HoldSkinPatch(Hull,Box,Old,Points,Wall)) {
                                             // Retain the tangent of the approach. Let a
@@ -3034,6 +3152,39 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                         }
                                         Out=SeatPlane.Normal;
                                         PlaneHeight=SeatPlane.Height;
+                                        // A neighbouring fold can push a previously clear
+                                        // triangle across a stationary lip after pass zero.
+                                        // Before towing a free print to the ankle's side,
+                                        // try its own incoming support at this new pose.
+                                        if(StillMember&&!FollowRim&&Face<Common) {
+                                            auto Overdraw=[&](FSkinPlane HardPlane) {
+                                                for(int j=0;j<3;++j) {
+                                                    const int Id=Faces[Face+j];
+                                                    if(D.PadInfluence(Id,false)<1.) continue;
+                                                    const V At=ToHull.TransformPosition(Pose[Id]);
+                                                    const double Lift=HardPlane.Height-(At|HardPlane.Normal);
+                                                    if(Lift<=0.) continue;
+                                                    const V FromPrint=Pose[Id]-CarriedSkin.TransformPosition(PriorFold[Id].Position);
+                                                    const V Step=ToHull.InverseTransformVector(HardPlane.Normal*(Lift+.08));
+                                                    if((FromPrint+Step).SizeSquared()>FMath::Max(FromPrint.SizeSquared(),
+                                                        ReleasedPadStroke*ReleasedPadStroke)+1.e-12) return true;
+                                                }
+                                                return false;
+                                            };
+                                            if(Overdraw(SeatPlane)) {
+                                                V Old[3];
+                                                for(int j=0;j<3;++j) {
+                                                    const int Id=Faces[Face+j];
+                                                    Old[j]=ToHull.TransformPosition(PriorToSkin.TransformPosition(PriorFold[Id].Position));
+                                                    Points[j]=ToHull.TransformPosition(Pose[Id]);
+                                                }
+                                                FSkinPlane ApproachPlane;
+                                                if(HoldSkinPatch(Hull,Box,Old,Points,ApproachPlane)&&!Overdraw(ApproachPlane)) {
+                                                    Out=ApproachPlane.Normal;
+                                                    PlaneHeight=ApproachPlane.Height;
+                                                }
+                                            }
+                                        }
                                     }
                                     for(int j=0;j<3;++j) {
                                         const V Now=ToHull.TransformPosition(Pose[Faces[Face+j]]);

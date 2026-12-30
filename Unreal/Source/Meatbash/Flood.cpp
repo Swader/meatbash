@@ -3506,7 +3506,9 @@ static TOptional<FCrestEntry> CrestEntry(const FFlood& Pool,const FFlood::FBreak
     const double StepTime=FMath::Min(Dt,float(Lip.Age-Lip.MetAt));
     if(StepTime<=0.) return {};
     const double High=Lip.StartGap;
-    const double Deep=Pool.SurfaceZ(Tip-Pool.Origin,Cell)-Tip.Z;
+    // The pending return was sampled before the first visible gas
+    // layer. That layer cannot advance the same pressure impulse.
+    const double Deep=Lip.PendingDepth>=0.f?Lip.PendingDepth:Pool.SurfaceZ(Tip-Pool.Origin,Cell)-Tip.Z;
     if(High<0.||Deep<=0.) return {};
     const double Close=(High+Deep)/StepTime+.5*Pool.Gravity*StepTime;
     const double Age=2.*Deep/(Close+FMath::Sqrt(FMath::Max(.0,Close*Close-2.*Pool.Gravity*Deep)));
@@ -4484,7 +4486,8 @@ void FFlood::PrintCrests(bool Breached)
     struct FStrip {const FBreaker* Lip;V Centre;float Credit;double Elapsed;};
     TMap<int,FStrip,TInlineSetAllocator<8>> Strips;
     TMap<int,FVector4f,TInlineSetAllocator<16>> Extra;
-    for(const auto& Lip:Breakers) {
+    for(auto& Lip:Breakers) {
+        Lip.PendingDepth=-1.f;
         V Tip;
         const int i=CoveredTip(Lip,Tip);
         if(i<0) continue;

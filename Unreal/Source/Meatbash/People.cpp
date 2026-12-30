@@ -2766,6 +2766,7 @@ void FStreet::People(float Dt)
         // releases at toe-off with no remaining offset or speed.
         auto Flex=[](double U) {return U*FMath::Square(1.-U)*(1.+2.*U);};
         double YieldCm=0.,LoadArm=0.;
+        double ReboundLimit=DBL_MAX,PeakBend=0.;
         if(H.HasPose&&Dt>0.&&Dash>0.&&!H.Falling&&H.Stumble<=0.) {
             for(int b=0;b<2;++b) if(auto* Tread=H.Soles[b].Support.Get()) {
                 auto& Shoe=H.Soles[b];
@@ -2807,6 +2808,30 @@ void FStreet::People(float Dt)
                     const double Give=Shoe.YieldTravel*Flex(U);
                     if(Give>YieldCm) {
                         YieldCm=Give;
+                        // The recorded uphill drive and a compressed knee
+                        // cannot extend the same leg twice. During recovery
+                        // the foot can return only the bend it has released.
+                        const double Peak=(1.+FMath::Sqrt(33.))/16.;
+                        PeakBend=Shoe.YieldTravel*Flex(Peak);
+                        ReboundLimit=DBL_MAX;
+                        if(U>Peak) {
+                            const double Earlier=FMath::Max(Peak,U-Advance/(Off-Shoe.YieldStart));
+                            double Freed=Shoe.YieldTravel*Flex(Earlier)-Give;
+                            // The knee reaches its fastest extension where
+                            // Flex'' vanishes. As it slows, the loaded toe
+                            // can still drive the ankle up. Count the larger
+                            // lift over the overlapping part of the step.
+                            if(U>.75&&U>Earlier) {
+                                const int Shin=2+4*b;
+                                const double OldAnkle=Before[Shin].TransformPosition(TipOf(Shin)).Z;
+                                const double RollRise=FrameOf.TransformPosition(Targets[b]).Z-OldAnkle;
+                                const double Late=(U-FMath::Max(.75,Earlier))/(U-Earlier);
+                                Freed+=Late*FMath::Max(0.,RollRise-Freed);
+                            }
+                            const double Lowest=RequestedHip-PeakBend/PedestrianHeight;
+                            const double Reach=(PriorHip+Freed-PelvisBase.Z)/PedestrianHeight-Joints[0].Z;
+                            ReboundLimit=FMath::Max(Lowest,Reach);
+                        }
                         LoadArm=(Seat-FrameOf.TransformPosition(Joints[0]+Shift))|FrameOf.GetUnitAxis(EAxis::Y);
                     }
                 }
@@ -2823,10 +2848,13 @@ void FStreet::People(float Dt)
             // PriorHip already contains the last bend. Apply the stroke
             // to the requested pose, then spend only the part still
             // missing after the limit on hip recovery.
-            const double LoadedHip=RequestedHip-YieldCm/PedestrianHeight;
+            const double LoadedHip=FMath::Min(RequestedHip-YieldCm/PedestrianHeight,ReboundLimit);
             const double Give=FMath::Max(.0,Shift.Z-FMath::Max3(Descent,-.192,LoadedHip));
             Shift.Z-=Give;
-            LandingRoll=.75*Give*PedestrianHeight*LoadArm/FMath::Max(1.,SpineArm.SizeSquared());
+            // Keep the ribs over the loaded hip through the part of
+            // the bend already supplied by the vertical speed limit.
+            const double KneeTravel=FMath::Min(PeakBend,FMath::Max(.0,RequestedHip-Shift.Z)*PedestrianHeight);
+            LandingRoll=.75*KneeTravel*LoadArm/FMath::Max(1.,SpineArm.SizeSquared());
             if(Review&&PedestrianId==FollowPedestrian())
                 UE_LOG(LogTemp,Display,TEXT("Landing load %.3f id %d phase %.4f foot %d%d descent %.3f travel %.3f give %.3f roll %.4f"),
                     Time,PedestrianId,TravelFraction,int(H.Soles[0].Support.IsValid()),int(H.Soles[1].Support.IsValid()),
@@ -5621,8 +5649,13 @@ bool FStreet::CheckSprint()
         // Measure the closing speed before the support changes and the
         // take-up speed of the fitted knee over its actual stance.
         TArray<double> LoadedArc;
-        for(int ArrivalCase:{0,1,2}) {
+        // Preserve the straight trials. Add a matched pair at the film
+        // cadence, turning off the loaded boot on the third support pose.
+        for(int ArrivalCase=0;ArrivalCase<(DiagonalHz==24?5:3);++ArrivalCase) {
             const bool OffLedge=ArrivalCase!=0;
+            const bool CutBack=ArrivalCase>=3;
+            const bool RemoveStroke=ArrivalCase==2||ArrivalCase==4;
+            if(!RemoveStroke) LoadedArc.Reset();
             ResetStride();
             const double LipCm=OffLedge?15.:0.;
             auto* DropDeck=OffLedge?PrepareShape(TEXT("Cube"),TEXT("cement"),
@@ -5666,23 +5699,56 @@ bool FStreet::CheckSprint()
                 // accumulate to more than the peak of the knee stroke.
                 const double BearingPeak=(1.+FMath::Sqrt(33.))/16.;
                 auto& LoadedShoe=Runner.Soles[CrossingBoot];
-                const double YieldLimit=LoadedShoe.YieldTravel*BearingPeak*
-                    FMath::Square(1.-BearingPeak)*(1.+2.*BearingPeak);
-                if(ArrivalCase==2) LoadedShoe.YieldTravel=0.;
+                const double TravelCm=LoadedShoe.YieldTravel;
+                auto StrokeAt=[TravelCm](double U) {return TravelCm*U*FMath::Square(1.-U)*(1.+2.*U);};
+                const double YieldLimit=StrokeAt(BearingPeak);
+                if(RemoveStroke) LoadedShoe.YieldTravel=0.;
                 double MaxBend=0.,LastBend=0.;
                 int RunInterval=0;
                 for(;RunInterval<DiagonalHz/2&&!Runner.Down;++RunInterval) {
                     if(!LoadedShoe.Support.IsValid()) break;
                     const double StepHip=Runner.Model->GetComponentTransform().TransformPosition(
                         Runner.Bind[0].TransformPosition(Joints[0])).Z;
-                    if(ArrivalCase==1) LoadedArc.Add(StepHip);
+                    if(CutBack&&RunInterval==1) Runner.Route=V::RightVector*(CrossingBoot?-1.:1.);
+                    if(!RemoveStroke) LoadedArc.Add(StepHip);
                     else if(LoadedArc.IsValidIndex(RunInterval)) {
                         LastBend=StepHip-LoadedArc[RunInterval];
                         MaxBend=FMath::Max(MaxBend,LastBend);
+                        if(CutBack&&RunInterval==2) {
+                            // First rebound. Credit the released knee travel OR the
+                            // rise required to stay within peak bend, never both.
+                            const double BootPhase=FMath::Frac(Runner.Cycle/(2.*PI)+.5*CrossingBoot);
+                            const double U=(BootPhase-LoadedShoe.YieldStart)/(LoadedShoe.Release-LoadedShoe.YieldStart);
+                            const double RiseCm=LoadedArc[2]-LoadedArc[1];
+                            const double AllowCm=FMath::Max(YieldLimit-StrokeAt(U),StepHip-YieldLimit-LoadedArc[1]);
+                            UE_LOG(LogTemp,Display,TEXT("Street rebound boot %d phase %.4f turn %.3f rise %.3f allowed %.3f cm"),
+                                CrossingBoot,U,Runner.Heading.Y,RiseCm,AllowCm);
+                            OK&=U>BearingPeak&&U<1.&&Runner.Heading.Y*(CrossingBoot?-1.:1.)>0.&&RiseCm<=AllowCm+.05;
+                        }
                     }
                     Lane->People(DiagonalDt);
                 }
-                if(ArrivalCase==2) {
+                if(CutBack&&!LoadedShoe.Support.IsValid()&&LoadedArc.Num()>=3) {
+                    // After the toe leaves the kerb, the next airborne
+                    // pose cannot gain a second push from that foot.
+                    const double FreeHip=Runner.Model->GetComponentTransform().TransformPosition(
+                        Runner.Bind[0].TransformPosition(Joints[0])).Z;
+                    if(!RemoveStroke) {
+                        UE_LOG(LogTemp,Display,TEXT("Street rebound flight boot %d hip %.3f %.3f %.3f %.3f free %.3f"),
+                            CrossingBoot,LoadedArc[0],LoadedArc[1],LoadedArc[2],LoadedArc.Last(),FreeHip);
+                        OK&=!Runner.Soles[1-CrossingBoot].Support.IsValid()&&
+                            FreeHip-LoadedArc.Last()<=LoadedArc.Last()-LoadedArc[LoadedArc.Num()-2]+.01;
+                        Lane->People(DiagonalDt);
+                        const double FollowHip=Runner.Model->GetComponentTransform().TransformPosition(
+                            Runner.Bind[0].TransformPosition(Joints[0])).Z;
+                        UE_LOG(LogTemp,Display,TEXT("Street rebound coast boot %d rise %.3f first %.3f second %.3f"),
+                            CrossingBoot,LoadedArc.Last()-LoadedArc[LoadedArc.Num()-2],FreeHip-LoadedArc.Last(),FollowHip-FreeHip);
+                        OK&=!Runner.Soles[0].Support.IsValid()&&!Runner.Soles[1].Support.IsValid()&&
+                            FollowHip-FreeHip<=FreeHip-LoadedArc.Last()+.01;
+                    }
+                }
+                if(RemoveStroke) {
+                    if(CutBack) OK&=RunInterval>=3;
                     UE_LOG(LogTemp,Display,TEXT("Street knee stroke %d Hz boot %d samples %d bend %.3f bound %.3f last %.3f"),
                         DiagonalHz,CrossingBoot,RunInterval,MaxBend,YieldLimit,LastBend);
                     OK&=RunInterval==LoadedArc.Num()&&RunInterval>1&&!Runner.Down&&!LoadedShoe.Support.IsValid()&&

@@ -292,13 +292,34 @@ struct FBearingPatch {
     // A moving face can still cover the whole pressure patch after
     // its fixings fail. Project the circular patch onto each local
     // axis. The bearing thickness must not count as lateral clearance.
-    static bool Covers(const FBox& Bounds,FVector Centre,FVector Normal,double Width) {
+    static bool Covers(const FBox& Bounds,FVector Centre,FVector Normal,double Width,
+                       TConstArrayView<FVector2D> Outline={}) {
         const FVector Margin=Bounds.GetExtent()-(Centre-Bounds.GetCenter()).GetAbs();
         for(int i=0;i<3;i++) {
             const double Gap=Margin[i]+.001;
             if(Gap<0.||Gap*Gap<Width*Width*(1.-Normal[i]*Normal[i])) return false;
         }
-        return true;
+        if(Outline.IsEmpty()) return true;
+        // A fractured wall is a convex extrusion along X. Apply the
+        // same disk projection to the cut edges, in physical units.
+        const FVector Size=Bounds.GetSize(),At=Centre-Bounds.GetCenter();
+        const FVector2D Span(Size.Y,Size.Z),Point(At.Y,At.Z);
+        FVector2D A=(Outline.Last()-FVector2D(.5,.5))*Span;
+        bool Left=false,Right=false;
+        for(const auto& UV:Outline) {
+            const FVector2D B=(UV-FVector2D(.5,.5))*Span;
+            const FVector2D Edge=B-A;
+            const double Length=Edge.Size();
+            if(Length>.001) {
+                const double Side=(Edge^(Point-A))/Length;
+                Left|=Side>.001;
+                Right|=Side<-.001;
+                const double Dot=(Edge.X*Normal.Z-Edge.Y*Normal.Y)/Length;
+                if((Left&&Right)||FMath::Square(FMath::Abs(Side)+.001)<Width*Width*(1.-Dot*Dot)) return false;
+            }
+            A=B;
+        }
+        return Left||Right;
     }
 
     // A free fragment loads the skin around its own footprint.

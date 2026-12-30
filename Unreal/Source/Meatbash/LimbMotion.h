@@ -1346,7 +1346,7 @@ struct FLimbMotion
                    int Corner,V Bed,V Pulled,double Draw,FKnots* Knots=nullptr,TConstArrayView<double> Reach2={},
                    TConstArrayView<FLoadedEdge> Loaded={},
                    TFunctionRef<void(TFunctionRef<void(V,double)>)> OtherEdges=[](TFunctionRef<void(V,double)>){},
-                   TFunctionRef<bool()> ClearFan=[](){return false;}) const
+                   TFunctionRef<bool(V)> ClearFan=[](V){return false;}) const
     {
         bool TautStop=false;
         const V Free=ReleaseFace(Hull,Bounds,Old,Aim,Corner,Bed,Pulled,Draw,Knots,Reach2,Loaded,TautStop,OtherEdges);
@@ -1359,7 +1359,11 @@ struct FLimbMotion
            V::DistSquared(Aim[Corner],Bed)>Draw*Draw&&V::DistSquared(Pulled,Aim[Corner])<=Draw*Draw&&
            V::DistSquared(Pulled,Free)>Draw*Draw) {
             const V Before=End.InverseTransformPosition(Start.TransformPosition(Old[Corner]));
-            if(V::DistSquared(Pulled,Before)<=V::DistSquared(Bed,Before)) {
+            // A taut neighbour can already have drawn this corner past
+            // its free stroke. Allow a shorter stop on that same sweep.
+            const double Stroke2=V::DistSquared(Pulled,Before);
+            if(Stroke2<=V::DistSquared(Bed,Before)||
+               (!Thin&&!Loaded.IsEmpty()&&Stroke2<V::DistSquared(Aim[Corner],Before))) {
                 V Face[3]={Aim[0],Aim[1],Aim[2]};
                 FSkinPlane Wall;
                 Face[Corner]=Free;
@@ -1371,7 +1375,7 @@ struct FLimbMotion
                     Hold(Hull,Bounds,Old,Face,Wall,{},{},0.,Knots);
                 if(Crosses) {
                     Face[Corner]=Pulled;
-                    TautStop=!Hold(Hull,Bounds,Old,Face,Wall,{},{},0.,Knots)&&(!Thin||ClearFan());
+                    TautStop=!Hold(Hull,Bounds,Old,Face,Wall,{},{},0.,Knots)&&(!Thin||ClearFan(Pulled));
                 }
             }
         }
@@ -1405,13 +1409,45 @@ struct FLimbMotion
                     V Held[3]={Aim[0],Aim[1],Aim[2]};
                     Held[Corner]=Pulled;
                     FSkinPlane Wall;
-                    TautStop=!Hold(Hull,Bounds,Old,Held,Wall,{},{},0.,Knots)&&(Radial||ClearFan());
+                    TautStop=!Hold(Hull,Bounds,Old,Held,Wall,{},{},0.,Knots)&&(Radial||ClearFan(Pulled));
                     break;
                 }
             }
         }
-        if(!TautStop||Pulled.Equals(Free,1.e-8)) return Free;
-        // Both endpoints have passed their stroke and clearance tests.
+        if(Pulled.Equals(Free,1.e-8)) return Free;
+        // A rolling solid can overtake the old world point. The
+        // new face can clear while its release threads a loaded
+        // stitch. Try the shortest seat on the old supporting plane.
+        if(!TautStop) {
+            if(!Thin||Loaded.IsEmpty()||Reach2.IsEmpty()||
+               V::DistSquared(Pulled,Bed)<=Draw*Draw||V::DistSquared(Pulled,Aim[Corner])>Draw*Draw) return Free;
+            const V Before=End.InverseTransformPosition(Start.TransformPosition(Old[Corner]));
+            if(!Bounds.IsInside(Before)||!Loaded.ContainsByPredicate([&](const FLoadedEdge& Link) {
+                if(V::DistSquared(Free,Link.Peer)<=FMath::Max(Link.Limit2,V::DistSquared(Pulled,Link.Peer))) return false;
+                const V Stitch=FMath::ClosestPointOnSegment(Pulled,Free,Link.Peer);
+                Chaos::FVec3 Gauge;
+                return Bounds.IsInside(Stitch)&&Hull.PhiWithNormal(Stitch,Gauge)<-.001;
+            })) return Free;
+            Chaos::FVec3 Axis;
+            if(Hull.PhiWithNormal(Before,Axis)>=0.) return Free;
+            const double Gap=Hull.PhiWithNormal(Old[Corner],Axis);
+            if(Gap<FSkinPlane::Clearance) return Free;
+            const V FaceAxis=Axis;
+            V Seat=Before+FaceAxis*(((Old[Corner]-Before)|FaceAxis)-Gap);
+            // The old tangent may project beyond the flat. Return to
+            // the shared edge along the face before adding clearance.
+            const double Height=Hull.PhiWithNormal(Seat,Axis);
+            if(Height>.001) {
+                const V Side=V::VectorPlaneProject(V(Axis),FaceAxis);
+                if(Side.SizeSquared()<1.e-8) return Free;
+                Seat-=Side*(Height/Side.SizeSquared());
+            }
+            Seat+=FaceAxis*FSkinPlane::Clearance;
+            if(V::DistSquared(Seat,Before)>=FMath::Min(V::DistSquared(Free,Before),V::DistSquared(Aim[Corner],Before))||
+               V::DistSquared(Seat,Pulled)>Draw*Draw||V::DistSquared(Seat,Bed)>Draw*Draw||
+               FMath::Abs(Hull.PhiWithNormal(Seat,Axis)-FSkinPlane::Clearance)>.001) return Free;
+            Pulled=Seat;
+        }
         // A stitch under no prior load can still be the shortest one
         // on the other side of a weld. Read it only on a real choice.
         double FullDrop=0.,FullStop=0.;
@@ -1423,7 +1459,17 @@ struct FLimbMotion
         for(int j=0;j<3;++j) if(j!=Corner) Measure(Aim[j],Reach2[j]);
         for(const auto& Link:Loaded) Measure(Link.Peer,Link.Limit2);
         OtherEdges(Measure);
-        return FullStop<FullDrop?Pulled:Free;
+        if(FullStop>=FullDrop) return Free;
+        if(!TautStop) {
+            // The new seat must fit every stitch and clear both
+            // this triangle and the adjoining faces through the turn.
+            if(FullStop>0.) return Free;
+            V Held[3]={Aim[0],Aim[1],Aim[2]};
+            Held[Corner]=Pulled;
+            FSkinPlane Wall;
+            if(Hold(Hull,Bounds,Old,Held,Wall,{},{},0.,Knots)||!ClearFan(Pulled)) return Free;
+        }
+        return Pulled;
     }
 
     template<class Convex>

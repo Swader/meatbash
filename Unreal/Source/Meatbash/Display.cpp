@@ -3,6 +3,11 @@
 #include "Engine/OverlapResult.h"
 #include "Async/ParallelFor.h"
 #include "ConvexProfiles.h"
+#include "ContactHull.h"
+#include "Chaos/GJK.h"
+#include "Chaos/CastingUtilities.h"
+#include "Chaos/TriangleRegister.h"
+#include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 #include "Physics/GenericPhysicsInterface.h"
 #include "PhysicsEngine/PhysicsSettings.h"
 #include "Chaos/CollisionConvexMesh.h"
@@ -741,6 +746,120 @@ void FStreet::DropProducts(UPrimitiveComponent* Cabinet,TOptional<V> At,int Coun
     UE_LOG(LogTemp,Display,TEXT("Display at site %d shed %d products, %.2f kg. %d still on shelves"),Site,Dropped,OriginalMass-Stock.Mass,Stock.Items.Num());
 }
 
+// The last closed hand is supported by the actual moving grip. Before
+// advancing the load, a loose packet can reach that skin without ever
+// touching its rigid backing. Spend the free gap once across the step.
+void BraceGoods(FStreet& Rig,float Dt)
+{
+    auto* Support=Rig.Held;
+    const auto& G=Rig.Player;
+    if(!Support||!G.Flexor.GripEnds||!G.Tendon||Dt<=0.f||!Support->IsSimulatingPhysics()) return;
+    const auto* Pads=G.Tendon->GetProcMeshSection(2);
+    if(!Pads||!Pads->bSectionVisible||Pads->ProcVertexBuffer.IsEmpty()) return;
+    const auto& Hand=G.Tendon->GetComponentTransform();
+    const FBox Palm=Pads->SectionLocalBox.TransformBy(Hand);
+    FCollisionQueryParams Touch;
+    Touch.AddIgnoredComponent(G.Body);
+    Touch.AddIgnoredComponent(Support);
+    TArray<FOverlapResult> Hits;
+    Rig.World->OverlapMultiByChannel(Hits,Palm.GetCenter(),FQuat::Identity,ECC_Visibility,
+        FCollisionShape::MakeBox(Palm.GetExtent()+V(.23*G.Radius())),Touch);
+    TArray<UPrimitiveComponent*,TInlineAllocator<4>> Goods;
+    for(const auto& Hit:Hits) {
+        auto* Object=Hit.GetComponent();
+        const auto* Part=Rig.Parts.Find(Object);
+        if(Hit.bBlockingHit&&Object&&Object->IsPhysicsCollisionEnabled()&&Part&&Part->Packed()&&
+           Part->CanNudge(Object,G.PhysicalMass()))
+            Goods.AddUnique(Object);
+    }
+    struct FMotion {
+        V Centre,Drift,Spin;
+        explicit FMotion(UPrimitiveComponent* Piece) {
+            const auto& Actor=Piece->BodyInstance.GetPhysicsActor()->GetGameThreadAPI();
+            Centre=Piece->GetCenterOfMass();
+            Drift=Piece->GetPhysicsLinearVelocity()+V(Actor.LinearImpulseVelocity());
+            Spin=Piece->GetPhysicsAngularVelocityInRadians()+V(Actor.AngularImpulseVelocity());
+        }
+        V At(V P) const {return Drift+(Spin^(P-Centre));}
+    };
+    TArray<V> SkinSites;
+    for(auto* Packet:Goods) {
+        const FMotion Grip(Support),Loose(Packet);
+        double Closing=0.,First=1.;
+        V At=V::ZeroVector,Normal=V::ZeroVector;
+        // A carton corner can enter between the digits before either
+        // endpoint touches. Sweep the actual triangles against each cooked
+        // convex in the packet frame. A single constraint accounts for
+        // the first closing contact across all five fingers.
+        VisitContactHulls(Packet->BodyInstance,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+            const V Drift=Frame.InverseTransformVectorNoScale((Grip.At(Frame.GetLocation())-Loose.At(Frame.GetLocation()))*Dt);
+            const V Turn=Frame.InverseTransformVectorNoScale((Grip.Spin-Loose.Spin)*Dt);
+            if(Turn.IsZero()&&Drift.Size()<=.0001) return;
+            SkinSites.Reset(Pads->ProcVertexBuffer.Num());
+            for(const auto& Vertex:Pads->ProcVertexBuffer)
+                SkinSites.Add(Frame.InverseTransformPosition(Hand.TransformPosition(Vertex.Position)));
+            auto Corner=[](V P) {return MakeVectorRegister(float(P.X),float(P.Y),float(P.Z),0.f);};
+            Chaos::Utilities::CastHelperNoUnwrap(Hull,Chaos::FRigidTransform3::Identity,[&](const auto& SolidBody,const auto& Relative) {
+                const auto& Faces=Pads->ProcIndexBuffer;
+                for(int i=0;i+2<Faces.Num();i+=3) {
+                    const V A=SkinSites[Faces[i]],B=SkinSites[Faces[i+1]],C=SkinSites[Faces[i+2]];
+                    const V P=(A+B+C)/3.;
+                    const V Travel=Drift+(Turn^P);
+                    const V Low=A.ComponentMin(B).ComponentMin(C),High=A.ComponentMax(B).ComponentMax(C);
+                    if(!Bounds.Intersect(FBox(Low+Travel.ComponentMin(V::ZeroVector),High+Travel.ComponentMax(V::ZeroVector)))) continue;
+                    if(((B-A)^(C-A)).SizeSquared()<1.e-16) continue;
+                    const double Length=Travel.Size();
+                    if(Length<=.0001) continue;
+                    const Chaos::FTriangleRegister Patch(Corner(A),Corner(B),Corner(C));
+                    Chaos::FReal Entry;
+                    Chaos::FVec3 Local,Axis;
+                    if(!Chaos::GJKRaycast2(SolidBody,Patch,Relative,Chaos::FVec3(Travel/Length),Length,Entry,Local,Axis,0.,true)) continue;
+                    const V N=Frame.TransformVectorNoScale(Axis),Point=Frame.TransformPosition(Local);
+                    // The centroid locates the contact. Only the approaching
+                    // point's own speed can spend the remaining normal gap.
+                    const double Gap=FMath::Max(.0,-(Travel|V(Axis))*FMath::Max(.0,Entry)/Length);
+                    const double Speed=(Loose.At(Point)-Grip.At(Point))|N;
+                    const double Rate=Speed-Gap/Dt;
+                    if(Rate<=0.) continue;
+                    const double Fraction=Gap/(Speed*Dt);
+                    if(Fraction>First||(Fraction==First&&Rate<=Closing)) continue;
+                    // A spinning packet can brush past the crease while the
+                    // translated patch reaches it. Reject if a plane separates
+                    // the entire arc, allowing for the bend of both chords.
+                    if(Gap>0.&&!Turn.IsNearlyZero()) {
+                        const V Mid=Bounds.GetCenter(),Half=Bounds.GetExtent();
+                        auto MaxBox=[&](V K) {return (Mid|K)+(Half|K.GetAbs());};
+                        auto MinPad=[&](V K) {return FMath::Min3(A|K,B|K,C|K);};
+                        const V Pivot=Frame.InverseTransformPosition(Grip.Centre);
+                        const double Arm=FMath::Sqrt(FMath::Max3(V::DistSquared(Pivot,A),V::DistSquared(Pivot,B),V::DistSquared(Pivot,C)));
+                        const double BodyArm=Half.Size()+V::Dist(Mid,Frame.InverseTransformPosition(Loose.Centre));
+                        const double Sag=(Grip.Spin.SizeSquared()*Arm+Loose.Spin.SizeSquared()*BodyArm)*(Dt*Dt*.125);
+                        if(MinPad(Axis)-MaxBox(Axis)>Sag) {
+                            const FQuat HandTurn=FQuat::MakeFromRotationVector(Grip.Spin*Dt);
+                            const FQuat BoxTurn=FQuat::MakeFromRotationVector(Loose.Spin*Dt);
+                            const V HandAxis=Frame.InverseTransformVectorNoScale(HandTurn.UnrotateVector(N));
+                            const V BoxAxis=Frame.InverseTransformVectorNoScale(BoxTurn.UnrotateVector(N));
+                            const V Origin=Frame.GetLocation();
+                            const V Offset=Grip.Centre-Loose.Centre+(Grip.Drift-Loose.Drift)*Dt+
+                                HandTurn.RotateVector(Origin-Grip.Centre)-BoxTurn.RotateVector(Origin-Loose.Centre);
+                            if((Offset|N)+MinPad(HandAxis)-MaxBox(BoxAxis)>Sag) continue;
+                        }
+                    }
+                    First=Fraction;Closing=Rate;At=Point;Normal=N;
+                }
+            });
+        });
+        if(Closing<=0.) continue;
+        // One normal constraint across all pads and hulls. Put both
+        // impulses at the same point to conserve angular momentum.
+        const double A=FStreet::PointMass(Packet->BodyInstance,At,Normal);
+        const double B=FStreet::PointMass(Support->BodyInstance,At,Normal);
+        const V Impulse=Normal*(Closing*A*B/(A+B));
+        Packet->AddImpulseAtLocation(-Impulse,At);
+        Support->AddImpulseAtLocation(Impulse,At);
+    }
+}
+
 void FStreet::ShiftStock(float Dt)
 {
     for(auto& [Cabinet,Stock]:Displays) {
@@ -766,4 +885,5 @@ void FStreet::ShiftStock(float Dt)
         Stock.Release-=Loose;
         DropProducts(Cabinet,{},Loose);
     }
+    BraceGoods(*this,Dt);
 }

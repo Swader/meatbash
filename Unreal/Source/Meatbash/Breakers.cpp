@@ -1082,12 +1082,14 @@ bool CheckReturningFoam()
 
 // Recheck only the last descending endpoint. Redrawing the pool can
 // change this endpoint, never the gap at the start of the interval.
-int FFlood::CoveredTip(const FBreaker& A,V& Tip) const
+int FFlood::CoveredTip(FBreaker& A,V& Tip) const
 {
     if(A.FallDt<=0.f||A.StartGap<0.) return INDEX_NONE;
     Tip=A.TipAt(A.Age,Gravity);
     const int i=CellAt(Tip);
-    return RunoutFraction(i)>0.f&&Tip.Z<SurfaceZ(Tip-Origin,i)?i:INDEX_NONE;
+    if(RunoutFraction(i)<=0.f) return INDEX_NONE;
+    if(A.PendingDepth<0.f) A.PendingDepth=float(FMath::Max(0.,SurfaceZ(Tip-Origin,i)-Tip.Z));
+    return A.PendingDepth>0.f?i:INDEX_NONE;
 }
 
 void FFlood::CatchCrests()
@@ -1311,6 +1313,7 @@ void FFlood::AdvanceBreakers(float Dt,int First,FReturnAir* AfterFlow)
     for(int k=Breakers.Num()-1;k>=First;k--) {
         auto& A=Breakers[k];
         if(Dt>0.f&&A.SupplyLine) ReadFeed(A);
+        A.PendingDepth=-1.f;
         A.Age+=Dt;
         const V Tip=A.TipAt(A.Age,Gravity);
         const int i=CellAt(Tip);
@@ -1782,9 +1785,10 @@ void FFlood::DrawBreakers()
                     const double Released=FMath::SmoothStep(.14,.55,Progress);
                     const double Free=Released*(1.-FMath::SmoothStep(.41,FilmEnd,Flight));
                     Clearance=Pt.Z-Depth;
-                    const double Above=FMath::SmoothStep(.0,FMath::Min(6.,.17*Radius),Clearance);
-                    Cohesion=FMath::Lerp(Free,1.,Hold)*Above;
-                    if(A.FeedDepth>0.f) Connected=FMath::Lerp(Released,1.,Hold)*Above;
+                    if(Clearance>0.) {
+                        Cohesion=FMath::Lerp(Free,1.,Hold);
+                        if(A.FeedDepth>0.f) Connected=FMath::Lerp(Released,1.,Hold);
+                    }
                 }
                 // A receding pool cannot expose water already returned to it.
                 bool Spent=SourceExpired||ParcelReturned(A,Gravity,Time,D.Z);
@@ -1806,7 +1810,10 @@ void FFlood::DrawBreakers()
                     FVector2D(Label.X,Label.Y)/LacePitch;
                 const double Fade=1.-FMath::SmoothStep(.67+.08*Ridge,1.,Slit?FMath::Abs(Wing):U);
                 const double Density=FMath::Clamp((1.-S*S)*(1.-BandAge*BandAge)*(.67+.34*Ridge)*Fade*.62,0.,1.);
-                Tint[Id]=FColor(FMath::Clamp(68.+122.*Progress+Ridge*54.,0.,255.),128,128,255*Density*Cohesion);
+                // Fade the mist and slit spray into the pool. The rolling
+                // column already loses its submerged path to Wet.Gap.
+                const double SprayCover=Cohesion*FMath::SmoothStep(.0,FMath::Min(6.,.17*Radius),Clearance);
+                Tint[Id]=FColor(FMath::Clamp(68.+122.*Progress+Ridge*54.,0.,255.),128,128,255*Density*SprayCover);
                 if(Slit) {
                     // The free edge mixes first. The core stays clear
                     // until transverse motion carries air in from the
@@ -1819,7 +1826,7 @@ void FFlood::DrawBreakers()
                     // The exposed ribbon has a liquid path until it
                     // breaks apart. Reuse its original release and
                     // immersion mask, including the free edges.
-                    Film[y*Across+x]={float(Clearance),float((1.-S*S)*Fade*Cohesion),float(Mixed)};
+                    Film[y*Across+x]={float(Clearance),float((1.-S*S)*Fade*SprayCover),float(Mixed)};
                 } else if(A.FeedDepth>0.f) {
                     // A breaking wave carries clear water beneath its
                     // aerated rim. The foam rolls back down the face as

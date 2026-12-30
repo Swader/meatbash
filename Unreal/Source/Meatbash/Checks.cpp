@@ -19,6 +19,7 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "Chaos/Convex.h"
+#include "Chaos/Box.h"
 #include "Chaos/Collision/CollisionFilter.h"
 #include "Materials/Material.h"
 #include "Chaos/AABB.h"
@@ -32,6 +33,10 @@
 #include "Misc/Parse.h"
 #include <cmath>
 #include <limits>
+
+namespace StreetLens {
+    TOptional<FStreet::FGripChoice> PreviewGrip(const FStreet& S,bool SeeRack);
+}
 
 // Compare the first contact point as well as the decision to split a
 // moving wire interval. The witness sets the barycentric impulse.
@@ -800,6 +805,196 @@ static bool CheckFoldBacking(FStreet& Rig,V Base)
     return Valid;
 }
 
+// Two faces of the same free forepaw at a display end. The second
+// face's outside tips already met the end stop. Replay the two sweeps
+// in scan order, sharing their actual corner and rest lengths.
+static bool CheckDisplayFold(FStreet& Rig,V Base,const FScan& Brute)
+{
+    if(!Brute.P.IsValidIndex(31557)) return false;
+    ++Rig.Frame;
+    FPart Rack;
+    Rack.Kind=FPart::Loose;
+    Rack.Finish=TEXT("display");
+    Rack.Size=V(75.,412.,223.);
+    Rack.Center=Base+V(-.445286,.542533,.206369);
+    Rack.Angle=Rot(-3.835214,-173.102815,-.797378);
+    auto* Piece=Rig.Add(Rack);
+    Rig.CaptureRelease(MakeArrayView(&Piece,1));
+    Piece->SetWorldLocationAndRotation(Base,Rot(-3.946370,-173.164457,-.851975),
+        false,nullptr,ETeleportType::TeleportPhysics);
+    Rig.ReadReceivers();
+    const auto& Track=Rig.RigidReceivers.FindChecked(Piece);
+    const FLimbMotion Motion(Track.Start,Track.End);
+    constexpr double Scale=87.4024;
+    const double Draw=Scale*.21*(Rig.Tune.FibreStretch-1.);
+    auto& Leg=Rig.Player;
+    Leg.Body->SetWorldLocation(Base-V(93.64,-238.24,71.35));
+    Leg.Hide->SetWorldTransform(FTransform(FQuat::Identity,Base,V(Scale)));
+    const V Old[]={V(-37.857638,-166.461531,-82.297704),V(-38.049488,-206.079993,-76.355201),
+        V(-37.837043,-166.768927,-80.035861),V(-37.610739,-206.079993,-80.119796),V(-37.414839,-206.107447,-75.882995)};
+    const V Goal[]={V(37.720002,-148.124908,-82.422268),V(37.720002,-155.739970,-80.972150),
+        V(37.720002,-151.710433,-82.361305),V(37.720004,-206.080001,-82.946212),V(38.088414,-206.080001,-80.600401)};
+    FScan Fan;
+    Fan.Index={0,1,2,3,4,1};
+    for(int Id:{31557,31492,31555,31489,31493}) Fan.P.Add(Brute.P[Id]);
+    Fan.BindFans({0,1,2,3,4});
+    Fan.BindSweeps();
+    double Raw[2]{},Proof=0.,Held=0.,Growth=0.,Over=0.,Clear=0.;
+    for(double Offset:{0.,-72.}) {
+        V From[5],Aim[5],Final[5],Known[5];
+        FProcMeshSection Prior;
+        Prior.ProcIndexBuffer={0,1,2,3,4,1};
+        Leg.Pose.Reset();
+        for(int i=0;i<5;++i) {
+            From[i]=Track.Start.TransformPosition(Old[i]+V(0.,Offset,0.));
+            Aim[i]=Track.End.TransformPosition(Goal[i]+V(0.,Offset,0.));
+            Prior.ProcVertexBuffer.Emplace_GetRef().Position=(From[i]-Base)/Scale;
+            Prior.SectionLocalBox+=(From[i]-Base)/Scale;
+            Leg.Pose.Add((Aim[i]-Base)/Scale);
+        }
+        Leg.Hide->SetProcMeshSection(0,Prior);
+        Leg.SlideHide(Rig,Fan,Leg.Hide->GetComponentTransform());
+        for(int i=0;i<5;++i) {
+            Final[i]=Base+Leg.Pose[i]*Scale;
+            if(Offset!=0.) Clear=FMath::Max(Clear,V::Dist(Final[i],Aim[i]));
+            // One common translation to the entry rim preserves all
+            // six edge lengths. It must fit the actual free stroke.
+            Known[i]=Aim[i]-Track.End.TransformVectorNoScale(V(75.82,58.10,0.));
+            Over=FMath::Max(Over,FMath::Max(V::Dist(Final[i],From[i]),V::Dist(Known[i],From[i]))-V::Dist(Aim[i],From[i]));
+        }
+        if(Offset!=0.) continue;
+        for(int i=0;i<6;++i) {
+            const int A=Fan.Index[i],B=Fan.Index[i%3==2?i-2:i+1];
+            Growth=FMath::Max(Growth,V::Dist(Final[A],Final[B])-V::Dist(Aim[A],Aim[B]));
+        }
+        VisitContactHulls(Piece->BodyInstance,[&](const auto& Hull,const FTransform&,const FBox&) {
+            for(int s=0;s<=128;++s) {
+                const double T=s/128.;
+                const FTransform Receiving=Motion.At(T);
+                for(int j=0;j<2;++j) {
+                    auto Depth=[&](const V* End) {
+                        V Local[3],Witness;
+                        for(int k=0;k<3;++k) {
+                            const int Id=Fan.Index[j*3+k];
+                            Local[k]=Receiving.InverseTransformPosition(FMath::Lerp(From[Id],End[Id],T));
+                        }
+                        return ProbeTriangle(Hull,Local[0],Local[1],Local[2],Witness,0.);
+                    };
+                    Raw[j]=FMath::Max(Raw[j],Depth(Aim));
+                    Proof=FMath::Max(Proof,Depth(Known));
+                    Held=FMath::Max(Held,Depth(Final));
+                }
+            }
+        });
+    }
+    UE_LOG(LogTemp,Display,TEXT("Display fold raw %.4f %.4f proof %.4f held %.4f growth %.4f draw %.4f over %.4f clear %.4f cm"),
+        Raw[0],Raw[1],Proof,Held,Growth,Draw,Over,Clear);
+    const bool Valid=Track.Continuous&&Raw[0]>25.&&Raw[1]>25.&&Proof<.001&&Held<.01&&Growth<=Draw+.001&&Over<.001&&Clear<.001;
+    Rig.Remove(Piece);
+    return Valid;
+}
+
+// The end of the fallen top tray reached a printed forepaw. Replay
+// face 1807 in the tray frame before and after the first cut. These
+// are published endpoints, so isolate the face from adjacent contacts.
+static bool CheckTrayRim(FStreet& Rig,V Base,const FScan& Brute)
+{
+    constexpr int Face=3*1807;
+    if(!Brute.Index.IsValidIndex(Face+2)||Brute.Index[Face]!=1269||
+        Brute.Index[Face+1]!=1265||Brute.Index[Face+2]!=1268) return false;
+    const V Old[]={V(62.28,206.53,109.37),V(61.12,207.09,109.59),V(61.97,206.68,110.14)};
+    const V Goal[]={V(62.58,192.12,104.42),V(54.81,206.22,109.78),V(56.47,209.65,118.42)};
+    FScan Fan;
+    Fan.Index={0,1,2};
+    for(int k=0;k<3;++k) Fan.P.Add(Brute.P[Brute.Index[Face+k]]);
+    Fan.BindFans({0,1,2});
+    Fan.BindSweeps();
+    ++Rig.Frame;
+    FPart Rack;
+    Rack.Kind=FPart::Loose;
+    Rack.Finish=TEXT("display");
+    Rack.Size=V(75.,412.,223.);
+    // The first pose was not recorded. Keep the final rotation,
+    // omit the .003891 rad turn and apply the observed translation
+    // distance along the next measured displacement.
+    Rack.Angle=Rot(-87.439372,172.591784,-3.032011);
+    Rack.Center=Base-V(6.340143,-9.459326,-2.228445).GetSafeNormal()*11.873;
+    auto* Piece=Rig.Add(Rack);
+    Rig.CaptureRelease(MakeArrayView(&Piece,1));
+    Piece->SetWorldLocation(Base,false,nullptr,ETeleportType::TeleportPhysics);
+    Rig.ReadReceivers();
+    const auto& Track=Rig.RigidReceivers.FindChecked(Piece);
+    const FLimbMotion Motion(Track.Start,Track.End);
+    constexpr double Scale=88.;
+    const double Draw=Scale*.21*(Rig.Tune.FibreStretch-1.);
+    auto& Leg=Rig.Player;
+    Leg.Body->SetWorldLocation(Base+V(-236.29,-283.14,25.53));
+    Leg.Hide->SetWorldTransform(FTransform(FQuat::Identity,Base,V(Scale)));
+    double Raw=0.,Tip=0.,Proof=0.,Held=0.,Over=0.,Clear=0.,Cost=0.,Growth=0.,Push=0.;
+    for(double Offset:{0.,15.}) {
+        V From[3],Aim[3],Final[3],Known[3];
+        FProcMeshSection Prior;
+        Prior.ProcIndexBuffer={0,1,2};
+        Leg.Pose.Reset();
+        for(int i=0;i<3;++i) {
+            From[i]=Track.Start.TransformPosition(Old[i]+V(0.,Offset,0.));
+            Aim[i]=Track.End.TransformPosition(Goal[i]+V(0.,Offset,0.));
+            Prior.ProcVertexBuffer.Emplace_GetRef().Position=(From[i]-Base)/Scale;
+            Prior.SectionLocalBox+=(From[i]-Base)/Scale;
+            Leg.Pose.Add((Aim[i]-Base)/Scale);
+            // A compact turn around the free end leaves all three
+            // fibres on the approach side within their actual stroke.
+            Known[i]=Track.End.TransformPosition(Old[i]+V(-2.,Offset-.3,i?0.:-2.));
+        }
+        Leg.Hide->SetProcMeshSection(0,Prior);
+        Leg.SlideHide(Rig,Fan,Leg.Hide->GetComponentTransform());
+        for(int i=0;i<3;++i) {
+            Final[i]=Base+Leg.Pose[i]*Scale;
+            if(Offset!=0.) Clear=FMath::Max(Clear,V::Dist(Final[i],Aim[i]));
+            else {
+                Cost=FMath::Max(Cost,V::Dist(Known[i],Aim[i]));
+                Over=FMath::Max(Over,V::Dist(Known[i],From[i])-V::Dist(Aim[i],From[i]));
+            }
+        }
+        if(Offset==0.) for(int i=0;i<3;++i) {
+            const int j=(i+1)%3;
+            Growth=FMath::Max(Growth,V::Dist(Final[i],Final[j])-V::Dist(Aim[i],Aim[j]));
+        }
+        VisitContactHulls(Piece->BodyInstance,[&](const auto& Hull,const FTransform&,const FBox& Bounds) {
+            FSkinPlane Wall;
+            if(Offset==0.&&Motion.Hold(Hull,Bounds,Old,Goal,Wall))
+                for(V Corner:Goal) Push=FMath::Max(Push,Wall.Height-(Corner|Wall.Normal));
+            Chaos::FVec3 Axis;
+            for(int i=0;i<3;++i) {
+                Tip=FMath::Max(Tip,-double(Hull.PhiWithNormal(Track.Start.InverseTransformPosition(From[i]),Axis)));
+                Tip=FMath::Max(Tip,-double(Hull.PhiWithNormal(Track.End.InverseTransformPosition(Aim[i]),Axis)));
+            }
+            for(int s=0;s<=128;++s) {
+                const double T=s/128.;
+                const FTransform Receiving=Motion.At(T);
+                auto Depth=[&](const V* End) {
+                    V Local[3],Witness;
+                    for(int i=0;i<3;++i)
+                        Local[i]=Receiving.InverseTransformPosition(FMath::Lerp(From[i],End[i],T));
+                    return ProbeTriangle(Hull,Local[0],Local[1],Local[2],Witness,0.);
+                };
+                if(Offset!=0.) Clear=FMath::Max(Clear,Depth(Aim));
+                else {
+                    Raw=FMath::Max(Raw,Depth(Aim));
+                    Proof=FMath::Max(Proof,Depth(Known));
+                    Held=FMath::Max(Held,Depth(Final));
+                }
+            }
+        });
+    }
+    UE_LOG(LogTemp,Display,TEXT("Tray rim raw %.4f tips %.4f proof %.4f cost %.4f draw %.4f over %.4f push %.4f held %.4f growth %.4f clear %.4f cm"),
+        Raw,Tip,Proof,Cost,Draw,Over,Push,Held,Growth,Clear);
+    const bool Valid=Track.Continuous&&Raw>1.49&&Tip<.001&&Proof<.001&&Cost<=Draw&&Over<.001&&
+        Held<.01&&Growth<=Draw+.001&&Clear<.001;
+    Rig.Remove(Piece);
+    return Valid;
+}
+
 // Frame 423, welded triangle 779. The free tip rounds a market shard
 // after its two neighbours have already settled on the approach side.
 static bool CheckPaneArc(Skin* Part)
@@ -868,6 +1063,241 @@ static bool CheckPaneArc(Skin* Part)
     return Valid;
 }
 
+// Last moving pass on two cement fragments. A point can leave the
+// first bevel clear but pull a whole edge through it. The other face
+// needs the long return. Isolate the two incident links in each case.
+static bool CheckReturnFold(Skin* Part,bool ClearReturn)
+{
+    TArray<V> Vertices;
+    if(ClearReturn) {
+        for(double X:{-11.5,11.5}) for(FVector2D P:{FVector2D(-355.462524,-442.199310),
+            FVector2D(355.462524,-151.637680),FVector2D(328.856018,394.519533),FVector2D(150.717773,442.199310),
+            FVector2D(-289.600250,227.714294),FVector2D(-340.843903,129.716232)})
+            Vertices.Add(V(X,P.X,P.Y));
+    } else {
+        for(double X:{-28.,28.}) for(FVector2D P:{FVector2D(3.503830671,-5.460224152),
+            FVector2D(-8.525479317,5.460224152),FVector2D(8.525479317,5.460224152)})
+            Vertices.Add(V(X,P.X,P.Y));
+    }
+    Part->bUseComplexAsSimpleCollision=false;
+    Part->SetCollisionConvexMeshes({Vertices});
+    const auto& Shapes=Part->GetBodySetup()->AggGeom.ConvexElems;
+    if(Shapes.Num()!=1||!Shapes[0].GetChaosConvexMesh()) return false;
+    const auto& Hull=*Shapes[0].GetChaosConvexMesh();
+    const FBox Bounds(Vertices);
+    FConvexSkinProbe Probe;
+    Probe.Prepare(Hull);
+    if(Probe.Faces.IsEmpty()) return false;
+    // Local A and B before pricing. Reach2 includes the larger of the
+    // relaxed distance and the scanned fibre allowance at this scale.
+    struct FCase {
+        FTransform Start,End;
+        V Old[3],Aim[3],Bed;
+        double Draw,Reach2[3];
+    };
+    const FCase Bevel{
+        FTransform(Rot(-.853966,-33.295812,90.192203),V(1141.959909,2116.238687,27.243580)),
+        FTransform(Rot(-.534308,-34.042616,90.030166),V(1142.183846,2116.645187,27.051913)),
+        {V(-26.970979755,8.634654057,3.251870304),V(-28.223761198,8.505786867,4.462416588),V(-28.223268700,8.633708440,3.366364350)},
+        {V(-29.068303359,9.096070480,27.399768134),V(-29.898623140,9.001870430,31.830320342),V(-33.152323754,8.618748584,29.769555039)},
+        V(41.412733,5.674768,-7.204844),8.0325,{0.,47.273726,22.522938}};
+    const FCase Slab{
+        FTransform(Rot(80.725517,176.660751,-77.668959),V(1765.749379,1366.035014,115.616314)),
+        FTransform(Rot(80.721730,176.681248,-77.649036),V(1765.753291,1366.032863,115.594741)),
+        {V(24.897191943,-346.734362613,-346.604989568),V(12.458894414,-360.777404579,-345.863204203),V(20.277234454,-348.707426899,-347.484360936)},
+        {V(12.680305682,-302.232267140,-344.469158456),V(7.104559369,-365.323510104,-343.229252142),V(12.244253378,-352.673014577,-344.451342475)},
+        V(11.579908,-309.125706,-344.666294),12.0164,{359.200235,0.,529.976225}};
+    const auto& C=ClearReturn?Slab:Bevel;
+    const int Tip=ClearReturn?1:0;
+    const FLimbMotion Track(C.Start,C.End);
+    FLimbMotion::FKnots Knots(&Track);
+    FSkinPlane Wall,Planes[25];
+    double Due[3]{};
+    if(!Track.Hold(Probe,Bounds,C.Old,C.Aim,Wall,Due,MakeArrayView(Planes,FSkinPlane::Supports(Hull,Planes)),
+                   FSkinPlane::Clearance,&Knots)||Due[Tip]<=.001) return false;
+    const V Stop=C.Aim[Tip]+Wall.Normal*Due[Tip];
+    V Face[]={C.Aim[0],C.Aim[1],C.Aim[2]};
+    // At 724 the first corner has already moved. At 259 only corner
+    // two's upcoming pressure shortens its stroke in the shared seat.
+    if(ClearReturn) Face[0]=V(13.714494,-302.210131,-344.469791);
+    else Face[2]+=Wall.Normal*Due[2];
+    const V Trial=ReleaseFold(Probe,Bounds,C.Bed,Stop,C.Draw);
+    const V Result=Track.ReleasePatch(Probe,Bounds,C.Old,Face,Tip,C.Bed,Stop,C.Draw,&Knots,C.Reach2);
+    auto Depth=[&](V At) {
+        double Peak=0.;
+        for(int s=0;s<=128;++s) {
+            const double T=s/128.;
+            const FTransform Receiving=Track.At(T);
+            V Local[3],Witness;
+            for(int j=0;j<3;++j) Local[j]=Receiving.InverseTransformPosition(FMath::Lerp(
+                C.Start.TransformPosition(C.Old[j]),C.End.TransformPosition(j==Tip?At:Face[j]),T));
+            Peak=FMath::Max(Peak,ProbeTriangle(Hull,Local[0],Local[1],Local[2],Witness,0.));
+        }
+        return Peak;
+    };
+    FSkinPlane Alone;
+    const bool PointHit=Track.Hold(Probe,Bounds,MakeArrayView(C.Old+Tip,1),MakeArrayView(&Trial,1),Alone,{},{},0.,&Knots);
+    const double Held=Depth(Stop),Loose=Depth(Trial),Final=Depth(Result);
+    double Excess=0.;
+    for(int j=0;j<3;++j) if(j!=Tip)
+        Excess=FMath::Max(Excess,V::Dist(Result,Face[j])-FMath::Sqrt(C.Reach2[j]));
+    UE_LOG(LogTemp,Display,TEXT("Return fold clear %d point %d due %.5f held %.4f trial %.4f final %.4f excess %.4f released %.4f cm"),
+        int(ClearReturn),int(PointHit),Due[Tip],Held,Loose,Final,Excess,V::Dist(Result,Stop));
+    return !PointHit&&Held<.001&&Final<.001&&V::Dist(Trial,Stop)>50.&&
+        (ClearReturn?(Loose<.001&&V::Dist(Result,C.Bed)<=C.Draw+.001):(Loose>.8&&Excess<.001));
+}
+
+// A neighbouring stitch has already carried 893 around the end of
+// the iron. Its own return misses the bar, but the triangle cuts it.
+static bool CheckCarriedIronFold()
+{
+    const V Half(145.5,11.5,13.);
+    const FBox Bounds(-Half,Half);
+    const Chaos::TBox<Chaos::FReal,3> Box(Bounds.Min,Bounds.Max);
+    const Chaos::FImplicitObject& Hull=Box;
+    const FLimbMotion Track(
+        FTransform(Rot(-.000088,55.219714,179.997338),V(1159.346619,2090.625269,21.999733)),
+        FTransform(Rot(-.000071,55.220124,179.997946),V(1159.345746,2090.626196,21.999784)));
+    const V Old[]={V(160.059363776,8.627365708,-8.103793912),V(127.235896174,43.087477713,-8.281484689),
+        V(162.338182826,.995880093,-6.674414213)};
+    const V Aim[]={V(163.640207304,-13.908998764,-11.309774354),V(159.629486260,-20.692946837,-5.441555704),
+        V(175.489768445,-22.038830704,-11.760130041)};
+    const V Bed(72.3157261,32.2250424,-5.4415500);
+    constexpr double Draw=10.490418;
+    const double Reach2[]={134.9402632,0.,293.2843196};
+    const FLimbMotion::FLoadedEdge Loaded[]={
+        {V(144.4892184,-25.5681428,-4.9387671),253.24804305},
+        {V(162.3025051,-25.3840506,-5.3484799),45.37591003},
+        {V(143.8577295,-24.4011441,-5.3606517),262.50558165},
+        {V(145.5968777,-24.6126495,-6.8245717),214.19090265},
+        {V(150.3937427,-17.7102320,-11.0905779),153.74861332}};
+    FSkinPlane Wall;
+    if(!HoldSkinPatch(Hull,Bounds,Old,Aim,Wall)) return false;
+    const double Due=Wall.Height-(Aim[1]|Wall.Normal);
+    const V Stop=Aim[1]+Wall.Normal*Due;
+    const V Trial=ReleaseFold(Hull,Bounds,Bed,Stop,Draw);
+    FLimbMotion::FKnots Knots(&Track);
+    const V Result=Track.ReleasePatch(Hull,Bounds,Old,Aim,1,Bed,Stop,Draw,&Knots,Reach2,Loaded);
+    const V Start=Track.Start.TransformPosition(Old[1]);
+    auto Travel=[&](V At){return V::Dist(Start,Track.End.TransformPosition(At));};
+    auto Excess=[&](V At) {
+        double Peak=0.;
+        for(int j:{0,2}) Peak=FMath::Max(Peak,V::Dist(At,Aim[j])-FMath::Sqrt(Reach2[j]));
+        for(const auto& Link:Loaded) Peak=FMath::Max(Peak,V::Dist(At,Link.Peer)-FMath::Sqrt(Link.Limit2));
+        return Peak;
+    };
+    auto Depth=[&](V At) {
+        double Peak=0.;
+        for(int s=0;s<=128;++s) {
+            const double T=s/128.;
+            const FTransform Receiving=Track.At(T);
+            V Face[3],Touch;
+            for(int j=0;j<3;++j) Face[j]=Receiving.InverseTransformPosition(FMath::Lerp(
+                Track.Start.TransformPosition(Old[j]),Track.End.TransformPosition(j==1?At:Aim[j]),T));
+            Peak=FMath::Max(Peak,ProbeTriangle(Hull,Face[0],Face[1],Face[2],Touch,0.));
+        }
+        return Peak;
+    };
+    const bool PointHit=Track.Hold(Hull,Bounds,MakeArrayView(Old+1,1),MakeArrayView(&Trial,1),Wall,{},{},0.,&Knots);
+    const double Raw=Depth(Aim[1]),Loose=Depth(Trial),Held=Depth(Stop),Final=Depth(Result);
+    UE_LOG(LogTemp,Display,TEXT("Carried iron point %d due %.4f travel %.4f %.4f %.4f depth %.4f %.4f %.4f %.4f excess %.4f %.4f %.4f"),
+        int(PointHit),Due,Travel(Bed),Travel(Aim[1]),Travel(Stop),Raw,Loose,Held,Final,Excess(Trial),Excess(Stop),Excess(Result));
+    return !PointHit&&Raw>.001&&Loose>.001&&Held<.001&&Due>0.&&Due<Draw&&
+        Travel(Bed)<Travel(Stop)&&Travel(Stop)<Travel(Aim[1])&&Excess(Aim[1])<.001&&Excess(Stop)<Draw&&
+        Excess(Trial)>Draw&&Final<.001&&Travel(Result)<=Travel(Aim[1])&&Excess(Result)<=Excess(Stop)+.001;
+}
+
+// A planted toe meets a loose bottle. The final pressure on 46233
+// releases 31542 across the stitch shared by 45842 and 46177.
+// Replay just these three measured faces in the moving bottle frame.
+static bool CheckBottleRelease(FStreet& Rig)
+{
+    const FLimbMotion Track(
+        FTransform(FRotator(-38.096082,69.471183,12.062996),V(1592.602679,1268.484892,38.049792)),
+        FTransform(FRotator(-52.468294,81.456636,27.428797),V(1595.606399,1273.169383,32.265665)));
+    FPart Bottle;
+    Bottle.Kind=FPart::Loose;
+    Bottle.Finish=TEXT("stock2");
+    Bottle.Center=Track.End.GetLocation();
+    Bottle.Angle=Track.End.Rotator();
+    Bottle.UV=FLinearColor::White;
+    // The survey measures across the flats of the twelve-sided bottle.
+    const double Width=2.*4.760/FMath::Cos(UE_DOUBLE_PI/12.);
+    Bottle.Size=V(Width,Width,28.486);
+    auto* Goods=Rig.FitProduct(Bottle);
+    const auto& Shapes=Goods->GetBodySetup()->AggGeom.ConvexElems;
+    if(Shapes.Num()!=1||!Shapes[0].GetChaosConvexMesh()) return false;
+    const auto& Hull=*Shapes[0].GetChaosConvexMesh();
+    const FBox Bounds(Shapes[0].VertexData);
+    if(!Bounds.GetExtent().Equals(V(4.760,4.760,14.243),.001)) return false;
+
+    const V Root(7.183,.057,-6.486),Tip(5.903,-.814,-.158),Bed(-5.623,9.454,-.158);
+    const V Paid(5.906,-.813,-.158),Published(-1.187,12.015,-.158);
+    // 31538, 31503 (loaded), 31680, 31651 in fan order.
+    const V Prior[]={V(7.50,.51,-5.11),V(4.131,-4.382,-3.342),V(7.394,-1.841,-6.402),V(8.093,1.278,-8.249)};
+    const V Peer[]={V(9.14,1.99,-14.32),V(7.750,-7.978,-14.323),V(4.902,8.206,-.029),V(.983,10.569,-2.030)};
+    const double Span[]={12.14889,15.95578,10.11138,12.69636};
+    const double Draw=14.784;
+    const V Old[]={Prior[2],Prior[3],Root},Aim[]={Peer[2],Peer[3],Tip};
+    const double Reach[]={Span[2]*Span[2],Span[3]*Span[3],0.};
+    const FLimbMotion::FLoadedEdge Ties[]={{Peer[1],Span[1]*Span[1]}};
+    auto Visit=[&](auto Allow){for(int i=0;i<4;++i) Allow(Peer[i],Span[i]*Span[i]);};
+    auto Excess=[&](V Goal) {
+        double Cost=FMath::Max(0.,V::Dist(Bed,Goal)-Draw);
+        for(int i=0;i<4;++i) Cost=FMath::Max(Cost,V::Dist(Goal,Peer[i])-Span[i]);
+        return Cost;
+    };
+    auto Clears=[&](V Goal,int Faces) {
+        for(int i=0;i<Faces;++i) {
+            const V A[]={Prior[i],Prior[i+1],Root},B[]={Peer[i],Peer[i+1],Goal};
+            FSkinPlane Wall;
+            if(Track.Hold(Hull,Bounds,A,B,Wall,{},{},0.)) return false;
+        }
+        return true;
+    };
+    FConvexSkinProbe Probe;
+    Probe.Prepare(Hull);
+    FLimbMotion::FKnots Knots(&Track);
+    auto ClearFan=[&](V Goal){return Clears(Goal,2);};
+    const V Veto=Track.ReleasePatch(Probe,Bounds,Old,Aim,2,Bed,Paid,Draw,&Knots,Reach,Ties,Visit);
+    const V Stop=Track.ReleasePatch(Probe,Bounds,Old,Aim,2,Bed,Paid,Draw,&Knots,Reach,Ties,Visit,ClearFan);
+    const V Cold=Track.ReleasePatch(Hull,Bounds,Old,Aim,2,Bed,Paid,Draw,nullptr,Reach,Ties,Visit,ClearFan);
+
+    // Independent sweep, including real contact at 3/4 and publication.
+    auto Cut=[&](V Goal,int Face,double T) {
+        const FTransform Local=Track.At(T);
+        auto At=[&](V A,V B){return Local.InverseTransformPosition(FMath::Lerp(
+            Track.Start.TransformPosition(A),Track.End.TransformPosition(B),T));};
+        V Touch;
+        return ProbeTriangle(Hull,At(Prior[Face],Peer[Face]),At(Prior[Face+1],Peer[Face+1]),At(Root,Goal),Touch,0.);
+    };
+    auto Peak=[&](V Goal) {
+        double Depth=0.;
+        for(int i=0;i<=128;++i) for(int j=0;j<3;++j) Depth=FMath::Max(Depth,Cut(Goal,j,i/128.));
+        return Depth;
+    };
+    // A real shorter stroke exists. Seat the previous world point on
+    // the outer flat, leaving the measured neighbours in place.
+    const V Before=Track.End.InverseTransformPosition(Track.Start.TransformPosition(Root));
+    V Seat=Before;
+    Seat.X=Bounds.Max.X+FSkinPlane::Clearance;
+    // Clip the reference point to the end of the actual 12-sided flat.
+    V Flat=Seat;
+    Flat.Y=Bounds.Max.X*FMath::Tan(UE_DOUBLE_PI/12.);
+    const double Arc=Cut(Published,1,.75),EndCut=Cut(Published,1,1.),Free=Peak(Seat),Delivered=Peak(Stop);
+    UE_LOG(LogTemp,Display,TEXT("Bottle release arc %.4f end %.4f feasible %.4f result %.4f excess %.4f travel %.4f published delta %.4f"),
+        Arc,EndCut,Free,Delivered,Excess(Stop),V::Dist(Stop,Before),V::Dist(Stop,Published));
+    Chaos::FVec3 Normal;
+    for(V P:Peer) if(Hull.PhiWithNormal(P,Normal)<=0.) return false;
+    return !Probe.Faces.IsEmpty()&&Hull.PhiWithNormal(Published,Normal)>0.&&
+        FMath::Abs(Arc-1.2319)<.02&&FMath::Abs(EndCut-1.0232)<.02&&Cut(Published,0,1.)>1.&&
+        Cut(Published,2,1.)<.001&&!Clears(Published,2)&&Clears(Seat,3)&&Free<.001&&Excess(Seat)<.001&&
+        V::Dist(Seat,Before)<V::Dist(Tip,Before)&&V::Dist(Paid,Published)<Draw&&
+        Clears(Flat,3)&&Peak(Flat)<.001&&Excess(Flat)<.001&&
+        FMath::Abs(Hull.PhiWithNormal(Stop,Normal)-FSkinPlane::Clearance)<.001&&
+        Cut(Veto,1,.75)>1.&&Cold.Equals(Stop,.001)&&Delivered<.001&&Excess(Stop)<.001&&V::Dist(Stop,Before)<=V::Dist(Tip,Before)+.001;
+}
+
 // The front stitch has already pulled the heel up to a sliding slab.
 // The shorter pressure stop clears it. The tip alone can round the rim
 // on release, but its face cuts back through the slab to the other toes.
@@ -921,8 +1351,8 @@ static bool CheckPaneReturn(Skin* Part)
     Probe.Prepare(Hull);
     FLimbMotion::FKnots Knots(&Track);
     const V Veto=Track.ReleasePatch(Probe,Bounds,Old,Aim,2,Bed,Seat,14.784,&Knots,Reach,Ties,Visit);
-    const V Stop=Track.ReleasePatch(Probe,Bounds,Old,Aim,2,Bed,Seat,14.784,&Knots,Reach,Ties,Visit,[&](){return Clears(Seat);});
-    const V Cold=Track.ReleasePatch(Hull,Bounds,Old,Aim,2,Bed,Seat,14.784,nullptr,Reach,Ties,Visit,[&](){return Clears(Seat);});
+    const V Stop=Track.ReleasePatch(Probe,Bounds,Old,Aim,2,Bed,Seat,14.784,&Knots,Reach,Ties,Visit,Clears);
+    const V Cold=Track.ReleasePatch(Hull,Bounds,Old,Aim,2,Bed,Seat,14.784,nullptr,Reach,Ties,Visit,Clears);
     // Independently sample every triangular sweep at both endpoints
     // and during the roll, including the side opposite the pressure.
     auto Depth=[&](V Goal) {
@@ -972,7 +1402,7 @@ static bool CheckRimWeld()
         const bool Cut=Rail.Hold(Hull,Bounds,MakeArrayView(From,1),MakeArrayView(&Loose,1),Wall,{},{},0.);
         auto Release=[&](bool Clear) {
             return Rail.ReleasePatch(Hull,Bounds,From,Aim,0,Bed,Paid,Draw,nullptr,Reach,Ties,
-                [](auto){},[&](){return Clear;});
+                [](auto){},[&](V Goal){return Clear&&Goal.Equals(Paid,.001);});
         };
         const V Kept=Release(true),Refused=Release(false);
         UE_LOG(LogTemp,Display,TEXT("Rim weld %.0f clear %d cuts %d free %.2f held %.2f veto %.2f"),
@@ -7838,6 +8268,41 @@ void FStreet::Verify(bool Write)
                 const V SeamFoot=V(-40.*CatchSide,-26.,120.-.644*24.*CatchDt);
                 EdgeLip.Foot=SeamPool->Origin+SeamFoot-
                     (EdgeLip.Flow+EdgeLip.Throw-Up*(.5*CatchGravity*SeamAge))*SeamAge;
+                // The first print can raise the visible foam but cannot
+                // bring its own impact forward. Set the measured depth
+                // relative to the published liquid, including its chop.
+                {
+                    auto SeamBare=MakeUnique<FFlood>(*SeamPool);
+                    auto SeamPaid=MakeUnique<FFlood>(*SeamPool);
+                    SeamBare->Breakers.Reset();
+                    SeamBare->Draw(*PacketRig);
+                    const double SeamLevel=SeamBare->SurfaceZ(SeamFoot,FFlood::Source);
+                    SeamPaid->Breakers[0].Foot.Z+=SeamLevel-120.;
+                    SeamBare->Breakers=SeamPaid->Breakers;
+                    SeamPaid->Draw(*PacketRig);
+                    const double SeamCap=SeamPaid->SurfaceZ(SeamFoot,FFlood::Source)-SeamLevel;
+                    bool DistinctPrint=false;
+                    if(SeamBare->Colors.Num()==SeamPaid->Colors.Num())
+                        for(int j=0;j<SeamPaid->Colors.Num();++j)
+                            if(SeamPaid->Colors[j].R>SeamBare->Colors[j].R) {DistinctPrint=true;break;}
+                    SeamBare->CatchCrests();
+                    SeamPaid->CatchCrests();
+                    const bool SeamPair=SeamBare->FallingFilm.Num()==1&&SeamPaid->FallingFilm.Num()==1&&
+                        SeamBare->Bows.Num()==2&&SeamPaid->Bows.Num()==2;
+                    const double BareWetTime=SeamPair?SeamBare->FallingFilm[0].FirstWet:0.;
+                    const double MarkWetTime=SeamPair?SeamPaid->FallingFilm[0].FirstWet:0.;
+                    const double MarkDrift=SeamPair?(SeamPaid->FallingFilm[0].PrintAt-SeamBare->FallingFilm[0].PrintAt).Size():-1.;
+                    UE_LOG(LogTemp,Display,TEXT("Crest clock %d Hz sign %d cap %.5f wet %.7f -> %.7f shift %.5f"),
+                        CatchHz,CatchSide,SeamCap,BareWetTime,MarkWetTime,MarkDrift);
+                    Require(SeamPair&&DistinctPrint&&BareWetTime>0.&&BareWetTime<CatchDt&&
+                        FMath::Abs(BareWetTime-MarkWetTime)<1.e-6&&MarkDrift<.001&&
+                        FMath::Abs(SeamBare->Bows[0].Age-SeamPaid->Bows[0].Age)<1.e-6&&
+                        SeamBare->H==SeamPaid->H&&SeamBare->Qx==SeamPaid->Qx&&SeamBare->Qy==SeamPaid->Qy&&
+                        SeamBare->Froth==SeamPaid->Froth,
+                        TEXT("Printing a fresh crest cannot move its own water entry or age its pressure fronts"));
+                    SeamBare->Sheet->DestroyComponent();
+                    SeamPaid->Sheet->DestroyComponent();
+                }
                 // Two real strips enter opposite ends of one knot in
                 // Update. Their air combines by maximum. After one
                 // crosses the face the old foam cannot fund both marks.
@@ -9964,6 +10429,36 @@ void FStreet::Verify(bool Write)
                 if(NosePatch>0.&&Freeboard>6.&&Knot.Position.Equals(PredictedNose,.01)) ExpectedNose=255.*FMath::Min(1.,NoseSupply/NosePatch)*
                     (1.-FMath::Exp2(-FMath::Min(Freeboard,23.83)*(.0098+.011+.62)));
                 NoseInk=Knot.Color.A;
+                // The centre of the leading row carries no mist. Raise the
+                // receiver through its last six centimetres and read both
+                // published liquid limits against the exposed column.
+                if(Trough.Breakers.Num()==1&&NosePatch>0.) {
+                    const V LipSite=Knot.Position;
+                    const float LipDatum=float(LipSite.Z);
+                    const double LipFill=FMath::Min(1.,NoseSupply/NosePatch);
+                    const int LipCell=Trough.CellAt(Trough.Origin+PredictedNose);
+                    // Align the lip with a representable surface for the
+                    // exact touch control (less than one float ulp).
+                    auto& LaunchZ=Trough.Breakers[0].Foot.Z;
+                    TGuardValue<double> AlignedLip(LaunchZ,LaunchZ+(LipDatum-LipSite.Z));
+                    for(int LipGap:{6,3,2,1,0,-1}) {
+                        TGuardValue<float> RaisedPool(Trough.H[LipCell],LipDatum-LipGap);
+                        Trough.DrawBreakers();
+                        const auto* NearSheet=Trough.Sheet->GetProcMeshSection(2);
+                        const auto* LipNode=NearSheet&&NearSheet->bSectionVisible&&NearSheet->ProcVertexBuffer.IsValidIndex(NoseIndex)?
+                            &NearSheet->ProcVertexBuffer[NoseIndex]:nullptr;
+                        const double Exposed=FMath::Max(0,LipGap);
+                        const double ClearPath=LipFill*(1.-FMath::Exp2(-.0098*Exposed));
+                        const double FoamPath=LipFill*(1.-FMath::Exp2(-(.0098+.011+.62)*Exposed));
+                        const int Shown=LipNode?int(LipNode->Color.A):-1;
+                        UE_LOG(LogTemp,Display,TEXT("Lip column %d Hz side %d gap %d alpha %d due %.3f"),
+                            RecedeHz,RecedeSide,LipGap,Shown,255.*FoamPath);
+                        Require(LipNode&&LipNode->Position.Equals(LipSite,.0001)&&
+                            FMath::Abs(LipNode->UV2.X-ClearPath)<.00001&&FMath::Abs(LipNode->UV2.Y-FoamPath)<.00001&&
+                            FMath::Abs(Shown-255.*FoamPath)<1.01&&(LipGap>0?Shown>0:Shown==0),
+                            TEXT("A falling column loses only its submerged path and goes clear at the waterline"));
+                    }
+                }
             }
             UE_LOG(LogTemp,Display,TEXT("Crest nose %d Hz side %d dry %d thin %d fed %d expected %.2f"),
                 RecedeHz,RecedeSide,DryNose,ThinNose,NoseInk,ExpectedNose);
@@ -15536,6 +16031,12 @@ void FStreet::Verify(bool Write)
                         extern bool CheckTraySleeve(FStreet&);
                         Require(CheckTraySleeve(*this),
                             TEXT("The sleeve clears both opposing trays and a fixed support in either order without pulling the socket or disturbing a free arm"));
+                        extern bool CheckCartonPress(FStreet&);
+                        extern bool CheckCartonEntry(FStreet&);
+                        Require(CheckCartonPress(*this),
+                            TEXT("A closing carton shares its impact with the held cabinet while a receding carton stays free"));
+                        Require(CheckCartonEntry(*this),
+                            TEXT("A loose carton stops at the finger crease without catching a spinning corner that passes clear"));
                     }
                 }
                 Held=nullptr;
@@ -15742,6 +16243,133 @@ void FStreet::Verify(bool Write)
                 for(auto* Member:{FlankBody.Hide,FlankBody.Legs,FlankBody.Ribbons,FlankBody.Tendon,FlankBody.Fibres})
                     if(Member) Member->DestroyComponent();
                 FlankBody.Body->DestroyComponent();
+            }
+            // Repeat the same contracted stance on the cement deck.
+            // Separate closing the limb from carving the wound beds.
+            // The impacts are representative sites, not recorded hit IDs.
+            {
+                const auto& TorsoScan=LoadScan(TEXT("brute"))[0];
+                bool TorsoSites=TorsoScan.P.IsValidIndex(27743)&&TorsoScan.Bones[16134].R==6;
+                for(int Id:{13406,13853,19737,20443,27743,3741,13410,15508})
+                    TorsoSites=TorsoSites&&TorsoScan.Bones[Id].R==0&&TorsoScan.Weights[Id].A==255;
+                Require(TorsoSites,TEXT("Crown, side and flank landmarks belong to the trunk and the cut belongs to leg one"));
+                enum class ECrownFace { Open,Box,Prism,FarCut,NearCut };
+                if(TorsoSites) for(int TorsoCase:{0,1,2}) for(ECrownFace TorsoMode:{
+                    ECrownFace::Open,ECrownFace::Box,ECrownFace::Prism,ECrownFace::FarCut,ECrownFace::NearCut}) {
+                    const bool TorsoCovered=TorsoMode!=ECrownFace::Open;
+                    const bool TorsoPrism=TorsoMode>=ECrownFace::Prism;
+                    const bool TorsoNearRim=TorsoMode==ECrownFace::NearCut;
+                    if(TorsoPrism&&TorsoCase!=2) continue; // Replay the wounded stance on the three cooked faces.
+                    auto TorsoRig=MakeUnique<FStreet>(Pawn);
+                    TorsoRig->Tune=Tune;
+                    TorsoRig->Mucus=Mucus;
+                    TorsoRig->FleshContact=FleshContact;
+                    TorsoRig->Materials=Materials;
+                    TorsoRig->Invasion=Invasion;
+                    TorsoRig->Stage=Feeding;
+                    auto& TorsoTrial=TorsoRig->Player;
+                    TorsoTrial.Mass=16.f;
+                    TorsoTrial.Squeeze=1.f;
+                    TorsoTrial.Facing=V::ForwardVector;
+                    const double TorsoScale=TorsoTrial.FreeRadius();
+                    TorsoRig->Spawn(TorsoTrial,DeckTop+Up*(.41*TorsoScale+1.),0);
+                    if(TorsoCase) TorsoTrial.Severed=1<<1;
+                    if(TorsoCase==2) {
+                        TorsoTrial.Wounds.Add(FCreature::FWound::Partial(TorsoScan.P[13410],2.,100.,TorsoScan.RestVolume));
+                        TorsoTrial.Wounds.Add({TorsoScan.P[16134],1.f});
+                        TorsoTrial.Wounds.Add({TorsoScan.P[15508],1.f});
+                    }
+                    FPart TorsoRoof;
+                    TorsoRoof.Kind=FPart::Loose;
+                    TorsoRoof.Finish=TEXT("cement");
+                    TorsoRoof.Size=V(270.,237.,33.);
+                    TorsoRoof.Angle=Rot(0.,0.,9.);
+                    const V TorsoAxis=TorsoRoof.Angle.RotateVector(Up);
+                    TorsoRoof.Center=TorsoTrial.Pos()+TorsoAxis*(TorsoTrial.Radius()+24.);
+                    // Rotate the thickness into local X without moving the underside.
+                    // Both pentagons keep the same AABB. Their diagonal in YZ lies
+                    // outside or inside the circle swept by one free body radius.
+                    const double TorsoRim=TorsoScale*(TorsoNearRim?.75:1.5);
+                    if(TorsoPrism) {
+                        TorsoRoof.Size=V(33.,237.,270.);
+                        TorsoRoof.Angle=(TorsoRoof.Angle.Quaternion()*Rot(90.,0.,0.).Quaternion()).Rotator();
+                        TorsoRoof.Outline={{0,0},{1,0},{1,1},{0,1}};
+                        if(TorsoMode!=ECrownFace::Prism) {
+                            const double TorsoCut=FMath::Sqrt(2.)*TorsoRim;
+                            TorsoRoof.Outline={{0,0},{1,0},{1,.5+(TorsoCut-118.5)/270.},
+                                {.5+(TorsoCut-135.)/237.,1},{0,1}};
+                        }
+                    }
+                    auto* TorsoPlate=TorsoCovered?TorsoRig->Add(TorsoRoof):nullptr;
+                    if(TorsoPrism) {
+                        const V TorsoAcross=TorsoRoof.Angle.RotateVector(V(0.,1.,1.).GetSafeNormal());
+                        V TorsoSpot;
+                        const double TorsoReach=TorsoPlate?TorsoPlate->GetClosestPointOnCollision(
+                            TorsoTrial.Pos()+TorsoAcross*TorsoScale,TorsoSpot):-1.;
+                        const double TorsoDepth=TorsoTrial.Radius()+7.5;
+                        const double TorsoExpected=TorsoNearRim?FMath::Sqrt(FMath::Square(TorsoDepth)+
+                            FMath::Square(TorsoScale-TorsoRim)):TorsoDepth;
+                        Require(TorsoRoof.Angle.Vector().Equals(TorsoAxis,.0001)&&FMath::Abs(TorsoReach-TorsoExpected)<.1,
+                            TEXT("The cooked prism exposes the diagonal rim only on the short bearing"));
+                    }
+                    for(int TickCrown=0;TickCrown<12;++TickCrown) {
+                        ++TorsoRig->Frame;
+                        TorsoRig->ReadReceivers();
+                        TorsoRig->Animate(TorsoTrial,1.f/24);
+                    }
+                    const auto TorsoBulk=TorsoTrial.MeasureBulk(TorsoScan);
+                    const auto& TorsoFrame=TorsoTrial.Hide->GetComponentTransform();
+                    const auto& TorsoMesh=TorsoTrial.Hide->GetProcMeshSection(0)->ProcVertexBuffer;
+                    double TorsoGap=DBL_MAX,TorsoFloor=DBL_MAX,TorsoPeak=0.;
+                    double TorsoNew=0.,TorsoBedPeak=0.;
+                    FIntPoint TorsoPair(INDEX_NONE,INDEX_NONE);
+                    for(int i=0;i<TorsoMesh.Num();++i) if(!TorsoScan.Bones[i].R) {
+                        const V TorsoAt=TorsoFrame.TransformPosition(TorsoMesh[i].Position);
+                        TorsoFloor=FMath::Min(TorsoFloor,TorsoAt.Z-DeckTop.Z);
+                        const V TorsoLocal=TorsoRoof.Angle.UnrotateVector(TorsoAt-TorsoRoof.Center);
+                        double TorsoSigned=(TorsoLocal.GetAbs()-TorsoRoof.Size*.5).GetMax();
+                        if(TorsoMode==ECrownFace::FarCut||TorsoNearRim) {
+                            TorsoSigned=FMath::Max(TorsoSigned,(TorsoLocal.Y+TorsoLocal.Z)/FMath::Sqrt(2.)-TorsoRim);
+                            if(TorsoSigned>0.) TorsoSigned=V::Dist(TorsoAt,TorsoRoof.ClosestOnPrism(TorsoAt));
+                        }
+                        TorsoGap=FMath::Min(TorsoGap,TorsoSigned);
+                        for(int k=TorsoScan.StretchOffset[i];k<TorsoScan.StretchOffset[i+1];++k) {
+                            const auto& TorsoLink=TorsoScan.StretchEdges[k];
+                            const int j=TorsoLink.Vertex;
+                            if(!TorsoLink.Closed||TorsoScan.Bones[j].R) continue;
+                            const double TorsoLimit=FMath::Sqrt(FMath::Square(double(Tune.FibreStretch))*TorsoLink.RestSquared+.000036);
+                            const double TorsoOld=V::Dist(TorsoTrial.Rest[i],TorsoTrial.Rest[j]);
+                            const double TorsoNow=V::Dist(TorsoMesh[i].Position,TorsoMesh[j].Position);
+                            TorsoBedPeak=FMath::Max(TorsoBedPeak,TorsoOld-TorsoLimit);
+                            TorsoPeak=FMath::Max(TorsoPeak,TorsoNow-TorsoLimit);
+                            const double TorsoOver=TorsoNow-FMath::Max(TorsoOld,TorsoLimit);
+                            if(TorsoOver>TorsoNew) {TorsoNew=TorsoOver;TorsoPair=FIntPoint(i,j);}
+                        }
+                    }
+                    auto TorsoSpans=[&](auto At) {
+                        return TorsoScale*V(At(13406).Z-At(13853).Z,At(19737).Z-At(20443).Z,At(27743).Y-At(3741).Y);
+                    };
+                    const V TorsoBed=TorsoSpans([&](int i){return TorsoTrial.Rest[i];});
+                    const V TorsoSkin=TorsoSpans([&](int i){return TorsoMesh[i].Position;});
+                    const double TorsoFill=TorsoBulk.Total/TorsoScan.RestVolume;
+                    UE_LOG(LogTemp,Display,TEXT("Torso crown case %d roof %d bed %s skin %s floor %.4f ceiling %.4f bulk %.5f bedOver %.4f skinOver %.4f added %.4f pair %d %d"),
+                        TorsoCase,int(TorsoMode),*TorsoBed.ToCompactString(),*TorsoSkin.ToCompactString(),
+                        TorsoFloor,TorsoGap,TorsoFill,TorsoBedPeak*TorsoScale,TorsoPeak*TorsoScale,TorsoNew*TorsoScale,TorsoPair.X,TorsoPair.Y);
+                    if(TorsoNearRim)
+                        Require(TorsoGap>=4.5,TEXT("A cut through the crown footprint retains the loose slab edge allowance"));
+                    else Require(!TorsoCovered||TorsoGap<=2.,TEXT("A settled slab must make contact with the compressed crown"));
+                    if(TorsoCovered) Require(TorsoPlate&&TorsoPlate->GetComponentLocation().Equals(TorsoRoof.Center,.01)&&
+                        TorsoPlate->GetComponentQuat().Equals(TorsoRoof.Angle.Quaternion(),.0001)&&
+                        TorsoPlate->GetPhysicsLinearVelocity().IsNearlyZero(.01)&&
+                        TorsoPlate->GetPhysicsAngularVelocityInRadians().IsNearlyZero(.001),
+                        TEXT("The crown settles under a stationary plate without shifting its support"));
+                    Require(TorsoFloor>=-.1&&(TorsoCovered?TorsoGap>=-.1:TorsoGap<0.)&&TorsoBulk.Arm==0.&&TorsoFill>.83&&TorsoFill<1.07,
+                        TEXT("The contracted trunk occupies the future roof, then clears both faces and retains bulk without an arm"));
+                    if(TorsoPlate) TorsoRig->Remove(TorsoPlate);
+                    for(auto* Member:{TorsoTrial.Hide,TorsoTrial.Legs,TorsoTrial.Ribbons,TorsoTrial.Tendon,TorsoTrial.Fibres})
+                        Member->DestroyComponent();
+                    TorsoTrial.Body->DestroyComponent();
+                }
             }
             {
                 // A moving body struck a giant forefoot with the heel
@@ -27141,6 +27769,88 @@ void FStreet::Verify(bool Write)
                         BedSlat->DestroyComponent();
                         HookWalker.PublishSkin(HookSkin);
                     }
+                    // Collapse f374. The two sides of this free heel started
+                    // clear beside a loose iron panel. Hold the panel still
+                    // to isolate recovery from the carried print.
+                    if(HookFoot==0) {
+                        constexpr int LandingA=295,LandingB=309;
+                        const V LandingOld[2]{{-3.45,38.19,-112.03},{-11.44,36.55,-111.63}};
+                        const V LandingAnkle(5.,-5.,-108.);
+                        FPart LandingPlate;
+                        LandingPlate.Kind=FPart::Loose; LandingPlate.Finish=TEXT("iron");
+                        LandingPlate.Outline={{0,0},{1,0},{1,1},{0,1}};
+                        LandingPlate.Size=V(4.,71.,223.);
+                        LandingPlate.Angle=FRotationMatrix::MakeFromYZ(HookAnkle-HookWalker.Pos(),Up).Rotator();
+                        LandingPlate.Center=HookAnkle-LandingPlate.Angle.RotateVector(LandingAnkle);
+                        const FTransform LandingFrame(LandingPlate.Angle,LandingPlate.Center);
+                        const V LandingHalf=LandingPlate.Size*.5;
+                        const FBox LandingBox(-LandingHalf,LandingHalf);
+                        const auto LandingLocal=HookFrame.GetRelativeTransform(LandingFrame);
+                        const V LandingPivot=HookSkin.Pads[0]+Up*(.115-HookSkin.Pads[0].Z);
+                        const V LandingEdge=HookSkin.P[LandingB]-HookSkin.P[LandingA];
+                        const FQuat LandingTurn=FQuat::FindBetweenNormals((HookSkin.P[LandingA]-LandingPivot).GetSafeNormal(),
+                            LandingLocal.InverseTransformVectorNoScale(V(-5.25,12.5,3.8).GetSafeNormal()));
+                        auto LandingFoot=MakeUnique<FCreature>(HookWalker);
+                        LandingFoot->Squeeze=1.f;
+                        auto& LandingJoint=LandingFoot->Pads[0].Joint;
+                        LandingJoint=FTransform(LandingTurn,HookJoint.TransformPositionNoScale(LandingPivot)-LandingTurn.RotateVector(LandingPivot));
+                        auto LandingTarget=[&](int Id) {return LandingLocal.TransformPosition(LandingJoint.TransformPositionNoScale(HookSkin.P[Id]));};
+                        const V LandingAim[2]{LandingTarget(LandingA),LandingTarget(LandingB)};
+                        // Carry the adjacent skin and all welds with the pair.
+                        auto LandingPrior=MakeUnique<FCreature>(HookWalker);
+                        for(int Id=0;Id<HookSkin.P.Num();++Id) if(HookSkin.Bones[Id].R==3) {
+                            const double Mix=FMath::Clamp(((HookSkin.P[Id]-HookSkin.P[LandingA])|LandingEdge)/LandingEdge.SizeSquared(),0.,1.);
+                            const double Share=HookSkin.PadInfluence(Id,false);
+                            const V Aim=LandingTarget(Id);
+                            V LandingStart=Aim+FMath::Lerp(LandingOld[0]-LandingAim[0],LandingOld[1]-LandingAim[1],Mix);
+                            LandingStart.X=FMath::Min(LandingStart.X,LandingOld[0].X);
+                            LandingPrior->Pose[Id]=FMath::Lerp(HookWalker.Pose[Id],LandingLocal.InverseTransformPosition(LandingStart),Share);
+                            LandingFoot->Pose[Id]=FMath::Lerp(HookWalker.Pose[Id],LandingLocal.InverseTransformPosition(Aim),Share);
+                        }
+                        LandingPrior->PublishSkin(HookSkin);
+                        TArray<FTransform,TInlineAllocator<4>> LandingJoints;
+                        for(const auto& LimbJoint:HookWalker.Pads) LandingJoints.Add(LimbJoint.Joint);
+                        auto OpenHeel=MakeUnique<FCreature>(*LandingFoot);
+                        {
+                            TGuardValue<int> OpenClock(Frame,Frame+1);
+                            OpenHeel->Deform(HookSkin,*this,1.f/60,&HookFrame,{},LandingJoints);
+                        }
+                        LandingPrior->PublishSkin(HookSkin);
+                        auto* LandingIron=Add(LandingPlate);
+                        auto& LandingTrack=RigidReceivers.FindChecked(LandingIron);
+                        auto LandingRead=[&]() {
+                            FPhysicsCommand::ExecuteRead(LandingIron->BodyInstance.GetPhysicsActor(),[&](const FPhysicsActorHandle&) {
+                                LandingTrack.ReadLocked(LandingIron->BodyInstance,Frame);
+                            });
+                        };
+                        LandingRead();
+                        TGuardValue<int> LandingClock(Frame,Frame+1);
+                        LandingRead();
+                        const double LandingStroke=LandingFoot->PadSpeedLimit()/60.;
+                        Require(LandingFoot->SkinStep+1==Frame&&LandingTrack.Continuous&&!LandingFoot->Pads[0].Support.IsValid()&&
+                            HookSkin.PadInfluence(LandingA,false)==1.&&HookSkin.PadInfluence(LandingB,false)==1.,
+                            TEXT("A continuous iron panel catches a squeezed heel with two free neighbouring fibres"));
+                        LandingFoot->Deform(HookSkin,*this,1.f/60,&HookFrame,{},LandingJoints);
+                        for(int j=0;j<2;++j) {
+                            const int Id=j?LandingB:LandingA;
+                            const V From=LandingOld[j],To=LandingLocal.TransformPosition(LandingFoot->Pose[Id]);
+                            const V Paid=From+(LandingAim[j]-From).GetClampedToMaxSize(LandingStroke);
+                            const V Unloaded=LandingLocal.TransformPosition(OpenHeel->Pose[Id]);
+                            UE_LOG(LogTemp,Display,TEXT("Heel free %d range %.4f to %s change %.4f"),
+                                Id,V::Dist(From,Unloaded),*Unloaded.ToCompactString(),V::Dist(Unloaded,To));
+                            const bool Crossed=FMath::LineBoxIntersection(LandingBox,From,To,To-From);
+                            const double Room=FMath::Sqrt(LandingBox.ComputeSquaredDistanceToPoint(To));
+                            UE_LOG(LogTemp,Display,TEXT("Heel landing %d start %s paid %s final %s room %.4f draw %.4f budget %.4f crossed %d"),
+                                Id,*From.ToCompactString(),*Paid.ToCompactString(),*To.ToCompactString(),Room,V::Dist(From,To),LandingStroke,int(Crossed));
+                            Require(From.X< -2.31&&Paid.X< -2.31&&Paid.Y<35.5&&FMath::Abs(Paid.Z)<111.5&&
+                                (j?Paid.X< -4.:Paid.X> -3.),TEXT("Both paid strokes clear the solid and only the near fibre enters its lip"));
+                            Require(Room>.0&&!Crossed,TEXT("A free heel cannot cross a thin panel between two clear endpoints"));
+                            Require(V::Dist(From,To)<=LandingStroke+FSkinPlane::Clearance,
+                                TEXT("A stationary lip cannot accelerate a free heel away from its clear approach stroke"));
+                        }
+                        Remove(LandingIron);
+                        HookWalker.PublishSkin(HookSkin);
+                    }
                     Require(InnerDigit!=INDEX_NONE&&HookReach>FExposedBar::Radius,
                         TEXT("The returning foot has a free inward digit beyond the ankle"));
                     if(InnerDigit!=INDEX_NONE) {
@@ -32322,6 +33032,7 @@ void FStreet::Verify(bool Write)
             const double BankLength=FWeb::RibLength*6./(FWeb::Steps-1);
             for(int RidgeHz:{24,60,120}) {
                 double ExcessRise=0.,FirstRise=0.,PeakFall=0.,LastRise[2]{};
+                double ExcessLoop=0.,RidgeDraw=0.;
                 for(int Step=0;;++Step) {
                     const double Paid=FMath::Max(0.,.5-Step*double(FWeb::ReelRate)/RidgeHz);
                     RibSheet->Opening=float(Paid);
@@ -32336,6 +33047,14 @@ void FStreet::Verify(bool Write)
                         else PeakFall=FMath::Max(PeakFall,(LastRise[i/2]-Rise)*RidgeHz);
                         LastRise[i/2]=Rise;
                         ExcessRise=FMath::Max(ExcessRise,2.*Rise-Paid*BankLength);
+                        // Unfold the return leg across the crest. Even a
+                        // straight path must pay for the width and both rises.
+                        const double Out=(i?1.:-1.)*((Site.Y-BankHub.Y)/BankR-SleeveStrip.P[i].Y);
+                        if(Out>0.&&Rise>0.) {
+                            if(!Step) RidgeDraw+=Out;
+                            const double LoopLength=FMath::Sqrt(Out*Out+4.*Rise*Rise);
+                            ExcessLoop=FMath::Max(ExcessLoop,LoopLength-Paid*BankLength);
+                        }
                     }
                     if(!Paid) break;
                 }
@@ -32343,6 +33062,10 @@ void FStreet::Verify(bool Write)
                     RidgeHz,FirstRise,ExcessRise,PeakFall);
                 Require(FirstRise>1.&&ExcessRise<.001&&2.*PeakFall<=BankLength*FWeb::ReelRate+.001,
                     TEXT("A rib caught overhead cannot raise the doubled sleeve farther than its available return stroke"));
+                UE_LOG(LogTemp,Display,TEXT("Sail loop %d Hz outward %.4f excess %.5f radii"),
+                    RidgeHz,RidgeDraw,ExcessLoop);
+                Require(RidgeDraw>0.&&ExcessLoop<.001,
+                    TEXT("The outer draw and the raised crest of a folded sleeve share one length of tissue"));
             }
             // Return the same fold below the shoulder. The inner station
             // has a short loop. The sixth can follow the same rib freely.
@@ -39647,6 +40370,10 @@ void FStreet::Verify(bool Write)
             Require(CheckLoadedTissueCells(),TEXT("A sustained pressure pulse leaves the grid upright and preserves impulse, torque and kinetic work"));
             Require(CheckChipWeld(NewObject<Skin>(Pawn)),TEXT("A turning chip holds a shorter clear weld only where the other loaded edge would cut it"));
             Require(CheckPaneArc(NewObject<Skin>(Pawn)),TEXT("A turning pane clears a swept fold beyond its diagonal cut and arrests a true crossing"));
+            Require(CheckReturnFold(NewObject<Skin>(Pawn),true),TEXT("A free cement return clears the whole face and rejoins the relaxed stroke"));
+            Require(CheckReturnFold(NewObject<Skin>(Pawn),false),TEXT("A tiny bevel correction cannot release a taut edge through the moving fragment"));
+            Require(CheckCarriedIronFold(),TEXT("A loaded stitch at an iron cap keeps a shorter clear sweep when the loose return cuts the face"));
+            Require(CheckBottleRelease(*this),TEXT("A turning loose bottle clears every measured toe face and keeps the loaded seam in reach on release"));
             Require(CheckPaneReturn(NewObject<Skin>(Pawn)),TEXT("A swept pressure on a turning pane keeps the shorter clear stop when the return cuts the weld"));
             Require(CheckRimWeld(),TEXT("A short stop at a moving pane keeps a taut seam clear only when the full weld can follow"));
             Require(CheckWeldReturn(),TEXT("A taut heel keeps its shorter clear stop if release cuts the moving face and costs more across the whole weld"));
@@ -40708,6 +41435,43 @@ void FStreet::Verify(bool Write)
                 }
                 Require(SpinGrip&&GripBraking[1]>0.&&GripBraking[1]<GripBraking[2],
                     TEXT("A moving shield keeps its spin until the grip carries load, then braking builds with the pull"));
+            }
+            // The cabinet is in striking range, beyond the hand. F can
+            // still reach a shard off to the left of the sight line.
+            {
+                AimRig->Held=nullptr;
+                AimRig->WasLift=AimRig->LiftConsumed=false;
+                AimRig->GripMount.Reset();
+                auto* SidePane=Offer(V(65.,-127.,-92.),V(4.,75.,12.),2.4f);
+                AimRig->Parts.FindChecked(SidePane).Finish=TEXT("sash");
+                BoltedCase.Center=Here+V(402.,0.,0.);
+                auto* AisleCase=AimRig->Add(BoltedCase,V::ZeroVector,V::ZeroVector,&CueShelves);
+                FHitResult AisleRay;
+                AimRig->SightAim(Here,&AisleRay);
+                const double FaceCm=V::Distance(Here,AisleRay.ImpactPoint);
+                const auto ManualPick=AimRig->ChooseLoad();
+                const bool NoBolt=!StreetLens::CabinetMark(*AimRig).IsSet()&&!ManualPick.Mount;
+                const auto AislePick=StreetLens::PreviewGrip(*AimRig,false);
+                AimRig->View=Rot(0.,90.,0.);
+                const bool LookedOff=!StreetLens::PreviewGrip(*AimRig,false).IsSet();
+                AimRig->View=Rot::ZeroRotator;
+                const bool Told=AislePick.IsSet()&&AislePick->Item==SidePane&&
+                    AislePick->Patch.Equals(ManualPick.Patch,.001)&&
+                    StreetLens::GripOffer(*AimRig,AislePick->Item).Contains(TEXT("GLASS    2.4 KG"));
+                const bool EmptyPalm=!AimRig->Held&&!AimRig->WasLift&&!AimRig->LiftConsumed;
+                AimRig->HandleDebris(GripInput,1.f/24);
+                const bool SameLift=ManualPick.Item==SidePane&&AimRig->Held==ManualPick.Item&&
+                    AimRig->GripPatch.Equals(ManualPick.Patch,.001);
+                UE_LOG(LogTemp,Display,TEXT("Aisle reach %.2f outside %d preview %d away %d actual %d"),
+                    FaceCm,int(NoBolt),int(Told),int(LookedOff),int(SameLift));
+                Require(AisleRay.GetComponent()==AisleCase&&FaceCm>PickupReach&&
+                    FaceCm<Lifter.Radius()*(Lifter.ReachScale(1.)+Lifter.PadScale(1.))&&
+                    NoBolt&&EmptyPalm&&SameLift&&LookedOff,
+                    TEXT("A bolted case outside grip range cannot displace the actual shard or offer a false mount"));
+                Require(Told,TEXT("Aiming a strike at the next shelf previews the actual F grip beside the player"));
+                AimRig->Held=nullptr;
+                AimRig->Remove(SidePane);
+                AimRig->Remove(AisleCase);
             }
             Lifter.Body->DestroyComponent();
         }
@@ -47707,6 +48471,46 @@ void FStreet::Verify(bool Write)
                 Diner.Chew=FCreature::BitePeriod*FCreature::BiteStart;
                 const bool EatingNow=BiteSight();
                 const bool BehindCoach=StreetLens::FeedingAtLock(*TruckRig,CoveredMark.IsSet());
+                // The cut crosses the centre of a visible bite. A clear
+                // shoulder may explain the action, never a clear shot.
+                {
+                    TGuardValue<V> MealEye(TruckRig->Camera,BaitJaw+V(1360.,0.,300.));
+                    TGuardValue<Rot> MealLens(TruckRig->Lens,(BaitJaw-TruckRig->Camera).Rotation());
+                    const V MealStand=BaitJaw+V(780.,0.,0.);
+                    TruckRig->Player.Body->SetWorldLocation(MealStand,false,nullptr,ETeleportType::TeleportPhysics);
+                    const V MealBearing=TruckRig->SightAim(MealStand);
+                    const V MealAtLip=BaitJaw+V(119.,0.,26.25);
+                    TOptional<StreetLens::FTrafficMark> MealTraffic;
+                    auto MealRay=[&](V At) {
+                        return TruckRig->Trace(TruckRig->Camera,At,0.,TruckRig->Player.Body,Diner.Body).GetComponent();
+                    };
+                    const V MealShoulder=BaitJaw+Up*51.;
+                    Supper->SetWorldLocation(MealAtLip,false,nullptr,ETeleportType::TeleportPhysics);
+                    const auto MealMark=StreetLens::LockPoint(*TruckRig,MealTraffic);
+                    const bool MealVisible=StreetLens::FeedingAtLock(*TruckRig,MealMark.IsSet());
+                    const bool MealMasks=Diner.Grip.Get()==Supper&&MealRay(BaitJaw)==Supper&&!MealRay(MealShoulder)&&
+                        !MealMark.IsSet()&&!MealTraffic.IsSet()&&TruckRig->SightAim(MealStand).Equals(MealBearing,.0001);
+                    auto* MealWall=PrepareShape(TEXT("Cube"),TEXT("iron"),BaitJaw+V(210.,0.,97.),V(16.,160.,70.),Rot::ZeroRotator);
+                    TruckRig->Solid(MealWall,false);
+                    const auto MealShaded=StreetLens::LockPoint(*TruckRig,MealTraffic);
+                    const bool MealCapped=MealRay(BaitJaw)==Supper&&MealRay(MealShoulder)==MealWall&&
+                        !MealShaded.IsSet()&&!StreetLens::FeedingAtLock(*TruckRig,MealShaded.IsSet());
+                    MealWall->SetWorldLocation(BaitJaw+V(210.,0.,68.),false,nullptr,ETeleportType::TeleportPhysics);
+                    const auto MealCovered=StreetLens::LockPoint(*TruckRig,MealTraffic);
+                    const bool MealHidden=MealRay(BaitJaw)==MealWall&&MealRay(MealShoulder)==MealWall&&
+                        !MealCovered.IsSet()&&!StreetLens::FeedingAtLock(*TruckRig,MealCovered.IsSet());
+                    MealWall->DestroyComponent();
+                    Supper->SetWorldLocation(MealAtLip+V::RightVector*45.,false,nullptr,ETeleportType::TeleportPhysics);
+                    const auto MealOpen=StreetLens::LockPoint(*TruckRig,MealTraffic);
+                    const bool MealClear=MealOpen.IsSet()&&MealOpen->Equals(BaitJaw,.01)&&
+                        StreetLens::FeedingAtLock(*TruckRig,MealOpen.IsSet())&&TruckRig->SightAim(MealStand).Equals(MealBearing,.0001);
+                    Supper->SetWorldLocation(BaitFood,false,nullptr,ETeleportType::TeleportPhysics);
+                    TruckRig->Player.Body->SetWorldLocation(BaitGuard,false,nullptr,ETeleportType::TeleportPhysics);
+                    UE_LOG(LogTemp,Display,TEXT("Meal sight masked %d capped %d hidden %d clear %d feeding %d"),
+                        int(MealMasks),int(MealCapped),int(MealHidden),int(MealClear),int(MealVisible));
+                    Require(MealMasks&&MealCapped&&MealHidden&&MealClear,TEXT("A held bite screens the centre and a wall screens the shoulder or both rays"));
+                    Require(MealVisible,TEXT("A visible rival feeding behind its own bite keeps the cue without exposing a blocked shot"));
+                }
                 TruckRig->Locked=false;
                 const bool Untracked=BiteSight();
                 TruckRig->Locked=true;
@@ -58716,6 +59520,10 @@ void FStreet::Verify(bool Write)
                 }
                 Require(CheckFoldBacking(*FanRig,TestBase+Up*1950.),
                     TEXT("A moving folded sheet holds the deployed shoulder across the whole face in either hull order"));
+                Require(CheckDisplayFold(*FanRig,TestBase+Up*2300.,LoadScan(TEXT("brute"))[0]),
+                    TEXT("A moving cabinet stops both faces of the paw inside their stroke and keeps the shared corner within draw"));
+                Require(CheckTrayRim(*FanRig,TestBase+Up*2300.,LoadScan(TEXT("brute"))[0]),
+                    TEXT("The printed forepaw clears the moving top tray between its corners and passes beyond the end"));
                 extern bool CheckTurningChip(FStreet&,V);
                 Require(CheckTurningChip(*FanRig,TestBase+Up*2300.),
                     TEXT("The front leg stays outside a tumbling chip when one common pressure stroke fits the face"));

@@ -2324,10 +2324,9 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                                 const int Other=Link.Vertex;
                                                 Visit(Frame.InverseTransformPosition(End[Other]),FibreRadius2(Id,Link));
                                             }
-                                        },[&]() {
-                                            // Undo a slide only if the existing
-                                            // pressure clears the entire welded
-                                            // fan through the actual moving arc.
+                                        },[&](V Candidate) {
+                                            // Check the proposed local seat on
+                                            // every adjoining face through the turn.
                                             const FIntPoint Bank=D.Fan[Id];
                                             for(int h=Bank.X;h<Bank.Y;++h) {
                                                 const int Face=D.Adjacent[h]*3;
@@ -2337,7 +2336,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                                 for(int n=0;n<3;++n) {
                                                     const int Tip=Faces[Face+n];
                                                     From[n]=Prior.InverseTransformPosition(Start[Tip]);
-                                                    Seat[n]=Frame.InverseTransformPosition(D.Fan[Tip]==Bank?Pulled:End[Tip]);
+                                                    Seat[n]=D.Fan[Tip]==Bank?Candidate:Frame.InverseTransformPosition(End[Tip]);
                                                 }
                                                 FSkinPlane Stop;
                                                 if(TravelPose->Hold(Receiver,Box,From,Seat,Stop,{},{},0.,&Knots)) return false;
@@ -2349,8 +2348,15 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                 // A shorter stride can still need more of the normal
                                 // stop than the free fibres can draw. Keep it only if
                                 // letting go would cut the moving solid on the way out.
-                                if(!Wire&&Slip.IsZero()&&Box.GetSize().GetMin()>LimitCm&&
-                                   ((Frame.InverseTransformPosition(Pulled)-ReleasedPoint)|Wall.Normal)>.001&&
+                                // A peel can also return through a thick face. Only
+                                // keep that arrest without a prior seat and when it
+                                // shortens both the free and the released stroke.
+                                auto ShorterPeel=[&](const V& Point) {
+                                    return Slip.IsZero()||(!Supports&&V::DistSquared(Point,Start[Id])<
+                                        FMath::Min(V::DistSquared(Bed,Start[Id]),V::DistSquared(Frame.TransformPosition(ReleasedPoint),Start[Id])));
+                                };
+                                if(!Wire&&Box.GetSize().GetMin()>LimitCm&&ShorterPeel(Pulled)&&
+                                   ((Frame.InverseTransformPosition(Pulled)-ReleasedPoint)|Wall.Normal)>(Slip.IsZero()?.001:LimitCm)&&
                                    ((Pulled-Start[Id])|Out)<=LimitCm&&
                                    (!Supports||(V::DistSquared(Pulled,Start[Id])<V::DistSquared(Bed,Start[Id])&&
                                     !Supports->ContainsByPredicate([&](const FSkinPlane& Face) {
@@ -2366,7 +2372,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                         if(Supports&&Supports->ContainsByPredicate([&](const FSkinPlane& Face) {
                                             return (Pressed|Face.Normal)<Face.Height-.0001;
                                         })) return Pulled;
-                                        return Pressed;
+                                        if(ShorterPeel(Pressed)) return Pressed;
                                     }
                                 }
                                 // A thin cable can thread a folded face even
