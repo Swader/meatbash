@@ -23,7 +23,7 @@ bool FStreet::ArchiveSlot() const
 
 namespace
 {
-constexpr uint32 CheckpointVersion=0x4D420037;
+constexpr uint32 CheckpointVersion=0x4D420038;
 struct FBodyState
 {
     V P,Velocity,Spin;
@@ -41,16 +41,22 @@ struct FRecord
 {
     FPart Part;
     FBodyState Body;
+    TOptional<FStreet::FBrickJoint> Joint{};
     friend FArchive& operator<<(FArchive& Ar,FRecord& Item) {
         auto& P=Item.Part;
-        uint8 Type=P.Kind;
+        constexpr uint8 JoinedBrick=0xfe;
+        uint8 Type=Item.Joint?JoinedBrick:uint8(P.Kind);
         Ar<<Item.Body<<Type<<P.Site<<P.Size<<P.UV<<P.Wear<<P.Food<<P.Finish<<P.Outline<<P.Leg;
         if(P.Finish==TEXT("graft")) Ar<<P.Carrier;
-        P.Kind=static_cast<FPart::EKind>(Type);
+        if(Type==JoinedBrick) {
+            if(Ar.IsLoading()) Item.Joint.Emplace();
+            P.Kind=FPart::Loose;
+        } else P.Kind=static_cast<FPart::EKind>(Type);
         return Ar;
     }
     FArchive& Header(FArchive& Ar,uint32 Version) {
         Ar<<*this;
+        if(Joint&&Version<0x4D420038u) {Ar.SetError();return Ar;}
         if(Ar.IsLoading()) {Part.Center=Body.P;Part.Angle=Body.R;}
         // A falling wall can rotate and land beside a different facade.
         // Its current transform cannot recover the original load path.
@@ -70,6 +76,51 @@ struct FRecord
         }
         return Ar;
     }
+    bool MasonryFields(FArchive& Ar,uint32 Magic) {
+        FPart& P=Part;
+        if(Magic>=0x4D42001b) Ar<<P.Facing<<P.GlazedBays;
+        if(Magic>=0x4D42001c) {
+            Ar<<P.TornEdges;
+            for(int32 Edge:P.TornEdges)
+                if(!P.Outline.IsValidIndex(Edge)) return false;
+        }
+        if(Ar.IsError()) return false;
+        if(Magic>=0x4D420021) {
+            Ar<<P.BulkDensity;
+            if(Ar.IsError()||!FMath::IsFinite(P.BulkDensity)||P.BulkDensity<0.) return false;
+        }
+        if(!P.SerializeRegister(Ar,Magic)) return false;
+        if(Magic>=0x4D420026&&(P.Finish==TEXT("bark")||P.Finish==TEXT("bough"))) {
+            Ar<<P.TreeForks;
+            if(Ar.IsError()||(P.Finish==TEXT("bough")&&
+                (P.Kind!=FPart::Loose||FMath::CountBits64(P.TreeForks)!=1))) return false;
+        }
+        if(((Magic>=0x4D420023&&P.Kind==FPart::Loose&&P.Masonry())||
+            (Magic>=0x4D42002b&&P.Kind==FPart::Wall&&
+             (Magic>=0x4D42002c?P.Glazing():P.Finish==TEXT("sash"))))&&
+           !P.SerializeScars(Ar,Magic<0x4D420028)) return false;
+        if(!Joint) return !Ar.IsError();
+        auto& Bed=Joint.GetValue();
+        if(Magic<0x4D420038u||P.Kind!=FPart::Loose||P.Finish!=TEXT("brick")||
+            Body.P.ContainsNaN()||Body.R.ContainsNaN()||Body.Velocity.ContainsNaN()||Body.Spin.ContainsNaN()) return false;
+        // The second cell shares material, thickness and axes. Neither
+        // shape slots nor a second copy of the rigid motion are stable IDs.
+        auto& Other=Bed.Other;
+        if(Ar.IsLoading()) {
+            Other.Kind=FPart::Loose;
+            Other.Finish=P.Finish;
+            Other.Site=P.Site;
+            Other.Size.X=P.Size.X;
+            Other.BulkDensity=P.BulkDensity;
+        }
+        Ar<<Bed.Seat<<Bed.Offset<<Bed.Wear<<Other.Size.Y<<Other.Size.Z<<Other.UV<<Other.Wear;
+        if(Ar.IsError()||Bed.Seat.ContainsNaN()||!Bed.Seat.GetRotation().IsNormalized()||
+           !Bed.Seat.GetScale3D().Equals(V::OneVector)||Bed.Offset.ContainsNaN()) return false;
+        Ar<<Other.Outline<<Other.TornEdges;
+        if(Ar.IsError()||!Other.SerializeScars(Ar)) return false;
+        if(Ar.IsLoading()) Bed.Place(P);
+        return Bed.Fits(P);
+    }
     UPrimitiveComponent* Spawn(FStreet& Street,const FStreet::FDisplay* Stock=nullptr) {
         // Build collision and trim at the actual pose, then restore the
         // bearing used by FailureFront, as when a sash breaks in flight.
@@ -77,6 +128,10 @@ struct FRecord
         const Rot Rest=Part.Angle;
         Part.Center=Body.P;
         Part.Angle=Body.R;
+        if(Joint) {
+            Joint->Place(Part);
+            return Street.Add(Part,Body.Velocity,Body.Spin,nullptr,nullptr,nullptr,&Joint.GetValue());
+        }
         auto* Created=Street.Add(Part,Body.Velocity,Body.Spin,Stock);
         if(Created&&Part.Kind==FPart::FallingSpan) {
             FPart& Piece=Street.Parts.FindChecked(Created);
@@ -86,6 +141,292 @@ struct FRecord
         return Created;
     }
 };
+
+// The same two clipped solids are separate records in a 037 checkpoint.
+// Their opposing vertical speeds and distinct rest and live poses make
+// stale transforms, swapped bodies and an invented bond observable.
+FRecord BrickRecord(bool Upper)
+{
+    FRecord R;
+    FPart& P=R.Part;
+    P.Kind=Upper?FPart::FallingSpan:FPart::Loose;
+    P.Finish=TEXT("brick");
+    P.Angle=Rot(0.,31.,0.);
+    P.Center=V(271.,493.,33100.)+P.Angle.RotateVector(Upper?V(0.,-72.,96.):V(0.,0.,-40.));
+    P.Wear=Upper?.375f:.125f;
+    if(Upper) {
+        P.Size=V(24.,80.,192.);
+        P.Outline={{0.,0.},{1.,0.},{1.,1.},{.25,1.},{0.,.75}};
+        P.UV=FLinearColor(.25f,.75f,.5f,.125f);
+    } else {
+        P.Size=V(24.,224.,80.);
+        P.Outline={{0.,0.},{.75,0.},{1.,.25},{1.,1.},{0.,1.}};
+        P.UV=FLinearColor(.75f,.25f,.125f,.5f);
+        P.MarkCourse(V(12.,-72.,0.),260.);
+        P.MarkCourse(V(12.,72.,0.),137.);
+    }
+    R.Body.P=V(-6110.,8100.,Upper?31900.:31200.);
+    R.Body.R=Rot(14.,42.,-9.);
+    R.Body.Velocity=V(67.,-41.,Upper?-123.:87.);
+    R.Body.Spin=V(.25,-.375,.5);
+    return R;
+}
+
+bool CheckBrick037(FStreet& Source)
+{
+    constexpr uint32 Version=0x4D420037u;
+    FRecord Low=BrickRecord(false),High=BrickRecord(true);
+    TArray<uint8> Bytes;
+    FMemoryWriter Out(Bytes);
+    int64 CountAt=-1,KnownAt=-1;
+    // Freeze the old wire order independently of the current writer.
+    for(FRecord* Entry:{&Low,&High}) {
+        auto& B=Entry->Body;
+        auto& P=Entry->Part;
+        uint8 Type=P.Kind;
+        Out<<B.P<<B.R<<B.Velocity<<B.Spin<<Type<<P.Site<<P.Size<<P.UV<<P.Wear<<P.Food<<P.Finish<<P.Outline<<P.Leg;
+        if(Entry==&High) {
+            uint8 Known=1;
+            KnownAt=Out.Tell();
+            Out<<Known<<P.Center<<P.Angle;
+        }
+        Out<<P.Facing<<P.GlazedBays<<P.TornEdges<<P.BulkDensity;
+        if(Entry==&Low) {
+            int32 Count=P.Scars.Num();
+            CountAt=Out.Tell();
+            Out<<Count;
+            for(auto& S:P.Scars) Out<<S.Joules<<S.Local.X<<S.Local.Y<<S.Local.Z;
+        }
+    }
+    uint32 Marker=0xa537cd62u;
+    Out<<Marker;
+    if(Out.IsError()||CountAt<0||KnownAt<0) return false;
+    auto Decode=[&](const TArray<uint8>& Data,FRecord& A,FRecord& B) {
+        FMemoryReader In(Data);
+        for(FRecord* Entry:{&A,&B}) {
+            Entry->Header(In,Version);
+            if(In.IsError()||!Entry->MasonryFields(In,Version)||In.IsError()||Entry->Joint.IsSet()) return false;
+        }
+        uint32 Tail=0;
+        In<<Tail;
+        return !In.IsError()&&In.AtEnd()&&Tail==Marker;
+    };
+    auto Rejects=[&](int64 At,auto Value) {
+        auto Broken=Bytes;
+        FMemoryWriter Edit(Broken);
+        Edit.Seek(At);
+        Edit<<Value;
+        FRecord A,B;
+        return !Edit.IsError()&&!Decode(Broken,A,B);
+    };
+    if(!Rejects(CountAt,int32(-1))||!Rejects(CountAt+sizeof(int32),0.)||!Rejects(KnownAt,uint8(2))) return false;
+    FRecord Rising,Falling;
+    if(!Decode(Bytes,Rising,Falling)||!Falling.Part.BearingKnown||
+       !Rising.Part.Center.Equals(Low.Body.P)||!Rising.Part.Angle.Equals(Low.Body.R)||
+       !Falling.Part.Center.Equals(High.Part.Center)||!Falling.Part.Angle.Equals(High.Part.Angle)||
+       Rising.Part.Scars.Num()!=2||!Falling.Part.Scars.IsEmpty()) return false;
+    auto Rig=MakeUnique<FStreet>(Source.Pawn);
+    Rig->Materials=Source.Materials;
+    Rig->RubbleContact=Source.RubbleContact;
+    Rig->Tune=Source.Tune;
+    Rig->Player.Body=Source.Player.Body;
+    auto Resume=[&](FRecord& Read,const FRecord& Before) {
+        auto* M=Read.Spawn(*Rig);
+        if(!M) return false;
+        const auto* P=Rig->Parts.Find(M);
+        const auto& B=Before.Body;
+        bool Good=P&&P->Kind==Before.Part.Kind&&P->Outline==Before.Part.Outline&&P->UV==Before.Part.UV&&
+            P->Wear==Before.Part.Wear&&M->IsSimulatingPhysics()&&FMath::Abs(M->GetMass()-Before.Part.Kilograms())<.01&&
+            M->GetComponentLocation().Equals(B.P,.01)&&M->GetComponentRotation().Equals(B.R,.01)&&
+            M->GetPhysicsLinearVelocity().Equals(B.Velocity,.01)&&M->GetPhysicsAngularVelocityInRadians().Equals(B.Spin,.001);
+        if(Good&&P->Kind==FPart::Loose)
+            Good=P->DamagedWork(B.P+B.R.RotateVector(V(12.,-72.,0.)))==260.&&
+                P->DamagedWork(B.P+B.R.RotateVector(V(12.,72.,0.)))==137.;
+        if(Good&&P->Kind==FPart::FallingSpan)
+            Good=P->Center.Equals(Before.Part.Center)&&P->Angle.Equals(Before.Part.Angle);
+        Rig->Remove(M);
+        return Good;
+    };
+    return Resume(Rising,Low)&&Resume(Falling,High)&&Rig->Parts.IsEmpty();
+}
+
+
+// A 038 joint sits between ordinary records. Verify the archive and
+// the moving body's two material faces, including the open quadrant.
+bool CheckBrick038(FStreet& Source)
+{
+    constexpr uint32 Version=0x4D420038u;
+    FRecord Low=BrickRecord(false),Pair=Low,High=BrickRecord(true);
+    auto& Joint=Pair.Joint.Emplace();
+    Joint.Seat=FTransform(Low.Part.Angle,Low.Part.Center);
+    Joint.Offset=FVector2D(-72.,136.);
+    Joint.Wear=.5625f;
+    Joint.Other=High.Part;
+    Joint.Other.Kind=FPart::Loose;
+    Joint.Other.MarkCourse(V(-12.,0.,0.),81.);
+    V Seam=Low.Part.Center+Low.Part.Angle.RotateVector(V(0.,-72.,40.));
+    if(FMath::Abs(FPart::SharedCut(Low.Part,Joint.Other,0.,Seam)-80.)>.001) return false;
+
+    auto Transfer=[&](FArchive& Ar,FRecord& Item) {
+        Item.Header(Ar,Version);
+        return !Ar.IsError()&&Item.MasonryFields(Ar,Version)&&!Ar.IsError();
+    };
+    TArray<uint8> Bytes;
+    FMemoryWriter Out(Bytes);
+    if(!Transfer(Out,Low)) return false;
+    const int64 Start=Out.Tell();
+    if(!Transfer(Out,Pair)) return false;
+    const int64 End=Out.Tell();
+    if(!Transfer(Out,High)||End<=Start) return false;
+
+    // Change the reader's actual input, without relying on a permissive
+    // writer or on an unrelated trailing field failing to deserialize.
+    auto Refuses=[&](const TArray<uint8>& Broken) {
+        FMemoryReader In(Broken);
+        In.Seek(Start);
+        FRecord Trial;
+        return !Transfer(In,Trial);
+    };
+    auto Rejects=[&](auto Field,auto Bad) {
+        TArray<uint8> Pattern;
+        FMemoryWriter Probe(Pattern);
+        Probe<<Field;
+        if(Probe.IsError()||Pattern.IsEmpty()) return false;
+        int64 At=-1;
+        for(int64 i=Start;i+Pattern.Num()<=End;++i)
+            if(!FMemory::Memcmp(Bytes.GetData()+i,Pattern.GetData(),Pattern.Num())) {
+                if(At>=0) return false;
+                At=i;
+            }
+        if(At<0) return false;
+        auto Broken=Bytes;
+        FMemoryWriter Edit(Broken);
+        Edit.Seek(At);
+        Edit<<Bad;
+        return !Edit.IsError()&&Edit.Tell()==At+Pattern.Num()&&Refuses(Broken);
+    };
+    TArray<uint8> Short;
+    Short.Append(Bytes.GetData(),int32(End-1));
+    if(!Refuses(Short)||!Rejects(Joint.Offset,FVector2D(-72.,137.))||
+       !Rejects(Joint.Offset,FVector2D(-72.,135.))||!Rejects(Joint.Offset,FVector2D(-152.,136.))||
+       !Rejects(Joint.Wear,-.5f)||!Rejects(81.,0.)) return false;
+
+    FMemoryReader In(Bytes);
+    FRecord Before,Restored,After;
+    if(!Transfer(In,Before)||In.Tell()!=Start||Before.Joint.IsSet()||
+       !Transfer(In,Restored)||In.Tell()!=End||!Restored.Joint.IsSet()||
+       !Transfer(In,After)||!In.AtEnd()||After.Joint.IsSet()||
+       Before.Part.Scars.Num()!=2||After.Part.Kind!=FPart::FallingSpan||
+       !After.Part.BearingKnown||!After.Part.Center.Equals(High.Part.Center)) return false;
+    const auto& Read=Restored.Joint.GetValue();
+    auto Match=[](const FPart& Piece,const FPart& Reference) {
+        if(Piece.Kind!=Reference.Kind||Piece.Site!=Reference.Site||Piece.Finish!=Reference.Finish||
+           Piece.Wear!=Reference.Wear||Piece.Size!=Reference.Size||Piece.Outline!=Reference.Outline||
+           Piece.UV!=Reference.UV||Piece.Scars.Num()!=Reference.Scars.Num()) return false;
+        for(int32 i=0;i<Piece.Scars.Num();++i)
+            if(Piece.Scars[i].Joules!=Reference.Scars[i].Joules||
+               Piece.Scars[i].Local!=Reference.Scars[i].Local) return false;
+        return true;
+    };
+    if(!Match(Restored.Part,Low.Part)||!Match(Read.Other,Joint.Other)||!Read.Seat.Equals(Joint.Seat)||
+       Read.Offset!=Joint.Offset||Read.Wear!=Joint.Wear) return false;
+
+    auto Rig=MakeUnique<FStreet>(Source.Pawn);
+    Rig->Materials=Source.Materials;
+    Rig->RubbleContact=Source.RubbleContact;
+    Rig->Tune=Source.Tune;
+    Rig->Player.Body=Source.Player.Body;
+    auto* M=Restored.Spawn(*Rig);
+    if(!M) return false;
+    const auto& B=Low.Body;
+    const V Normal=B.R.Vector();
+    const double Kg=Low.Part.Kilograms()+High.Part.Kilograms();
+    const V Centroid=(Low.Part.MassCenter()*Low.Part.Kilograms()+High.Part.MassCenter()*High.Part.Kilograms())/Kg;
+    const V Com=B.P+B.R.RotateVector(Low.Part.Angle.UnrotateVector(Centroid-Low.Part.Center));
+    bool Good=Rig->Parts.Num()==1&&Rig->Parts.Contains(M)&&M->IsSimulatingPhysics()&&
+        FMath::Abs(M->GetMass()-Kg)<.01&&M->GetCenterOfMass().Equals(Com,.02)&&
+        M->GetComponentLocation().Equals(B.P,.01)&&M->GetComponentRotation().Equals(B.R,.01)&&
+        M->GetPhysicsLinearVelocity().Equals(B.Velocity,.01)&&M->GetPhysicsAngularVelocityInRadians().Equals(B.Spin,.001);
+    const V Samples[]={V(0.,62.,0.),V(0.,-72.,133.),V(0.,62.,133.)};
+    for(int i=0;i<3;++i) {
+        const V C=B.P+B.R.RotateVector(Samples[i]),Face=C+Normal*12.;
+        FHitResult Hit;
+        const bool Found=M->SweepComponent(Hit,C+Normal*64.,C-Normal*64.,FQuat::Identity,FCollisionShape::MakeSphere(2.f),false);
+        if(i==2) {Good&=!Found;continue;}
+        Good&=Found&&!Hit.bStartPenetrating&&Hit.GetComponent()==M&&Hit.ElementIndex==i&&Hit.ImpactPoint.Equals(Face,.1)&&
+            M->GetPhysicsLinearVelocityAtPoint(Face).Equals(B.Velocity+(B.Spin^(Face-Com)),.05);
+    }
+
+    // Let the restored elbow fall with its saved spin. Strike the jamb 20 cm
+    // above the bed with no floor, wall or second contact to supply impulse.
+    auto StrikeFree=[&]() {
+        M->SetPhysicsLinearVelocity(High.Body.Velocity);
+        FCollisionQueryParams Query;
+        Query.AddIgnoredComponent(M);
+        if(!M->IsGravityEnabled()||M->GetPhysicsLinearVelocity().Z>=0.||!Rig->BrickJoints.Contains(M)||
+           Rig->World->OverlapBlockingTestByChannel(M->Bounds.Origin,FQuat::Identity,ECC_Visibility,
+               FCollisionShape::MakeBox(M->Bounds.BoxExtent+V(1.)),Query)) return false;
+        const V Target=B.P+B.R.RotateVector(V(0.,-48.,60.));
+        // A per-component query reports the shape but carries no
+        // channel response. Strike through the actual gameplay sweep.
+        const auto Blow=Rig->Trace(Target+Normal*64.,Target-Normal*64.,2.);
+        if(!Blow.IsValidBlockingHit()||Blow.GetComponent()!=M||Blow.ElementIndex!=Rig->BrickJoints[M].Shape[1]||
+           !Blow.ImpactPoint.Equals(Target+Normal*12.,.1)||(Blow.ImpactNormal|Normal)<.999) return false;
+
+        const V At=Blow.ImpactPoint,Axis=-Blow.ImpactNormal.GetSafeNormal();
+        const FTransform Basis=M->BodyInstance.GetMassSpaceToWorldSpace();
+        const V Hub=Basis.GetLocation(),Lever=(At-Hub)^Axis;
+        const V Arm=Basis.InverseTransformVectorNoScale(Lever);
+        const double Inverse=1./M->GetMass()+(Arm|(Arm/M->BodyInstance.GetBodyInertiaTensor()));
+        constexpr double Striker=100.;
+        const double Reduced=1./(1./Striker+Inverse);
+        const FPart& Jamb=Read.Other;
+        V BedPoint=At;
+        const double Bed=FPart::SharedCut(Restored.Part,Jamb,0.,BedPoint);
+        const double Unit=Jamb.Size.X*Jamb.CourseHeight()*Rig->Tune.BrickBonds*Rig->Tune.BendScale(Jamb);
+        const double Due=Bed*Unit*(1.-Read.Wear),Course=FMath::Sqrt(Jamb.Area())*Unit-Jamb.DamagedWork(At);
+        // This would cut the jamb if the bed were free. Independently price
+        // the differential as the change of point compliance on detachment.
+        const double Work=Course+.5*Due;
+        const double Speed=FMath::Sqrt(20000.*Work/Reduced),Kick=Speed*Reduced;
+        const V FreeArm=(At-Jamb.MassCenter())^Axis;
+        const double FreeInverse=1./Jamb.Kilograms()+(FreeArm|Jamb.Moment(FreeArm,true));
+        const double Demand=.00005*Kick*Kick*(FreeInverse-Inverse);
+        if(FMath::Abs(Bed-80.)>.001||Due<=0.||Work<=Due||Demand<=Due||.00005*Striker*Speed*Speed>38000.) return false;
+        auto SpinL=[](UPrimitiveComponent* Body) {
+            const auto Frame=Body->BodyInstance.GetMassSpaceToWorldSpace();
+            return Frame.TransformVectorNoScale(Body->BodyInstance.GetBodyInertiaTensor()*
+                Frame.InverseTransformVectorNoScale(Body->GetPhysicsAngularVelocityInRadians()));
+        };
+        V MissingP=M->GetPhysicsLinearVelocity()*M->GetMass()+Axis*Kick;
+        V MissingL=SpinL(M)+Lever*Kick;
+        Rig->Impact(Blow,Axis*Speed,1.f,Striker);
+        int Seen=0;
+        for(const auto& Entry:Rig->Parts) {
+            auto* Child=Entry.Key;
+            const auto& Piece=Entry.Value;
+            const bool Upper=Piece.Size==Jamb.Size;
+            const auto& Original=Upper?Jamb:Restored.Part;
+            if(!Child->IsSimulatingPhysics()||Piece.Kind!=FPart::Loose||Piece.Finish!=Original.Finish||
+               Piece.Size!=Original.Size||Piece.Outline!=Original.Outline||Piece.UV!=Original.UV||
+               !Child->GetComponentLocation().Equals(Original.Center,.02)||!Child->GetComponentRotation().Equals(Original.Angle,.01)||
+               FMath::Abs(Child->GetMass()-Original.Kilograms())>.01||!Child->GetCenterOfMass().Equals(Original.MassCenter(),.02)) return false;
+            const V P=Child->GetPhysicsLinearVelocity()*Child->GetMass();
+            MissingP-=P;
+            MissingL-=SpinL(Child)+((Child->GetCenterOfMass()-Hub)^P);
+            Seen|=Upper?2:1;
+        }
+        UE_LOG(LogTemp,Display,TEXT("Free brick strike work %.2f differential %.2f seam %.2f course %.2f J parts %d residual %.4f kg cm/s %.3f kg cm2/s"),
+            Work,Demand,Due,Course,Rig->Parts.Num(),MissingP.Size(),MissingL.Size());
+        return Seen==3&&Rig->Parts.Num()==2&&Rig->BrickJoints.IsEmpty()&&
+            MissingP.Size()<.0001*Kick&&MissingL.Size()<.001*Lever.Size()*Kick;
+    };
+    Good=Good&&StrikeFree();
+    TArray<UPrimitiveComponent*> Released;
+    Rig->Parts.GetKeys(Released);
+    for(auto* Body:Released) Rig->Remove(Body);
+    return Good&&Rig->Parts.IsEmpty()&&Rig->BrickJoints.IsEmpty();
+}
 
 // The three lower bays are the last supports for one hanging bay.
 // Only the middle one moves. The same next FailureFront must run
@@ -499,11 +840,9 @@ bool FStreet::Save()
         if(Part.Finish==TEXT("rubber")) WireIds.Add(M,RecordIndex);
         ++RecordIndex;
         FRecord Entry{Part,FBodyState(M)};
-        Entry.Header(Ar,Magic)<<Part.Facing<<Part.GlazedBays<<Part.TornEdges<<Part.BulkDensity;
-        if(!Part.SerializeRegister(Ar,Magic)) return false;
-        if(Part.Finish==TEXT("bark")||Part.Finish==TEXT("bough")) Ar<<Part.TreeForks;
-        if(((Part.Kind==FPart::Loose&&Part.Masonry())||(Part.Kind==FPart::Wall&&Part.Glazing()))&&
-           !Part.SerializeScars(Ar)) return false;
+        if(const auto* Paired=BrickJoints.Find(M)) Entry.Joint=*Paired;
+        Entry.Header(Ar,Magic);
+        if(Ar.IsError()||!Entry.MasonryFields(Ar,Magic)) return false;
         if(Part.Kind==FPart::Meat) Ar<<Part.MimicLife;
         if(Part.Kind==FPart::Stain) Ar<<Part.Residue;
         if(Part.Finish==TEXT("display")) Ar<<Displays.FindChecked(M);
@@ -707,28 +1046,8 @@ void FStreet::Load()
     int32 MovingRecords=0,SpinningRecords=0,LostRecords=0;
     for(int i=0;i<Count;i++) {
         FRecord Entry;Entry.Header(Ar,Magic);
-        if(Magic>=0x4D42001b) Ar<<Entry.Part.Facing<<Entry.Part.GlazedBays;
-        if(Magic>=0x4D42001c) {
-            Ar<<Entry.Part.TornEdges;
-            for(int32 Edge:Entry.Part.TornEdges)
-                if(!Entry.Part.Outline.IsValidIndex(Edge)) {Reject();return;}
-        }
-        if(Ar.IsError()) {Reject();return;}
+        if(Ar.IsError()||!Entry.MasonryFields(Ar,Magic)) {Reject();return;}
         FPart& P=Entry.Part;
-        if(Magic>=0x4D420021) {
-            Ar<<P.BulkDensity;
-            if(Ar.IsError()||!FMath::IsFinite(P.BulkDensity)||P.BulkDensity<0.) {Reject();return;}
-        }
-        if(!P.SerializeRegister(Ar,Magic)) {Reject();return;}
-        if(Magic>=0x4D420026&&(P.Finish==TEXT("bark")||P.Finish==TEXT("bough"))) {
-            Ar<<P.TreeForks;
-            if(Ar.IsError()||(P.Finish==TEXT("bough")&&
-                (P.Kind!=FPart::Loose||FMath::CountBits64(P.TreeForks)!=1))) {Reject();return;}
-        }
-        if(((Magic>=0x4D420023&&P.Kind==FPart::Loose&&P.Masonry())||
-            (Magic>=0x4D42002b&&P.Kind==FPart::Wall&&
-             (Magic>=0x4D42002c?P.Glazing():P.Finish==TEXT("sash"))))&&
-           !P.SerializeScars(Ar,Magic<0x4D420028)) {Reject();return;}
         if(Magic>=0x4D42001e&&P.Kind==FPart::Stain) {
             Ar<<P.Residue;
             if(Ar.IsError()||!(P.Residue>0.f&&P.Residue<=1.f)) {Reject();return;}
@@ -759,6 +1078,7 @@ void FStreet::Load()
             if(Created&&P.Kind==FPart::Loose&&P.Finish==TEXT("rubber")&&
                P.BulkDensity>0.&&P.Size.Z>0.&&P.Size.X==P.Size.Y) WirePieces.Add(i,Created);
         }
+        if(Entry.Joint&&!Created) {Reject();return;}
         if(CheckMotion&&(P.Kind==FPart::Loose||P.Kind==FPart::Meat||P.Kind==FPart::FallingSpan)) {
             const auto& State=Entry.Body;
             MovingRecords+=!State.Velocity.IsNearlyZero(.01);
@@ -775,6 +1095,18 @@ void FStreet::Load()
     }
     if(CheckMotion) {
         ChecksOK&=LostRecords==0;
+        if(!CheckBrick037(*this)) {
+            ChecksOK=false;
+            UE_LOG(LogTemp,Error,TEXT("Mixed 037 brick records lost their independent motion, seat or local damage"));
+        } else {
+            UE_LOG(LogTemp,Display,TEXT("Mixed 037 brick records restored independent rise and fall, seat and scars, rejected three corrupt records"));
+        }
+        if(!CheckBrick038(*this)) {
+            ChecksOK=false;
+            UE_LOG(LogTemp,Error,TEXT("Mixed 038 brick joint changed damage, shape or motion, or accepted corrupt material"));
+        } else {
+            UE_LOG(LogTemp,Display,TEXT("Mixed 038 brick joint restored one moving body, two faces and a clear opening, rejected six corrupt records"));
+        }
         if(!CheckBearingResume(*this)) {
             ChecksOK=false;
             UE_LOG(LogTemp,Error,TEXT("A checkpoint changed the release of the next storey"));

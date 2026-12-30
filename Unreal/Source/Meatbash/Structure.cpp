@@ -404,7 +404,45 @@ void FStreet::CheckWallSupport(const FPart& Cut)
     for(auto* Member:Affected) (Grounded(Parts[Member])?Seated:Free).Add(Member);
     if(Seated.IsEmpty()&&!Grounded(Cut)) return;
     FollowCuts(*this,Seated,Free);
-    for(auto* Member:Free) ReleaseMember(Member,Parts[Member]);
+    if(Cut.Finish!=TEXT("brick")) {
+        for(auto* Member:Free) ReleaseMember(Member,Parts[Member]);
+        return;
+    }
+    // Discover the whole connected piece before replacing either of
+    // its faces. Two isolated islands on the same footing must never
+    // pick up a new connection just because they fell together.
+    while(!Free.IsEmpty()) {
+        FWallMembers Island;
+        Island.Add(Free.Pop(EAllowShrinking::No));
+        FollowCuts(*this,Island,Free);
+        if(Island.Num()==2) {
+            FPart First=Parts.FindChecked(Island[0]);
+            FBrickJoint Bed;
+            Bed.Other=Parts.FindChecked(Island[1]);
+            First.Kind=Bed.Other.Kind=FPart::Loose;
+            Bed.Seat=FTransform(First.Angle,First.Center);
+            const V Gap=Bed.Seat.InverseTransformPosition(Bed.Other.Center);
+            Bed.Offset=FVector2D(Gap.Y,Gap.Z);
+            if(auto* Pair=Add(First,V::ZeroVector,V::ZeroVector,nullptr,nullptr,nullptr,&Bed)) {
+                const FFractureBond Hooked(*this,Island.Contains(Anchor)?Anchor:nullptr);
+                for(auto* Member:Island) {
+                    TArray<USceneComponent*> Children;
+                    Member->GetChildrenComponents(false,Children);
+                    for(auto* Child:Children) {
+                        auto* Surface=Cast<UPrimitiveComponent>(Child);
+                        const auto* Stain=Surface?Parts.Find(Surface):nullptr;
+                        if(Stain&&Stain->Kind==FPart::Stain)
+                            Child->AttachToComponent(Pair,FAttachmentTransformRules::KeepWorldTransform);
+                    }
+                    Remove(Member);
+                }
+                Hooked.TransferRetired(*this,[&](const FPart& Piece){return &Piece==Parts.Find(Pair);});
+                CaptureRelease(MakeArrayView(&Pair,1));
+                continue;
+            }
+        }
+        for(auto* Member:Island) ReleaseMember(Member,Parts[Member]);
+    }
 }
 
 // Project only the head and sill edges of the cut polygons. Their

@@ -238,6 +238,7 @@ struct FFlood
         // Pressure can change between the leading and trailing parcels.
         // A closed height stops feeding this pulse even if it reopens.
         static constexpr int Bands=13;
+        void EntryRim(double At,FVector2D (&Rim)[Bands]) const;
         struct FSupply {float Age,LostHead; uint16 Open;};
         TArray<FSupply> Changes{};
         // A rolling face can have younger water aloft after its tip lands.

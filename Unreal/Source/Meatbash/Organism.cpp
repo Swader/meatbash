@@ -3541,7 +3541,7 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
            (Crawl?!(G.Severed&(1<<i)):(!Brace||FreePad||BracedLift)&&!G.Wading&&
             (Catch||SwingPhase||InStride||((Airborne||G.Preload>0.)&&FreePad)));
         if(LimitedStep) {
-            const V ReturnStep=ReturnCorrection(Foot);
+            V ReturnStep=ReturnCorrection(Foot);
             // An unforced withdrawal costs the same stroke as reaching.
             // If rubble closes on the returning limb, the shorter
             // route selected above still takes priority over that rate.
@@ -3561,8 +3561,24 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                     // Confirm a blocked cuff against the narrower ankle
                     // before shortening the stroke around a closing slab.
                     const bool CuffBlocked=LowLane.Z>=From.Z||Street.Trace(From,LowLane,Width,G.Body).bBlockingHit;
-                    LimitedStep=!Street.Trace(LastAnkle,ReturnHeel,HeelGauge,G.Body).bBlockingHit;
-                    if(LimitedStep&&CuffBlocked&&Street.Trace(From,ReturnHeel,HeelGauge,G.Body).bBlockingHit) {
+                    const auto HeelStop=Street.Trace(LastAnkle,ReturnHeel,HeelGauge,G.Body);
+                    // The back of an intruding slab can reach the old
+                    // ankle before the ankle starts to move. A sweep in
+                    // the final pose alone would hold it on the far side.
+                    auto* Barrier=HeelStop.GetComponent();
+                    const auto* HeelFrame=Barrier&&Barrier->IsSimulatingPhysics()?Street.RigidReceivers.Find(Barrier):nullptr;
+                    const bool StillFace=Barrier&&(!Barrier->IsSimulatingPhysics()||
+                        (HeelFrame&&HeelFrame->Continuous&&HeelFrame->Step==Street.Frame&&HeelFrame->Start.Equals(HeelFrame->End)));
+                    if(HeelStop.IsValidBlockingHit()&&StillFace) {
+                        // A clear ankle approaching the near face cannot
+                        // plant on the lower tread beyond it. Spend only
+                        // the clear fraction of this return. A receiver
+                        // already closing on the heel still carries it.
+                        const V Approach=ReturnHeel-LastAnkle;
+                        const double HeelTravel=FMath::Max(.0,HeelStop.Distance-.15);
+                        ReturnStep=Flat(LastAnkle+Approach.GetSafeNormal()*HeelTravel-Foot);
+                    } else if(HeelStop.bBlockingHit) LimitedStep=false;
+                    else if(CuffBlocked&&Street.Trace(From,ReturnHeel,HeelGauge,G.Body).bBlockingHit) {
                         // Test the bent arm at the paid step. A beam can
                         // block the chest ray under an already raised elbow.
                         const V Elbow=From+Up*Shelf;
@@ -11057,13 +11073,14 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
         });
     const bool BracedPlate=Blocked&& &Target==&Player&&(&G==&Rival||&G==&Scout)&&Wall&&
         Wall->Kind==FPart::Loose&&Wall->Masonry()&&!Wall->HasWindows()&&Wall->Outline.Num()>=3;
+    const bool FreeBed=Wall&&Wall->Kind==FPart::Loose&&H.GetComponent()!=Held&&BrickJoints.Contains(H.GetComponent());
     V Transfer=Kick;
-    if(BracedPlate) {
+    if(BracedPlate||FreeBed) {
         // The pad meets a moving point, even when the centre is still.
         // Kick already carries the rolling share of the forward speed.
         const V Into=-H.ImpactNormal.GetSafeNormal(1.e-6,-G.Strike);
         const V Approach=Kick+G.Body->GetPhysicsLinearVelocity()-G.Strike*Momentum-
-            Held->GetPhysicsLinearVelocityAtPoint(H.ImpactPoint);
+            H.GetComponent()->GetPhysicsLinearVelocityAtPoint(H.ImpactPoint);
         const double ClosingSpeed=Approach|Into;
         if(ClosingSpeed<=0.) return;
         Transfer=Into*ClosingSpeed;
@@ -11071,7 +11088,7 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
     G.Connected=true;G.ContactPoint=H.Location;
     G.Swing=FMath::Min(G.Swing,.16f);G.ContactTime=G.Swing;
     // A braced slab returns the entire reaction to the striker through Impact.
-    if(Momentum>0.&&!Chassis&&!Prey&&!BracedPlate&&!JointHit&&(H.GetComponent()!=Target.Body||Deflected))
+    if(Momentum>0.&&!Chassis&&!Prey&&!BracedPlate&&!FreeBed&&!JointHit&&(H.GetComponent()!=Target.Body||Deflected))
         G.Body->AddImpulse(-G.Strike*Momentum,NAME_None,true);
     V Socket=G.Hide->GetComponentQuat().UnrotateVector(G.Strike);
     if(H.GetComponent()==Target.Body) {
@@ -11146,7 +11163,7 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
         // bolts give, the same closing stroke drives the freed metal.
         const bool Fastened=Fixture||(Wall&&Wall->MountedRail());
         const double Hand=G.StrikingMass()*G.WeightScale;
-        const bool PointHit=JointHit||(LooseFace&&!Chassis&&Wall->CabinetSkin());
+        const bool PointHit=JointHit||FreeBed||(LooseFace&&!Chassis&&Wall->CabinetSkin());
         if(WallHit||LooseFace||Fixture) {
             // A fixed course is supported outside the patch.
             // A loose fragment loads the wrist with its own mass.
@@ -11154,14 +11171,15 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
             const double Load=PointHit?PointMass(*Face->GetBodyInstance(),H.ImpactPoint,DriveAxis):
                 Fixture?Wall->ContactMass:LooseFace?Face->GetMass():
                 Wall->Kilograms()*FMath::Min(1.,PI*Radius*Radius/Wall->Area());
-            // Chassis closing speed is already relative and normal.
-            const double Normal=Chassis?1.:FMath::Abs(H.ImpactNormal|G.Strike);
+            // The moving bed and chassis already use normal closure.
+            const double Normal=FreeBed?Transfer.Size()/FMath::Max(1.,Kick.Size()):
+                Chassis?1.:FMath::Abs(H.ImpactNormal|G.Strike);
             G.FaceResistance=Load/(Hand+Load)*Normal;
             // With a freed fixture both sides receive the same
             // impulse, including the loss for a glancing blow.
             if(Fastened) Transfer*=Normal;
             if(LooseFace) {
-                if(!Chassis) {
+                if(!Chassis&&!FreeBed) {
                     const V SurfaceSpeed=Face->GetPhysicsLinearVelocityAtPoint(H.ImpactPoint);
                     const double Opening=FMath::Max(0.,(SurfaceSpeed-G.Body->GetPhysicsLinearVelocity())|DriveAxis);
                     if(PointHit) {
@@ -13278,9 +13296,12 @@ FStreet::FGripChoice FStreet::ChooseLoad() const
         // A clipped panel presents only the area left by the cut.
         // Use the side of a square of that area for its grip value.
         // A long splinter cannot cover the full width of its box.
-        const double GripWidth=Part.Outline.IsEmpty()?Part.Size.GetMax():FMath::Sqrt(Part.Area());
-        const double Span=GripWidth+Part.Size.GetMin();
-        const V Center=M->GetComponentLocation();
+        const auto* Joined=BrickJoints.Find(M);
+        const double GripWidth=Part.Outline.IsEmpty()?Part.Size.GetMax():
+            FMath::Sqrt(Part.Area()+(Joined?Joined->Other.Area():0.));
+        const double Span=GripWidth+(Joined?Part.Size.X:Part.Size.GetMin());
+        const V Pivot=M->GetComponentLocation();
+        const V Center=Joined?M->Bounds.Origin:Pivot;
         const double MassBias=FMath::Min(89.,FMath::Sqrt(M->GetMass())*9.);
         // A useful shield earns preference, but lifting a load many
         // times our own mass consumes most of the reach of a stroke.
@@ -13297,7 +13318,7 @@ FStreet::FGripChoice FStreet::ChooseLoad() const
         // a lighter block that has space to rise.
         TArray<FHitResult> Caps;
         const double Height=FMath::Clamp(Player.Radius()*1.23,65.,136.);
-        SweepLoad(World,M,Player.Body,Center,Center+Up*Height,Caps);
+        SweepLoad(World,M,Player.Body,Pivot,Pivot+Up*Height,Caps);
         if(!Caps.IsEmpty()) {
             double Penalty=0.;
             for(const auto& Cap:Caps) {
@@ -13356,6 +13377,8 @@ FStreet::FGripChoice FStreet::ChooseLoad() const
         if(Pointed) CloseOn(P,PalmSight);
         // Choose the same nearest working grip on that object
         // as before, falling back to the exposed sighted end.
+        // The compound pivot belongs to one member. Chasing it past a
+        // contact on the other shifts the palm when the members swap.
         const V Samples[]={P,High,P+Side,P-Side,High+Side,High-Side,AtClose};
         for(int j=0;j<UE_ARRAY_COUNT(Samples);++j) {
             const bool Closing=j==UE_ARRAY_COUNT(Samples)-1;
@@ -13364,7 +13387,7 @@ FStreet::FGripChoice FStreet::ChooseLoad() const
             V Contact;
             const double Reach=M->GetClosestPointOnCollision(Samples[j],Contact);
             if(Reach<0||(!Closing&&Reach>PickupReach)) continue;
-            const V Aim=Reach>.5?Contact+(Center-Contact).GetSafeNormal()*3.:Center;
+            const V Aim=Reach>.5?Contact+(Joined?Contact-From:Center-Contact).GetSafeNormal()*3.:Center;
             if(CloseOn(From,Trace(From,Aim,0,Player.Body))) break;
         }
         // The cursor selects a load. If the lip clips the fingers
@@ -13441,7 +13464,12 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
         const bool CarryHeld=I.Lift&&!ThrowTime&&(BeginGrip||!I.LiftAgain);
         // Carry the piece around the body. A direct pull from behind would
         // drive it into the creature and turn the held stone into a motor.
-        const V Offset=Held->GetComponentLocation()-P;
+        // Steer the whole pair by its bounds, independently of which brick
+        // owns the pivot. Shape sweeps still start at the component origin.
+        const bool Joined=BrickJoints.Contains(Held);
+        const V CarryAt=Joined?Held->Bounds.Origin:Held->GetComponentLocation();
+        const V ToPivot=Held->GetComponentLocation()-CarryAt;
+        const V Offset=CarryAt-P;
         // A locked camera can swing out to see around a post. The
         // hand guards the opponent's bearing, independent of that pan.
         const V ThreatOffset=Targeting()?TrackedPosition()-P:V::ZeroVector;
@@ -13497,7 +13525,7 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
                 FMath::SmoothStep(.0,PalmCloseSeconds,double(GripAge));
             const V Beside=Bearing.RotateAngleAxis(FMath::RadiansToDegrees(FMath::Asin(Across/ReachAtLift)),Up);
             const V ToSide=Beside*ReachAtLift+Up*(GuardHeight+Drop)-Offset;
-            if(!Blocked(P+Offset,ToSide)) Bearing=Beside;
+            if(!Blocked(P+Offset+ToPivot,ToSide)) Bearing=Beside;
         }
         const double Turn=FMath::FindDeltaAngleDegrees(Offset.Rotation().Yaw,Bearing.Rotation().Yaw);
         // For a half turn either shoulder can lead. Check a short arc
@@ -13511,7 +13539,7 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
                 V From=Held->GetComponentLocation();
                 const int Steps=FMath::CeilToInt(FMath::Abs(Degrees)/40.);
                 for(int Step=1;Step<=Steps;++Step) {
-                    const V To=P+Offset.RotateAngleAxis(Degrees*Step/Steps,Up);
+                    const V To=P+Offset.RotateAngleAxis(Degrees*Step/Steps,Up)+ToPivot;
                     if(Blocked(From,To-From)) return false;
                     From=To;
                 }
@@ -13521,7 +13549,7 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
         }
         V Reach=Bearing.RotateAngleAxis(Stroke-Turn,Up);
         if(!CarryHeld) {
-            if(!ThrowTime) ThrowAim=Orbit()?SightAim(Held->GetComponentLocation()):View.Vector();
+            if(!ThrowTime) ThrowAim=Orbit()?SightAim(CarryAt):View.Vector();
             ThrowTime+=Dt;
         }
         const double Cast=FMath::Min(1.,ThrowTime/(.151+.48*Load));
@@ -13542,7 +13570,7 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
             const auto& LoadFrame=Held->GetComponentTransform();
             const auto Relative=Held->CalcBounds(FTransform(Along.Rotation().Quaternion().Inverse()*LoadFrame.GetRotation(),
                 V::ZeroVector,LoadFrame.GetScale3D()));
-            const double Depth=FMath::Max(Player.Radius()*.5,Relative.BoxExtent.X-Relative.Origin.X);
+            const double Depth=FMath::Max(Player.Radius()*.5,Relative.BoxExtent.X-(Joined?0.:Relative.Origin.X));
             return ShoulderRoom+FMath::Lerp(Radius,Depth,Bend);
         };
         double Extent=ExtentFor(Wind,Gather);
@@ -13555,7 +13583,7 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
             if(!Wind.Equals(Radial,.0001)&&(Offset.SizeSquared2D()>Extent*Extent||
                 Offset.SizeSquared2D()>FMath::Square(ExtentFor(Radial,1.)))) {
                 const V At=Held->GetComponentLocation();
-                const V SwingTo=P+Wind*Extent+Up*Level;
+                const V SwingTo=P+Wind*Extent+Up*Level+ToPivot;
                 TArray<FHitResult> Turns;
                 // A loose sliver must not hide the fixed jamb behind
                 // it when choosing the draw. Keep the force sweep intact.
@@ -13617,8 +13645,8 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
         // adjoining rubble can jam the face below a neighbouring slab.
         if(CarryShare>0.&&Cast<.4) {
             const double Extract=CarryShare*(1.-FMath::SmoothStep(.11,LiftTime,double(GripAge)))
-                *FMath::SmoothStep(17.,92.,Target.Z-Held->GetComponentLocation().Z);
-            Target-=Flat(Target-Held->GetComponentLocation())*Extract;
+                *FMath::SmoothStep(17.,92.,Target.Z-CarryAt.Z);
+            Target-=Flat(Target-CarryAt)*Extract;
             // A hand at full reach needs to draw the weight in before
             // turning or lifting it to the shoulder. Keep an outlying
             // grip low and radial until the elbow can bend under it.
@@ -13626,6 +13654,8 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
             const V Draw=P+Dir(Offset)*Extent;
             Target=FMath::Lerp(Target,Draw,Extract*Far);
         }
+        // From here the target translates the actual hull and wrist patch.
+        Target+=ToPivot;
         // A slab can have a clear grip but still be too low to draw
         // through a breach. Lift before pulling against the sill. Use
         // the actual rotated hull on both legs of that route. A loose
@@ -13633,7 +13663,7 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
         if(CarryHeld&&Offset.SizeSquared2D()>Extent*Extent) {
             const V At=Held->GetComponentLocation();
             const V Draw=Flat(Target-At);
-            const double Headroom=P.Z+GuardHeight+Drop-At.Z;
+            const double Headroom=P.Z+GuardHeight+Drop-CarryAt.Z;
             if(Headroom>0.&&Draw.SizeSquared()>1.) {
                 if(Blocked(At,Draw)) {
                     const double Step=FMath::Max(.4*Player.Radius(),Headroom*.25);
@@ -13740,7 +13770,7 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
         }
         // Turn a broad, flat face outward so that released cover can screen
         // the creature. Keep existing spin when a falling block is caught.
-        const V Size=Parts[Held].Size;
+        const V Size=Joined?Held->CalcBounds(FTransform::Identity).BoxExtent*2.:Parts[Held].Size;
         const int Short=Size.X<Size.Y?(Size.X<Size.Z?0:2):(Size.Y<Size.Z?1:2);
         V Axis=Held->GetComponentQuat().RotateVector(Short==0?V::ForwardVector:Short==1?V::RightVector:Up);
         if((Axis|Reach)<0) Axis=-Axis;

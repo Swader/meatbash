@@ -4624,6 +4624,11 @@ void FFlood::PrintCrests(bool Breached)
         const double Into=EntrySpeed(Lip,Gravity,Lip.Age-Patch.Elapsed);
         const double RiseSpeed=FMath::Min(Into,FMath::Sqrt(2.*Gravity*Lip.FeedDepth));
         const double Height=Patch.Credit*Patch.Elapsed*FMath::Max(.0,RiseSpeed-.5*Gravity*Patch.Elapsed);
+        // Only a separating crest has a sampled inlet and shared run.
+        // Freeze its footprint at first touch even after its cap subsides.
+        FVector2D Rim[FBreaker::Bands];
+        const bool Bank=Lip.SupplyLine.IsSet()&&Lip.Life>0.f;
+        if(Bank) Lip.EntryRim(Lip.ReturnedAt>0.f?Lip.ReturnedAt-Lip.FirstWet:Lip.Age-Patch.Elapsed,Rim);
         Moves.Reset();
         double Give=0.,Take=0.;
         for(int y=Bottom+1;y<Top;++y) for(int x=Left+1;x<Right;++x) {
@@ -4646,7 +4651,8 @@ void FFlood::PrintCrests(bool Breached)
             // Round just the apex within a mesh interval. The cubic
             // joins the linear flank at unit slope. Rounding the whole
             // ridge lets the older grid peak outweigh the moving lip.
-            const double Gap=FMath::Abs(D|Run);
+            const double AlongFront=D|Run;
+            const double Gap=FMath::Abs(AlongFront);
             const double Pitch=.5*(FMath::Abs(Run.X)*(X[x+1].Position-X[x-1].Position)+
                                     FMath::Abs(Run.Y)*(Y[y+1].Position-Y[y-1].Position));
             const double Length=FMath::Max(Pitch,Filtered);
@@ -4657,7 +4663,14 @@ void FFlood::PrintCrests(bool Breached)
             // Centre the entrained air on the moving strip. A parabola of
             // half-width 3L/4 integrates to L and has one distinct peak.
             // Match the flank of the falling film before balancing air.
-            const double Wet=FMath::Max(0.,1.-FMath::Square(Gap/(.75*Length)));
+            double Line=AlongFront;
+            if(Bank&&InsideWing) {
+                int j=Across<0.?1:FBreaker::Bands/2+1;
+                while(j<FBreaker::Bands-1&&Rim[j].X<Across) ++j;
+                const auto& A=Rim[j-1];const auto& B=Rim[j];
+                if(B.X>A.X) Line-=FMath::Lerp(A.Y,B.Y,FMath::Clamp((Across-A.X)/(B.X-A.X),.0,1.));
+            }
+            const double Wet=FMath::Max(0.,1.-FMath::Square(Line/(.75*Length)));
             const double Head=FMath::Lerp(1.,double(Lip.Inlet[Across>0.?1:0].Head),
                 FMath::SmoothStep(0.,1.,FMath::Abs(Across)/Lip.HalfWidth));
             const double Want=InsideWing?FMath::FloorToDouble(Peak*Head*Wet):0.;
@@ -4908,7 +4921,10 @@ void FFlood::Draw(FStreet& S)
             // its first derivative, which must equal the orbital speed.
             const double ReleaseOrbit=Celerity>0.?Sigma*Gravity/Celerity:0.;
             const double ReleaseRate=Wave.Group/Sigma+Wave.Slip/FMath::Sqrt(3.);
-            const int Id=Tracks.Add({Bow.Point,Along/(1.24*R),Side/Sigma,.16*R/Sigma,
+            // Shear about the centre, reaching the existing .16 R bound
+            // at the two ends of the supported strip. An opposed packet
+            // reverses both axes, so its odd profile cancels on entry.
+            const int Id=Tracks.Add({Bow.Point,Along/(1.24*R),Side/Sigma,.16*R/(2.3*Sigma),
                 Pressure,Turn,Aeration,HeightScale,FMath::Sqrt(6.)/Sigma,Cosine,Sine*FMath::Sqrt(3.),
                 ReleaseOrbit,1./FMath::Min(SlopeLimit/K,DraftLimit*H[Cell]),ReleaseRate>0.?ReleaseOrbit/ReleaseRate:0.});
             const V Extent=Along.GetAbs()*(2.3*1.24*R)+
@@ -5297,7 +5313,7 @@ void FFlood::Draw(FStreet& S)
             const V D=At-Track.Centre;
             const double Along=D|Track.Along;
             if(FMath::Abs(Along)>2.3) continue;
-            const double AcrossWake=(D|Track.Side)+Track.Shear*Warp;
+            const double AcrossWake=(D|Track.Side)+Track.Shear*Warp*Along;
             if(FMath::Abs(AcrossWake)>2.4) continue;
             // Each released wave has a crest and a compensating trough.
             // Advect its bubbles over that same slope. Disturb the

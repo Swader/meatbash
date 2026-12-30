@@ -1184,6 +1184,15 @@ FStreet::FPassage FStreet::FindPassage(const FCreature& G,V Intended,V Prior) co
     Frontier.Add({FIntPoint::ZeroValue,Root,V::ZeroVector,0.,0.,0.,true});
     const V Right=Up^Intended;
     const double Pitch=1.57*R;
+    // A partial sidestep moves the grid with the belly. A full new
+    // cell can overshoot the turn and put the next landing in a wall.
+    // Recheck the remaining stroke. Only the new search can award
+    // standing room along the route beyond that bend.
+    const V ToBend=Flat(Passage.Waypoint()-Root);
+    const bool FinishBend=&G==&Player&&Passage.RoomAhead&&!Passage.CrawlTurn.IsZero()&&
+        (Prior|Passage.Heading)>.99&&(Passage.Intent|Intended)>.99&&Passage.Covers(Root,R)&&
+        (ToBend|Passage.Heading)>.05*R&&ToBend.SizeSquared()<FMath::Square(Passage.Reach)&&
+        Passage.CrawlPoint(*this).IsSet();
     double Progress=FMath::Max(2.,(Gap.Heading|Intended)*Gap.Reach/R);
     for(int Pass=0;Pass<42&&!Frontier.IsEmpty();Pass++) {
         int Next=0;
@@ -1198,7 +1207,9 @@ FStreet::FPassage FStreet::FindPassage(const FCreature& G,V Intended,V Prior) co
         for(const auto& Move:Moves) {
             const FIntPoint Grid=Here.Grid+FIntPoint(Move[0],Move[1]);
             if(Grid.X < -3||Grid.X>Extent||FMath::Abs(Grid.Y)>Extent||Seen[Extent+Grid.X][Extent+Grid.Y]) continue;
-            const V Step=(Intended*Move[0]+Right*Move[1])*Pitch;
+            V Step=(Intended*Move[0]+Right*Move[1])*Pitch;
+            if(!Pass&&FinishBend&&ToBend.SizeSquared()<Step.SizeSquared()&&(Dir(ToBend)|Dir(Step))>.99)
+                Step=ToBend;
             const V Heading=Dir(Step);
             V To=Here.Where+Step;
             bool OnTangent=false;

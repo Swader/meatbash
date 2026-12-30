@@ -143,6 +143,26 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
         ThrowSteps.Add(Sampled->Step);
     LastContactTime=Event.CollisionData.TimeCreated;
     const auto& Data=Event.CollisionData.AllCollisionsArray;
+    // Read solver shape IDs before any directional grouping or damage filter.
+    if(ClayFlight) {
+        auto& FlightCheck=*ClayFlight;
+        // Keep the isolated wall's actual part and joint registration for
+        // the damage filters. It has no event registration of its own.
+        if(FlightCheck.FreeRoom) FlightCheck.FreeRoom->CollectContacts(Event);
+        if(auto* Actor=FlightCheck.Hull.Get()) for(const auto& P:Data) {
+            const auto* Key=Actor->BodyInstance.GetPhysicsActor();
+            if(P.Proxy1!=Key&&P.Proxy2!=Key) continue;
+            const bool First=P.Proxy1==Key;
+            const auto* Other=First?P.Proxy2:P.Proxy1;
+            for(int i=0;i<3;++i) if(const auto* Stop=FlightCheck.Stop[i].Get()) {
+                if(Stop->BodyInstance.GetPhysicsActor()!=Other||P.bProbe||P.AccumulatedImpulse.IsNearlyZero()) continue;
+                ++FlightCheck.Rows[i];
+                if(i==2) continue;
+                FlightCheck.Raw[i]=First?P.ShapeIndex1:P.ShapeIndex2;
+                FlightCheck.Known&=FlightCheck.Raw[i]==FlightCheck.Id[i]&&((First?-P.Normal:P.Normal)|FlightCheck.Axis)>.995;
+            }
+        }
+    }
     if(Stress) {
         Cost.RawPoints+=Data.Num();
         Cost.TouchingProxies+=Event.PhysicsProxyToCollisionIndices.PhysicsProxyToIndicesMap.Num();
@@ -158,8 +178,17 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
         bool Reverse;
         int Next;
         V Impulse;
+        int Extra=INDEX_NONE;
     };
     TArray<FPair,TInlineAllocator<36>> Pairs;
+    // Keep indices until a contact survives the damage thresholds. An
+    // extra point is a load on the same pair, never another impact.
+    struct FExtraPoint { int Encoded,Next; };
+    TArray<FExtraPoint,TInlineAllocator<24>> Extras;
+    auto NormalReaction=[](const auto& Pulse,bool Reverse) {
+        const V N=Pulse.Normal;
+        return (Reverse?-N:N)*FMath::Abs(V(Pulse.AccumulatedImpulse)|N);
+    };
     // Sample before gameplay filtering. A pair with two goods contributes
     // one directed reaction to each, just like Cost.Notifications.
     static const bool AuditShelf=FParse::Param(FCommandLine::Get(),TEXT("ShelfFooting"));
@@ -214,6 +243,7 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
         auto* Self=OwnerRead.Key;
         if(!Self||Self->GetOwner()!=Pawn||!Self->BodyInstance.bNotifyRigidBodyCollision) continue;
         Pairs.Reset();
+        Extras.Reset();
         // Keep the first matching point at each solver time and the
         // original summation order. A busy slab can have hundreds of
         // neighbours. Search only contacts in this proxy's hash chain.
@@ -226,7 +256,7 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
             const auto& Item=Data[k];
             auto* Other=Reverse?Item.Proxy1:Item.Proxy2;
             if(!Other) continue;
-            const V Impulse=V(Item.Normal)*(V(Item.AccumulatedImpulse)|V(Item.Normal));
+            const V Impulse=NormalReaction(Item,Reverse);
             auto SameStep=[&](const FPair& Pair){
                 return Pair.Against==Other&&FMath::IsNearlyEqual(Data[Pair.Point].SolverTime,Item.SolverTime);
             };
@@ -250,11 +280,14 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
             if(Sample) checkf(Prev==Pairs.FindByPredicate(SameStep),TEXT("Collision grouping changed the first contact"));
             if(Prev) {
                 const auto& Lead=Data[Prev->Point];
+                int Extra=Encoded;
                 if(Impulse.SizeSquared()>FMath::Square(V(Lead.AccumulatedImpulse)|V(Lead.Normal))) {
+                    Extra=Chaos::FEventManager::EncodeCollisionIndex(Prev->Point,Prev->Reverse);
                     Prev->Point=k;
                     Prev->Shape=Reverse?Item.ShapeIndex1:Item.ShapeIndex2;
                     Prev->Reverse=Reverse;
                 }
+                Prev->Extra=Extras.Add({Extra,Prev->Extra});
                 Prev->Impulse+=Impulse;
             }
             else {
@@ -425,6 +458,7 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
         const double Crush=Shelf?Tune.CaseCrush*20000./(MaxApproach*FMath::Max(.01,double(Part->ContactMass))):DBL_MAX;
         const double CaseLimit=Shelf&&!Shelf->Items.IsEmpty()?FMath::Min(Crush,double(Tune.ShelfShock)):Crush;
         const bool Fabric=Rubble&&Part->FabricCanopy();
+        const bool Jointed=Rubble&&!BrickJoints.IsEmpty()&&BrickJoints.Contains(Self);
         // The frame has already received the rigid response. Keep each
         // normal push between the rollers for the loose weave, including
         // those too small to pay for a tear. A second contact can be
@@ -441,8 +475,8 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
                 Sheet->PressAt(Local,Across,Part->Size.Z,N,FMath::Abs(V(Touch.AccumulatedImpulse)|N));
             }
         }
-        const double Threshold=Fabric?FMath::Sqrt(Tune.CanvasTear*20000./FMath::Max(.01,double(Part->ContactMass))):Shelf?CaseLimit:Rubble?(Part->GlazedBays&&Part->HasWindows()?FMath::Min(double(Tune.GlassShock),Part->Endurance()):Part->Endurance()):0.;
-        const bool Flexible=Rubble&&Part->BendLimit!=DBL_MAX;
+        const double Threshold=Jointed?0.:Fabric?FMath::Sqrt(Tune.CanvasTear*20000./FMath::Max(.01,double(Part->ContactMass))):Shelf?CaseLimit:Rubble?(Part->GlazedBays&&Part->HasWindows()?FMath::Min(double(Tune.GlassShock),Part->Endurance()):Part->Endurance()):0.;
+        const bool Flexible=Rubble&&(Jointed||Part->BendLimit!=DBL_MAX);
         const bool LooseGlass=Flexible&&!Launched&&Part->Glazing();
         const double Earliest=(Fabric||(Rubble&&Part->GlazedBays&&Part->HasWindows()))?MinimumArrest(Threshold):
             Flexible?FMath::Min(Threshold,MinimumArrest(Part->Endurance())):Threshold;
@@ -492,7 +526,7 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
             if(!Launched&&Size<Minimum) {if(Stress) Cost.SmallCalls++;continue;}
             // A 5 kg pane can shatter below 25 N s. Its own arrest
             // and closing speed bound fracture, just as on a throw.
-            if(!Launched&&!Fabric&&!LooseGlass&&Size<=2500.*2500.) continue;
+            if(!Launched&&!Fabric&&!LooseGlass&&!Jointed&&Size<=2500.*2500.) continue;
             const auto OtherRead=Resolve(Pair.Against);
             auto* Victim=OtherRead.Key;
             if(!Victim) continue;
@@ -500,7 +534,7 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
             if(Rubble&&!Launched) {
                 if(Other&&(Other->Kind==FPart::Loose||Other->Kind==FPart::FallingSpan||Other->Kind==FPart::Meat)) {
                     if(!Shelf&&Part->Finish!=TEXT("roofTank")) {
-                        if((!Fabric&&Part->BendLimit==DBL_MAX&&!Part->GlazedBays)||Other->Kind==FPart::Meat||Size<FMath::Square(Part->ContactMass*Earliest)) continue;
+                        if((!Fabric&&!Flexible&&!Part->GlazedBays)||Other->Kind==FPart::Meat||Size<FMath::Square(Part->ContactMass*Earliest)) continue;
                     }
                 }
             }
@@ -601,10 +635,30 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
             Hit.bBlockingHit=true;
             Hit.Component=Victim;
             if(auto* Body=Scene->GetBodyInstanceFromProxyAndShape(Pair.Against,Pair.Shape)) Hit.Item=Body->InstanceBodyIndex;
+            if(Pair.Shape>=0&&Pair.Shape<=MAX_uint8) Hit.ElementIndex=uint8(Pair.Shape);
             Hit.Location=Hit.ImpactPoint=Point.Location;
             Hit.Normal=Hit.ImpactNormal=Normal;
             Hit.PenetrationDepth=Point.PenetrationDepth;
             FContact& Report=Contacts.Add_GetRef({Self,Hit,Impulse,Approach});
+            auto& Load=Report.Load;
+            Load.Shape=Pair.Reverse?Point.ShapeIndex2:Point.ShapeIndex1;
+            Load.Against=Pair.Shape;
+            if(Pair.Extra!=INDEX_NONE&&Size>0.&&!BrickJoints.IsEmpty()&&
+                (BrickJoints.Contains(Self)||BrickJoints.Contains(Victim))) {
+                // All arms share the same upper bound on the body's
+                // arrest. Applying the clamp per point would spend it twice.
+                const double Scale=FMath::Sqrt(Impulse.SizeSquared()/Size);
+                auto KeepPoint=[&](const auto& Pulse,bool Flip) {
+                    Load.Points.Add({Pulse.Location,NormalReaction(Pulse,Flip)*Scale,
+                        Flip?Pulse.ShapeIndex2:Pulse.ShapeIndex1,Flip?Pulse.ShapeIndex1:Pulse.ShapeIndex2});
+                };
+                KeepPoint(Point,Pair.Reverse);
+                for(int i=Pair.Extra;i!=INDEX_NONE;i=Extras[i].Next) {
+                    bool Flip;
+                    const int Index=Chaos::FEventManager::DecodeCollisionIndex(Extras[i].Encoded,Flip);
+                    KeepPoint(Data[Index],Flip);
+                }
+            }
             // Only the feet already down when the underside hit can
             // brace that impulse. Posing may plant or lift one before
             // the next contact pass.

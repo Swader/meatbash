@@ -1466,9 +1466,11 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
                 // Gather the base of the finger, keeping its arc above
                 // that base. Winding the arc into the socket a second
                 // time folded the last quarter through the shoulders.
-                // Roll the shoulder chord, then bend the free end around
-                // its knuckle. Only the socket gather takes up that bend.
-                const V Folded=Spread+Crease*Roll-Forward*(Curl*.41*LiftOff);
+                // As the tip curls, the length supported by the knuckle
+                // takes up its share of the lateral margin. The socket
+                // blend gathers only what remains.
+                const double RolledMargin=((Rest-Socket)|Lateral)*Curl*Supported;
+                const V Folded=Spread+Crease*Roll-Forward*(Curl*.41*LiftOff)-Lateral*RolledMargin;
                 Goal[m]=R*(FMath::Lerp(Folded,Socket+Up*High,Gather)
                     +Lateral*(((Spread-Rest)|Lateral)*Gather));
                 // The two rib banks share the same midline from the

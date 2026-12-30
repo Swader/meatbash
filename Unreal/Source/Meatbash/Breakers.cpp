@@ -746,6 +746,59 @@ bool CheckMovingFeed(UProceduralMeshComponent* Sheet)
         Pool.Curl(.5f,&Credits);
         Good&=Credits.Num()==1&&Pool.Bows.Num()==2&&Pool.Volume()==Volume&&
             Pool.Breakers.IsEmpty()&&Pool.FallingFilm.IsEmpty();
+        // Use the measured bank from the print test on the same flat
+        // receiver. Brake one middle panel. The offset of a foam mark
+        // must not open another airborne column over submerged knots.
+        {
+            FFlood Lane;
+            Lane.Sheet=Sheet;
+            Lane.H.Init(Level,FFlood::Cells);
+            Lane.Bed.Init(0.f,FFlood::Cells);
+            Lane.Froth=Lane.Qx=Lane.Qy=Lane.Bed;
+            auto Arc=Lip;
+            Arc.Foot=Up*106.977;
+            Arc.Flow=V(Sign*325.3447,0.,0.);
+            Arc.Throw=V(Sign*449.2856,0.,237.0064);
+            Arc.HalfWidth=73.3289f;Arc.FeedDepth=28.6592f;
+            Arc.Inlet[0]={15.0508f,.474836f};Arc.Inlet[1]={14.9387f,.477383f};
+            Arc.BankShear=.083426f;Arc.Phase=-2.27826f;
+            Arc.SharedHead=.78924197f;Arc.Life=.7679557f;
+            Arc.MetAt=Arc.MetFeed=.124;
+            Arc.KickZ=-115.48;
+            Arc.MeanKickZ=Arc.KickZ*Arc.FeedDepth/(Arc.Column()*(Bands-1));
+            Arc.SupplyLine->Braking[Bands/2]=float(Arc.KickZ);
+            Lane.Breakers.Add(Arc);
+            FFlood::FReturnAir Paid;
+            for(int n=Rate/4+1;n<=Rate/3;++n) Lane.Curl(1.f/Rate,&Paid);
+            Lane.DrawBreakers();
+            const auto* Mesh=Sheet->GetProcMeshSection(2);
+            if(Lane.FallingFilm.Num()!=1||!Mesh||!Mesh->bSectionVisible||
+                !Mesh->ProcVertexBuffer.IsValidIndex(Nose+4)) return false;
+            const auto& Middle=Mesh->ProcVertexBuffer[Nose];
+            Good&=Middle.Position.Z<Level&&Middle.Color.A==0&&Middle.UV2.IsZero();
+            FVector2D Rim[Bands];
+            Arc.EntryRim(1./3.,Rim);
+            for(int Side:{-1,1}) {
+                const auto& Inner=Mesh->ProcVertexBuffer[Nose+Side];
+                const auto& Outer=Mesh->ProcVertexBuffer[Nose+4*Side];
+                const auto D=Outer.Position-Middle.Position;
+                const auto& Edge=Rim[Bands/2+4*Side];
+                // At |s|=2/3 the inlet interpolant is 20/27. Recover
+                // the launch speed independently of the eased flight.
+                const double Start=Arc.Foot.Z-Arc.Inlet[Side>0?1:0].Drop*(20./27.);
+                const double Launch=3.*(Outer.Position.Z-Start)+Lane.Gravity/6.;
+                const double Peak=Start+Launch*Launch/(2.*Lane.Gravity);
+                UE_LOG(LogTemp,Display,TEXT("Bank return %d Hz sign %d side %d lag %.3f peak %.3f cover %d %d"),
+                    Rate,Sign,Side,-Sign*D.X,Peak,int(Inner.Color.A),int(Outer.Color.A));
+                Good&=FMath::Abs(Sign*D.X+16.7145)<.01&&FMath::Abs(Sign*D.Y-(Side>0?60.206:-61.964))<.01&&
+                    FMath::Abs(Edge.X-Sign*D.Y)<.01&&FMath::Abs(Edge.Y-Sign*D.X)<.01&&
+                    Inner.Position.Z>Level+7.&&Inner.Color.A>0&&Inner.UV2.Y>0.&&
+                    Launch>0.&&Peak>Level-.5&&Peak<Level&&Outer.Position.Z<Level&&Outer.Color.A==0&&Outer.UV2.IsZero();
+            }
+            Lane.Curl(.5f,&Paid);
+            Good&=Paid.Num()==1&&FMath::Abs(Paid[0].Value-.87f)<.0001f&&
+                Lane.Bows.Num()==2&&Lane.Volume()==Volume&&Lane.FallingFilm.IsEmpty();
+        }
         // The carried fourth row crosses the last bank surveyed at
         // launch. Follow it through an open lane, a higher receiving
         // cell and a closed next cell. Row two still holds the strip.
@@ -1468,6 +1521,23 @@ struct FFilmCrossing {
         }
     }
 };
+}
+
+// Preserve the shape of the leading row when its centre enters the
+// receiver. Record the lateral station and its lag in the run frame.
+// The vertical kick changes entry time but never the forward velocity.
+void FFlood::FBreaker::EntryRim(double At,FVector2D (&Rim)[Bands]) const
+{
+    double Rib[Bands],Feed[Bands]{};
+    for(int x=0;x<Bands;++x)
+        Rib[x]=.6*FMath::Cos(9.*(2.*x/(Bands-1)-1.)+Phase);
+    const FFilmBend Bend(Phase,Feed,Rib,1.);
+    const V Run=Dir(Throw),Side=Up^Run;
+    for(int x=0;x<Bands;++x) {
+        const double S=2.*x/(Bands-1)-1.;
+        const V Offset=Bend.Flight(*this,Side,x,At,Bend.Fraction(x,S,*this),1.,0.)-Throw*At;
+        Rim[x]=FVector2D(Offset|Side,Offset|Run);
+    }
 }
 
 static void MeetCrests(FFlood& Pool,double Dt)

@@ -1386,6 +1386,19 @@ struct FStreet
     int32 ReviewEnd() const {return 49+ReviewRate()*ReviewSeconds();}
     void RecordMix();
     TMap<UPrimitiveComponent*,FPart> Parts;
+    // Parts holds member zero. A joined body has one pose and one
+    // extra local prism. Shape indices are rebound after registration.
+    struct FBrickJoint {
+        FPart Other;
+        FTransform Seat=FTransform::Identity;
+        FVector2D Offset=FVector2D::ZeroVector;
+        float Wear=0.f;
+        int Shape[2]={INDEX_NONE,INDEX_NONE};
+        void Place(const FPart& First);
+        bool Fits(const FPart& First) const;
+        bool Bind(Skin* Hull);
+    };
+    TMap<UPrimitiveComponent*,FBrickJoint> BrickJoints;
     FRegisterComponentContext* FractureBatch=nullptr;
     struct FOffcut {
         Skin* Surface=nullptr;
@@ -1556,6 +1569,19 @@ struct FStreet
             }
         };
         FDescent Descent{};
+
+        // One solved stop can press several different pieces of a wall.
+        // Keep full Chaos indices here. Hit.Item names an instance and
+        // Hit.ElementIndex cannot distinguish a missing shape from zero.
+        struct FReaction {
+            V Point,Impulse;
+            int Shape,Against;
+        };
+        struct FLoad {
+            int Shape=INDEX_NONE,Against=INDEX_NONE;
+            TArray<FReaction> Points;
+        };
+        FLoad Load{};
 
         static bool StopsThrow(double Change,double Joules) {
             return Change>=295.||Joules>=720.;
@@ -2463,8 +2489,23 @@ struct FStreet
     void Lighting();
     void Weather(float Dt);
     void OpenBuilding(int Index);
-    UPrimitiveComponent* Add(FPart Part,V Velocity=V::ZeroVector,V Spin=V::ZeroVector,const FDisplay* SavedDisplay=nullptr,FStockForm* Form=nullptr,Skin* PreparedWall=nullptr);
-    Skin* WallMesh(const FPart& Part,Skin* Existing=nullptr,TArray<UBodySetup*>* PendingBays=nullptr);
+    UPrimitiveComponent* Add(FPart Part,V Velocity=V::ZeroVector,V Spin=V::ZeroVector,const FDisplay* SavedDisplay=nullptr,FStockForm* Form=nullptr,Skin* PreparedWall=nullptr,
+        const FBrickJoint* Joint=nullptr);
+    Skin* WallMesh(const FPart& Part,Skin* Existing=nullptr,TArray<UBodySetup*>* PendingBays=nullptr,
+        TConstArrayView<FPart> Course={});
+    bool CheckClayElbow(bool& Balanced,bool Send);
+    struct FClayFlight {
+        TWeakObjectPtr<UPrimitiveComponent> Hull,Stop[3];
+        V Axis;
+        int Id[2]{},Rows[3]{},Raw[2]{INDEX_NONE,INDEX_NONE};
+        bool Known=true;
+        TUniquePtr<FStreet> FreeRoom;
+        TWeakObjectPtr<UPrimitiveComponent> FreePair,MortarShot;
+        int JambId=INDEX_NONE;
+        double InitialZ=0.;
+        bool CheckBedStep(FStreet& Main);
+    };
+    TSharedPtr<FClayFlight> ClayFlight;
     TArray<Skin*,TInlineAllocator<8>> PrepareWalls(TConstArrayView<FPart> Pieces);
     void CookBays(TConstArrayView<UBodySetup*> Setups);
     void Remove(UPrimitiveComponent* Object);
