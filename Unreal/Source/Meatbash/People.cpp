@@ -465,7 +465,7 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
         // Track the rib motion at both sides of the back panel. The
         // midpoint alone misses a twist. The sewn portion already rides
         // the blade and its share is removed from the free cloth below.
-        FVector2D Yoke[2];
+        V Yoke[2];
         for(int b=0;b<2;++b) {
             const V End(-.092,Joints[3+4*b].Y,.747);
             // Match the sewn point at the top of the free panel.
@@ -482,7 +482,7 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
                 const V Socket=Joints[3+4*b];
                 Stitch+=(Blade[b].TransformPosition(Socket)-Pose[0].TransformPosition(Socket))*(YokeShare(End)*Mean);
             }
-            Yoke[b]=FVector2D(CoatFrame.RotateVector(Stitch));
+            Yoke[b]=CoatFrame.RotateVector(Stitch);
         }
         if(Trail) {
             FrameTurn=CoatFrame.Inverse()*H.LastCoatFrame.GetValue();
@@ -496,8 +496,8 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
             // the runner. Difference velocity in world space before
             // projecting onto the new belt, so steady travel cancels.
             const bool PriorSpeed=H.LastCoatSpeed.IsSet();
-            const FVector2D StreetSpeed=FVector2D(SkinTravel)/SkinDt;
-            const FVector2D WaistSpeed=StreetSpeed+FVector2D(CoatFrame.RotateVector(WaistStep))*(PedestrianHeight/SkinDt);
+            const V StreetSpeed=SkinTravel/SkinDt;
+            const FVector2D WaistSpeed=FVector2D(StreetSpeed)+FVector2D(CoatFrame.RotateVector(WaistStep))*(PedestrianHeight/SkinDt);
             const FVector2D Change=WaistSpeed-H.LastCoatSpeed.Get(WaistSpeed);
             H.LastCoatSpeed=WaistSpeed;
             // A loose panel hangs along effective gravity. Its rearward
@@ -522,15 +522,15 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
             // speed the spine still moves with each loaded step. Keep
             // absolute cloth velocity, seeding it from the first interval.
             for(int b=0;b<2;++b) {
-                const FVector2D BackSpeed=StreetSpeed/PedestrianHeight+(Yoke[b]-H.LastYoke[b])/SkinDt;
-                const FVector2D RelativeBack=PriorSpeed?H.CoatVelocity[b]-BackSpeed:FVector2D::ZeroVector;
+                const V BackSpeed=StreetSpeed/PedestrianHeight+(Yoke[b]-H.LastYoke[b])/SkinDt;
+                const V RelativeBack=PriorSpeed?H.CoatVelocity[b]-BackSpeed:V::ZeroVector;
                 H.CoatVelocity[b]=BackSpeed+RelativeBack*(C-Decay*S)-H.CoatOffset[b]*(Rate*Rate*S);
                 H.CoatOffset[b]=H.CoatOffset[b]*(C+Decay*S)+RelativeBack*S;
-                CoatSlip[b]=CoatFrame.UnrotateVector(V(H.CoatOffset[b],0.));
+                CoatSlip[b]=CoatFrame.UnrotateVector(H.CoatOffset[b]);
             }
         } else {
             H.HemSwing=FVector2D::ZeroVector;
-            for(int b=0;b<2;++b) H.CoatVelocity[b]=H.CoatOffset[b]=FVector2D::ZeroVector;
+            for(int b=0;b<2;++b) H.CoatVelocity[b]=H.CoatOffset[b]=V::ZeroVector;
             H.LastCoatSpeed.Reset();
         }
         H.LastBelt=Anchor;
@@ -824,14 +824,15 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
                 if(Trail&&Slack>0.&&LooseBack(D.P[i])) {
                     // Let the cloth slide along or lift off the back,
                     // never drive it inward. Fade before every seam.
-                    const V ClothSide=Vertical^Radial;
                     const double Free=ChestWeight*FMath::SmoothStep(.075,.092,-X.X)*
                         (1.-YokeShare(X))*(1.-FMath::SmoothStep(.075,Joints[7].Y,FMath::Abs(X.Y)))*
                         FMath::SmoothStep(.57,.655,X.Z)*(1.-FMath::SmoothStep(.655,.747,X.Z));
                     const double U=(D.P[i].Y-Joints[3].Y)/(Joints[7].Y-Joints[3].Y);
                     const V Drift=FMath::Lerp(CoatSlip[0],CoatSlip[1],U);
                     const V Slip=Drift*(Slack/FMath::Sqrt(Slack*Slack+Drift.SizeSquared()));
-                    const V Shift=(ClothSide*(Slip|ClothSide)+Radial*FMath::Max(0.,Slip|Radial))*Free;
+                    // A step down moves the yoke along the back. Keep both
+                    // tangent directions within the same fabric allowance.
+                    const V Shift=(Slip-Radial*FMath::Min(0.,Slip|Radial))*Free;
                     H.Deformed[i]+=Shift;
                     HemShade[D.HemSlots.FindChecked(i).X].Shift=Shift;
                 }
@@ -4029,6 +4030,61 @@ bool FStreet::CheckSprint()
             PriorPull=PanelPull;
         }
     }
+    // At the kerb the hip descends at 144 cm/s. Arrest the same
+    // motion in the model and in the bones, then reverse the test.
+    // A constant vertical speed must not lift or lower the panel.
+    for(double DropSign:{-1.,1.}) {
+        const auto& DropScan=LoadScan(Runner.Id)[0];
+        const auto DropBase=Runner.Model->GetComponentTransform();
+        double PriorLag=0.;
+        for(int DropHz:{24,60,120}) {
+            FPedestrian LocalDrop,WorldDrop;
+            for(auto* Moving:{&LocalDrop,&WorldDrop}) {
+                Moving->Id=Runner.Id;
+                Moving->Model=Runner.Model;
+                Moving->Speed=421.f;
+            }
+            double Steady=0.,DropLag=0.,DropError=0.,FixedError=0.,MaxSlip=0.;
+            int Inverted=0;
+            TArray<V> DropRest;
+            for(int j=-2;j<=DropHz/12;++j) {
+                const double T=double(j)/DropHz;
+                const V RunCm(421.*T,0.,0.);
+                const V Rise=Up*(144.*DropSign*FMath::Min(0.,T));
+                FTransform DropPose[10];
+                for(auto& Joint:DropPose) Joint=FTransform::Identity;
+                Runner.Model->SetWorldLocation(DropBase.TransformPositionNoScale(RunCm+Rise));
+                Deform(WorldDrop,DropScan,DropPose,Lane->Time+T,Lane->Tune.Gravity);
+                for(auto& Joint:DropPose) Joint.SetTranslation(Rise/PedestrianHeight);
+                Runner.Model->SetWorldLocation(DropBase.TransformPositionNoScale(RunCm));
+                Deform(LocalDrop,DropScan,DropPose,Lane->Time+T,Lane->Tune.Gravity);
+                if(j==-2) DropRest=WorldDrop.Deformed;
+                for(int i=0;i<DropScan.P.Num();++i) {
+                    const V X=DropScan.P[i];
+                    if(X.Z<=.531||X.Z>=.8) continue;
+                    const V Travel=(WorldDrop.Deformed[i]-DropRest[i])*PedestrianHeight;
+                    if(!LooseBack(X)) {FixedError=FMath::Max(FixedError,Travel.Size());continue;}
+                    const V Local=(LocalDrop.Deformed[i]-DropRest[i])*PedestrianHeight-Rise;
+                    DropError=FMath::Max(DropError,V::Dist(Travel,Local));
+                    if(j<=0) Steady=FMath::Max(Steady,Travel.Size());
+                    else DropLag=FMath::Max(DropLag,DropSign*Travel.Z);
+                    MaxSlip=FMath::Max(MaxSlip,Travel.Size());
+                }
+                for(int k:DropScan.HemFaces) {
+                    const int A=DropScan.Index[k],B=DropScan.Index[k+1],C=DropScan.Index[k+2];
+                    if(!LooseBack(DropScan.P[A])&&!LooseBack(DropScan.P[B])&&!LooseBack(DropScan.P[C])) continue;
+                    auto Area=[&](const auto& Mesh){return (Mesh[B]-Mesh[A])^(Mesh[C]-Mesh[A]);};
+                    Inverted+=(Area(DropRest)|Area(WorldDrop.Deformed))<0.;
+                }
+            }
+            Runner.Model->SetWorldTransform(DropBase);
+            UE_LOG(LogTemp,Display,TEXT("Street yoke drop %.0f %d Hz lag %.4f max %.4f steady %.5f origin %.5f fixed %.5f folds %d"),
+                DropSign,DropHz,DropLag,MaxSlip,Steady,DropError,FixedError,Inverted);
+            OK&=DropLag>1.&&MaxSlip<=.015*PedestrianHeight&&Steady<.001&&DropError<.01&&FixedError<.001&&
+                !Inverted&&(DropHz==24||FMath::Abs(PriorLag-DropLag)<.1);
+            PriorLag=DropLag;
+        }
+    }
     // The back seam turns about its middle. The leading panel
     // trails its hanger even with no translation of the midpoint.
     // 20 degrees in 1/6 s lies between the measured ribs and sockets.
@@ -5180,14 +5236,21 @@ bool FStreet::CheckSprint()
         };
         LowerCoat(0,0);
         const auto LevelCoat=Tail.Deformed;
-        double SeamDrift=0.;
+        double SeamDrift=0.,BackTravel=0.;
         auto Bottom=[&](int Drops) {
+            BackTravel=0.;
             V Mean=V::ZeroVector;
             int ClothCount=0;
             for(int i=0;i<JacketScan.P.Num();++i) {
                 const V X=JacketScan.P[i];
                 const V TailShift=(Tail.Deformed[i]-LevelCoat[i]-KneeDip*Drops)*PedestrianHeight;
-                if(X.Z>=.531||X.Z<.45||X.X>-.09) {
+                if(LooseBack(X)&&!Tail.Down&&Tail.Speed>0.) {
+                    // The hanging panel can keep descending after the
+                    // seam stops. The horizontal position stays fixed.
+                    SeamDrift=FMath::Max(SeamDrift,TailShift.Size2D());
+                    BackTravel=FMath::Max(BackTravel,-TailShift.Z);
+                    OK&=TailShift.Z<=.001;
+                } else if(X.Z>=.531||X.Z<.45||X.X>-.09) {
                     if(!Tail.Down&&Tail.Speed>0.) SeamDrift=FMath::Max(SeamDrift,TailShift.Size());
                 } else if(X.X<-.102&&X.Z>.463&&X.Z<.48&&FMath::Abs(X.Y)>.028&&FMath::Abs(X.Y)<.091) {
                     Mean+=TailShift; ++ClothCount;
@@ -5197,8 +5260,11 @@ bool FStreet::CheckSprint()
             return Mean/FMath::Max(1,ClothCount);
         };
         LowerCoat(1,1); const V SwingOut=Bottom(1);
+        OK&=BackTravel<.001;
         LowerCoat(2,1); const V ReturnIn=Bottom(1);
+        OK&=BackTravel>1.&&BackTravel<=FMath::Min(HipDip,.015*PedestrianHeight);
         LowerCoat(10,2); const V StaleCoat=Bottom(2);
+        OK&=BackTravel<.001;
         Tail.Speed=0.f;
         LowerCoat(11,3); const V StillCoat=Bottom(3);
         Tail.Down=true;Tail.Speed=421.f;

@@ -1773,7 +1773,9 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                 (Signal&&Street.Crossings[*Signal].Carries(Hit.Surface,Hit.Slot));
             const bool Wire=Cable||(Piece&&Piece->RoundShaft())||(Signal&&Hit.Motion&&RoundPost(Hit.Surface));
             const bool RollEdge=Piece&&Piece->Soffit();
-            const bool Bough=Piece&&Piece->Kind==FPart::Loose&&Piece->Finish==TEXT("bough")&&
+            // A fallen crown keeps the same tapered stems as a detached fork.
+            const bool Bough=Piece&&Piece->Kind==FPart::Loose&&
+                (Piece->Finish==TEXT("bough")||(Piece->Finish==TEXT("bark")&&Piece->TreeForks))&&
                 UsesPads()&&!Curl&&!D.Bones.IsEmpty();
             FSkinBlow SkinBlow;
             const bool Unpaid=Pass==0&&MovingPart&&!Cable&&Piece&&

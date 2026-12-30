@@ -943,12 +943,12 @@ struct FPedestrian
     FLinearColor ShoeAxis[2]{FLinearColor::Transparent,FLinearColor::Transparent};
     V LastBelt=V::ZeroVector;
     FVector2D LastWaistXY=FVector2D::ZeroVector;
-    FVector2D LastYoke[2]={FVector2D::ZeroVector,FVector2D::ZeroVector};
+    V LastYoke[2]={V::ZeroVector,V::ZeroVector};
     TOptional<FQuat> LastCoatFrame;
     FVector2D HemSwing=FVector2D::ZeroVector; // relative offset and panel speed in model space
     // Left and right garment panels in street axes, in body lengths.
-    FVector2D CoatOffset[2]={FVector2D::ZeroVector,FVector2D::ZeroVector};
-    FVector2D CoatVelocity[2]={FVector2D::ZeroVector,FVector2D::ZeroVector};
+    V CoatOffset[2]={V::ZeroVector,V::ZeroVector};
+    V CoatVelocity[2]={V::ZeroVector,V::ZeroVector};
     V TearCenter=V(.07,0,.54);
     struct FCut {
         V Center;
@@ -1861,7 +1861,11 @@ struct FStreet
         // Keep the fixed destination of a straight stroke already in
         // progress. A new short stub never qualifies on its own.
         TOptional<V> LastTread;
-        bool ShowLane(double Radius) const { return RoomAhead||ThroughCrawl||LastTread.IsSet()||Reach>Radius*1.68; }
+        bool ShowLane(double Radius) const {
+            // A reversal invalidates the corner even inside the scan radius.
+            if(ThroughCrawl) return !Intent.IsNearlyZero();
+            return RoomAhead||LastTread.IsSet()||Reach>Radius*1.68;
+        }
         double Elevation=0.;
         V Waypoint() const { return LastTread.Get(From+Heading*Reach+V::UpVector*Elevation); }
         V From=V::ZeroVector;
@@ -1873,6 +1877,9 @@ struct FStreet
             if((Intent|HeadingNow)<.99) {
                 StandStep=V::ZeroVector;
                 LastTread.Reset();
+                // Following the first leg of a bend can mean moving
+                // sideways to the original search direction.
+                if(ThroughCrawl&&(Heading|HeadingNow)<.99) Intent=V::ZeroVector;
             }
         }
         bool CanStand(const FStreet& S) const;
@@ -2463,7 +2470,7 @@ struct FStreet
     bool ResolveBay(FHitResult& Hit,float PadRadius);
     struct FPanePulse {V Impulse; double Joules,Radius;};
     void Impact(const FHitResult& Hit,V Velocity,float Force,double StrikerKg=100.,UPrimitiveComponent* Striker=nullptr,
-        const FPanePulse* Pulse=nullptr);
+        const FPanePulse* Pulse=nullptr,const V* CastingContact=nullptr);
     void BuildFrame(int Index,int Storeys,double Rise);
     static void SetDebrisDrag(UPrimitiveComponent* Body,const FPart& Piece);
     void ReleasePost(UPrimitiveComponent* Member,FPart& Beam);

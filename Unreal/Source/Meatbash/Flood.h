@@ -308,6 +308,7 @@ struct FFlood
     void DrawSpray(FStreet& S);
     void ScheduleSurface(float Dt,bool Moving);
     void Draw(FStreet& S);
+    FVector RoadOffset(FVector Body,double Radius) const;
     // Returns the submerged fraction sampled for the timber coating.
     float Push(UPrimitiveComponent* C,float Density,float Dt,bool Timber=false,FCreature* Swimmer=nullptr,
                FVector2f* CutDip=nullptr);

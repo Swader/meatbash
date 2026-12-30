@@ -3100,7 +3100,7 @@ struct FGlassLips {
 };
 
 void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg,UPrimitiveComponent* Striker,
-    const FPanePulse* Pulse)
+    const FPanePulse* Pulse,const V* CastingContact)
 {
     UPrimitiveComponent* Object=H.GetComponent();
     if(!Object||Force<=0) return;
@@ -3245,7 +3245,7 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
     }
     if(Found->Kind==FPart::Wall&&Found->HasWindows()) {
         FHitResult Patch=H;
-        if(ResolveBay(Patch,0.f)) Impact(Patch,Velocity,Force,StrikerKg,Striker);
+        if(ResolveBay(Patch,0.f)) Impact(Patch,Velocity,Force,StrikerKg,Striker,nullptr,CastingContact);
         return;
     }
     if(Found->Kind==FPart::Prey||Found->Kind==FPart::Bird) {
@@ -3788,7 +3788,8 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
             if(BackWork>0.) if(const auto* Backing=Parts.Find(BehindPlug.GetComponent())) {
                 const float Share=float(BackWork/38000.);
                 BackOutlet=Backing->Wear+Share>=Tune.Threshold(*Backing);
-                Impact(BehindPlug,-BehindPlug.ImpactNormal*FMath::Sqrt(20000.*BackWork/StrikerKg),Share,StrikerKg,Striker);
+                Impact(BehindPlug,-BehindPlug.ImpactNormal*FMath::Sqrt(20000.*BackWork/StrikerKg),Share,StrikerKg,Striker,
+                    nullptr,BackOutlet?&At:nullptr);
             }
             // Vent through the opened face. Weight the centre by the
             // volume of released material. Pull two more outlets towards the
@@ -3821,7 +3822,7 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
                     }
                 }
                 Middle/=FMath::Max(Area,1.);
-                const V Hub=At+Out*9.;
+                const V ChipLift=Out*9.,Hub=At+ChipLift;
                 // Contact scuffs a layer from the street side. Further
                 // fines travel with the mass that carried them through
                 // the opening. The same powder now fills two half spaces.
@@ -3835,7 +3836,10 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
                 const float InteriorYield=(Yield-1.f)*float(FMath::Min(1.,InwardMass/Detached)*Passed);
                 const float StreetYield=Yield-InteriorYield;
                 const double CentreSize=Reach*1.97+58.,FlankSize=Reach*1.32+41.;
-                Eject(Hub,VentSpeed+Up*77.,13,Mineral);
+                // When a casting breaks through its bed the centre chips
+                // come off the struck concrete. The torn edges vent the bed.
+                Eject(CastingContact?*CastingContact+ChipLift:Hub,VentSpeed+Up*77.,13,
+                    CastingContact?ESpall::Concrete:Mineral);
                 Plume(Hub+Middle.GetClampedToMaxSize(Reach),VentSpeed*.61+Up*76.,
                     CentreSize,0.f,StreetYield,Powder);
                 for(double Sign:{-1.,1.}) {

@@ -3346,6 +3346,8 @@ namespace {
 constexpr int Divisions=12,DetailRadius=9,SideCells=2*DetailRadius+1;
 constexpr int DetailEdge=SideCells*Divisions;
 constexpr float PitchCm=FFlood::Width/Divisions;
+// Water depth in cm at which a sheet sample first contributes light.
+constexpr float VisibleWaterDepth=.04f;
 constexpr double SlopeLimit=.44,DraftLimit=.39;
 double WakeWidth(double Radius) { return .47*Radius+PitchCm; }
 constexpr double MidPoint=(DetailEdge-1)*.5;
@@ -4301,6 +4303,18 @@ double FFlood::SurfaceZ(V LocalPoint,int Cell) const
     return Level;
 }
 
+// A current can carry the player far from the original rupture.
+// Anchor the road reflection to the same resolved grid as the
+// moving surface. Keep the existing outlet patch near a source.
+V FFlood::RoadOffset(V Body,double Radius) const
+{
+    const int Under=CellAt(Body);
+    if(!Sheet||Under<0||H[Under]<VisibleWaterDepth||Body.Z-Radius*1.34>Bed[Under]+H[Under])
+        return V::ZeroVector;
+    const V Focus(MeshX.Focus,MeshY.Focus,0.);
+    return Focus*(Width*FMath::SmoothStep(1.,3.,Focus.GetAbsMax()));
+}
+
 void FStreet::DrawFloods()
 {
     const FFlood* Nearest=nullptr;
@@ -4309,17 +4323,7 @@ void FStreet::DrawFloods()
     V Patch=V::ZeroVector;
     for(auto& Flood:Bursts) {
         if(Flood.SurfaceDirty) Flood.Draw(*this);
-        // A current can carry the player far from the original rupture.
-        // Anchor the road reflection to the same resolved grid as the
-        // moving surface. Keep the existing outlet patch near a source.
-        V Offset=V::ZeroVector;
-        const int Under=Player.Body?Flood.CellAt(Player.Pos()):INDEX_NONE;
-        if(Flood.Sheet&&Under>=0&&Flood.H[Under]>=PitchCm&&
-            Player.Pos().Z-Player.Radius()*1.34<=Flood.Bed[Under]+Flood.H[Under]) {
-            const V Focus(Flood.MeshX.Focus,Flood.MeshY.Focus,0.);
-            const double Far=Focus.GetAbsMax();
-            Offset=Focus*(FFlood::Width*FMath::SmoothStep(1.,3.,Far));
-        }
+        const V Offset=Player.Body?Flood.RoadOffset(Player.Pos(),Player.Radius()):V::ZeroVector;
         const double Range=V::DistSquared(Camera,Flood.Origin+Offset);
         if(Flood.Sheet&&Range<Distance) {
             Nearest=&Flood;
@@ -4646,7 +4650,7 @@ void FFlood::Draw(FStreet& S)
     // submerged triangle agree with those on the full grid.
     int Left=N/2,Right=N/2,Bottom=N/2,Top=N/2;
     float Deepest=0.f;
-    for(int k=0;k<Cells;++k) if(H[k]>=.04f) {
+    for(int k=0;k<Cells;++k) if(H[k]>=VisibleWaterDepth) {
         Deepest=FMath::Max(Deepest,H[k]);
         Left=FMath::Min(Left,k%N);Right=FMath::Max(Right,k%N);
         Bottom=FMath::Min(Bottom,k/N);Top=FMath::Max(Top,k/N);
@@ -5007,7 +5011,7 @@ void FFlood::Draw(FStreet& S)
         const float Solid=Mix([&](int k){return Wall(k)?1.f:0.f;});
         constexpr double SheetOffset=.79;
         V At(X.Position,Y.Position,BareSheet);
-        if(Water<.04f) {
+        if(Water<VisibleWaterDepth) {
             // A transparent endpoint still fixes the height of the wet
             // triangle. Continue a pool to a raised bank without lifting
             // it over the bank or joining two different water levels.

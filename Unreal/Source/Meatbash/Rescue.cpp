@@ -938,10 +938,13 @@ void FStreet::RefreshPassage(V Direction)
 bool FStreet::FPassage::CanRedraw(const FStreet& S) const
 {
     const double Radius=S.Player.Radius();
-    if(RoomHere||!CrawlTurn.IsZero()||
-       !FMath::IsNearlyEqual(Radius,CheckedRadius,.01)||!Covers(From,Radius)) return false;
+    if(RoomHere||!FMath::IsNearlyEqual(Radius,CheckedRadius,.01)||!Covers(From,Radius)) return false;
     const V To=Waypoint()-S.Player.Pos();
     if((To|Heading)>=Reach||(Dir(To)|Heading)<.99) return false;
+    // The short approach to a bend relies on its connected next
+    // stroke. CrawlPoint rechecks both sweeps and both landings.
+    if(!CrawlTurn.IsZero())
+        return ThroughCrawl&&!RoomAhead&&!Intent.IsNearlyZero()&&To.Size2D()<Reach;
     // Travel alone can expire a low lane before the next scan.
     // CrawlPoint still sweeps the full belly and checks the tread.
     if(!RoomAhead) return !ThroughCrawl&&Elevation==0.&&To.Size2D()>1.16*Radius;

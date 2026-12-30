@@ -1019,7 +1019,9 @@ void FFlood::DrawBreakers()
         const bool SourceExpired=A.FeedDepth>0.f&&A.ReturnedAt==0.f&&A.Age>=A.Life;
         // Resolve the shortest corrugation with more than two points
         // per period. Carry each filament's phase from its own release.
-        struct FFilm {float Gap,Cover,Mixed;};
+        // Factor is the mixed fraction on a slit and the remaining
+        // fraction of the optical path on a spreading wave.
+        struct FFilm {float Gap,Cover,Factor;};
         FFilm Film[Along*Across];
         double Rib[Across],Drop[Across],Head[Across],RiseScale[Across],Centre[Across];
         double BandFeed[Across],Detached[Across],Delivery[Along*Across];
@@ -1208,10 +1210,12 @@ void FFlood::DrawBreakers()
                     const double Lip=FMath::SmoothStep(.24,.74,Progress+.08*Ridge);
                     const double Air=FMath::Lerp(Lip*FMath::Min(1.,RollFlux*RiseScale[x]),1.,Turn);
                     Tint[Id].R=uint8(255.*Air);
-                    // The leading knot owns a half-panel of the measured
-                    // column. Fade tapers the mist, not this liquid. The
-                    // one-sided area, gap and return time bound its cover.
-                    Film[y*Across+x]={float(Clearance),float((1.-S*S)*Connected),0.f};
+                    // The same amount of water spreads as a thin sheet
+                    // while connected. As it breaks, the taper becomes
+                    // open space between clumps instead.
+                    const double Clumps=(1.-S*S)*Connected;
+                    const double Cover=Clumps+S*S*Cohesion;
+                    Film[y*Across+x]={float(Clearance),float(Cover),Cover>0.?float(Clumps/Cover):0.f};
                 }
             }
         }
@@ -1248,8 +1252,11 @@ void FFlood::DrawBreakers()
                 // times path still fits the supplied volume per vertex.
                 // Shear splits a pressure jet into clumps. Foam colour
                 // changes extinction inside them, not the area they fill.
-                const double Fill=FMath::Lerp(1.,Share,Slit?double(Wet.Mixed):Air);
-                const double Path=FMath::Min(double(Wet.Gap),Column*Head[x]*Share/FMath::Max(Fill,1.e-8));
+                const double Fill=FMath::Lerp(1.,Share,Slit?double(Wet.Factor):Air);
+                // Limit the original column before spreading it. The
+                // product of path and cover also holds in a small gap.
+                const double Path=FMath::Min(double(Wet.Gap),Column*Head[x]*Share/FMath::Max(Fill,1.e-8))*
+                    (Slit?1.:double(Wet.Factor));
                 // Same centimetre extinction as the sheet and the
                 // aerated contact meniscus, with no second water pass.
                 const double Optical=FMath::Max(.0,Path)*(.0098+.011*Air+.62*Air*Air);

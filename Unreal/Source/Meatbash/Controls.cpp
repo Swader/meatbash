@@ -2188,15 +2188,28 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         // same vertical reserve used for the player's centre.
         const bool FollowPair=PitchFollow&&Targeting()&&!Held;
         const V OtherCore=FollowPair?TrackedPosition():V::ZeroVector;
-        auto LensMask=[&](V At) {
+        auto RivalCrop=[&](V At,double* Guide=nullptr) {
+            const Rot Look=FitLens(At);
+            const V Near=Look.UnrotateVector(Root-At);
+            const V Far=Look.UnrotateVector(OtherCore-At);
+            if(Guide&&Far.X>0.) {
+                const double Slope=CentreWidth(Near)/StreetLens::Aspect;
+                *Guide=FMath::Max3(.0,FMath::Abs(Far.Z)-Slope*Far.X,FMath::Abs(Near.Z)-Slope*Near.X)/R;
+            }
+            const double Height=Aperture(Near)/StreetLens::Aspect;
+            return FMath::Max(.0,FMath::Abs(Far.Z)-Far.X*Height);
+        };
+        // Extending a shortened boom can recover both cores. During
+        // a turn the rival may stay outside even at full extension.
+        // Let the lock finish turning instead of chasing it upwards.
+        const V BoomRay=PriorEye-Root;
+        const bool FramePair=FollowPair&&FMath::Abs(FMath::FindDeltaAngleDegrees(Framing.Yaw,View.Yaw))<=.001&&
+            BoomRay.SizeSquared()<Back*Back&&RivalCrop(Root+BoomRay.GetSafeNormal()*Back)==0.;
+        auto LensMask=[&](V At,double* Crop=nullptr) {
             double LensPenalty=0.;
             if(FollowPair) {
-                const Rot Look=FitLens(At);
-                const V Near=Look.UnrotateVector(Root-At);
-                const V Far=Look.UnrotateVector(OtherCore-At);
-                const double Slope=CentreWidth(Near)/StreetLens::Aspect;
-                if(Far.X>0.) LensPenalty=FMath::Max3(.0,FMath::Abs(Far.Z)-Slope*Far.X,
-                    FMath::Abs(Near.Z)-Slope*Near.X)/R;
+                const double Loss=RivalCrop(At,&LensPenalty);
+                if(Crop&&FramePair) *Crop=Loss;
             }
             if(AcrossArm) {
                 for(V Joint:{NearPaw.Hinge,NearPaw.Ankle}) {
@@ -2704,7 +2717,8 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 // never a reason to cut to the other side of a post.
                 const V Chest=Root+Up*(.5*R);
                 const bool Obstructed=World->LineTraceTestByChannel(Clear,Chest,ECC_Camera,Query);
-                double Masked=(Obstructed?5.5:0.)+4.*LensMask(Clear);
+                double PairLoss=0.;
+                double Masked=(Obstructed?5.5:0.)+4.*LensMask(Clear,&PairLoss);
                 if(Departing||ShortRebound) {
                     // A shot through a gap must not buy a jump past the
                     // pan limit. Longer emergency steps keep their old rank.
@@ -2829,7 +2843,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 if(Passing&&Foreground>0.&&World->LineTraceTestByChannel(Clear,Root,ECC_Visibility,Query))
                     Nose=9.*FMath::Max(.0,.73*D.X-FMath::Abs(D.Y));
                 const double Cost=Nose+V::Distance(Clear,Target)*((Passing||PassShoulder)?8.:1.)+1.65*Heel*R+3.*LostArc+
-                    14.*FMath::Max(.0,V::Distance(Clear,PriorEye)-MaxSlew)+CropCost+Masked*R*(Passing?.17:1.);
+                    14.*FMath::Max(.0,V::Distance(Clear,PriorEye)-MaxSlew)+CropCost+40.*PairLoss+Masked*R*(Passing?.17:1.);
                 if(KeepClear&&(Masked>0.||Clip>0.||V::Distance(Clear,PriorEye)>MaxSlew+.01)) return;
                 if(KneeOnly) {
                     if(!Obstructed&&Foreground==0.&&Clip==0.&&V::Distance(Clear,PriorEye)<=MaxSlew+.01&&
@@ -2872,6 +2886,12 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             };
             ResolveStep(Target);
             ResolveStep(PriorEye+Advance);
+            if(FramePair&&RivalCrop(PriorEye)>0.) {
+                // Extend the current line to the player. A vertical lift
+                // can hit the canopy, while this sweep keeps the player
+                // in the same part of the frame and draws the rival in.
+                ResolveStep(PriorEye+BoomRay.GetSafeNormal()*FMath::Min(MaxSlew,Back-BoomRay.Size()));
+            }
             if(Guarding) {
                 // A lock turn can carry the old eye just outside the
                 // stride margin. Test the closest point at that depth
