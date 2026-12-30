@@ -4,6 +4,22 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2358 • Second strike","Windows2352/Cover",8.44,"Windows2358/Cover",8.44,1.3,"Both bodies clear the lamp during the second blow in the new run. Watch the narrow strip between the wrist and the shoulder."],
+["Windows 2358 • Recovering under canvas","Windows2352/Cover",9.75,"Windows2358/Cover",9.75,2.18,"The view stays wider for longer, then the rival reaches the top and the striped edge masks the player’s feet."],
+["Windows 2358 • The broken pane","Windows2352/Breach",1.17,"Windows2358/Breach",1.17,1.03,"The crack starts behind the pedestrian. Try to follow one bright piece as it turns against the shelves."],
+["Windows 2358 • Crossing the sill","Windows2352/Breach",3.42,"Windows2358/Breach",3.42,1.56,"The shop-side paw hangs back and snaps forward. The new take failed clearance against loose glass from frame 91."],
+["Windows 2358 • Cabinet release","Windows2352/Breach",5.2,"Windows2358/Breach",5.2,2.05,"The cabinet tilts and sheds stock. The moving hand disappears behind the torso and the eye retreats through the shopfront."],
+["Windows 2358 • Falling sheet","Windows2352/Surge",2.32,"Windows2358/Surge",2.32,1.42,"Follow the right crest through frames 69–73. The outline disappears into bright foam at almost exactly the same time."],
+["Windows 2358 • Wet timber","Windows2352/Surge",5.19,"Windows2358/Surge",5.19,1.76,"The wood rolls with the surge. The end grain looks dry as soon as it emerges."],
+["Windows 2358 • Landing","Windows2352/Controls",10.41,"Windows2358/Controls",10.41,1.52,"Both runs clear the moving surfaces. The wing tips still fold into the shoulders in four frames."],
+["Windows 2358 • Push off","Windows2352/Arrival",5.21,"Windows2358/Arrival",5.21,1.34,"The boot rolls off the street. The collar still rides with the shoulder as the body turns."],
+["Windows 2358 • The first bearing","Windows2352/FailedEscape",4.03,"Windows2358/FailedEscape",4.03,1.76,"The second column breaks 4.25 seconds in. Watch the floor above the shop descend and the stock spill near the monster."],
+["Windows 2358 • Caught between bricks","Windows2352/FailedEscape",18.29,"Windows2358/FailedEscape",18.29,1.45,"The piles differ. The longest added stretch in the new take is 66.76 cm at 18.67 s. The moving mass still spreads into a thin sheet."],
+["Windows 2358 • Searching under rubble","Windows2352/FailedEscape",25,"Windows2358/FailedEscape",25,6.91,"Both runs end pinned. The eye repeatedly changes side and the next step stays blocked."],
+["Windows 2358 • Turning at the corner","Windows2352/MissedShoulder",2.32,"Windows2358/MissedShoulder",2.32,1.52,"The new run records a shoulder load at 2.67 s. It does not record enough work on a structural member."],
+["Windows 2358 • Giant steps","Windows2352/MissedShoulder",5.15,"Windows2358/MissedShoulder",5.15,3.54,"The new path takes the rear foot over the soffit and the street. The two giants do not take the same step over the taxi."],
+["Windows 2358 • Wrist throw","Windows2352/Counter",0.44,"Windows2358/FailedPan",0.44,1.67,"The wrist releases at the same angle and speed. Compare how the arms separate."],
+["Windows 2358 • Foot on debris","Windows2352/Counter",5.92,"Windows2358/FailedPan",5.92,1.03,"The new capture failed at frame 154. An edge under the forward limb added 62.08 cm during contact. The torso hides part of the foot."],
 ["Windows 2352 • Shield and lamp","Windows2345/Cover",8.44,"Windows2352/Cover",8.44,1.2,"The lamp stays beside the striking arm more often in the new run. The arm is still thin as it withdraws."],
 ["Windows 2352 • Trapped above the shop","Windows2337/Cover",9.75,"Windows2352/Cover",9.75,2.18,"Both runs lose the rival at the top. The new take loses more of the recovery as the awning crosses the player."],
 ["Windows 2352 • Crossing the sill","Windows2345/Breach",3.9,"Windows2352/Breach",3.35,1.56,"Watch the trailing foot. The new run clears the moving glass checks, but the leg still straightens and snaps back."],

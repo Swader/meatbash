@@ -10,19 +10,19 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2352](Builds/Continuity2352/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+[Play Windows 2358](Builds/Continuity2358/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
-Open the newest complete `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2352 writes save format 037. Keep a separate copy of older saves.
+Open the newest complete `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2358 writes save format 037. Keep a separate copy of older saves.
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
 
-### Windows 2352 results
+### Windows 2358 results
 
-[Watch the runner](Evidence/Windows2352/Arrival.mp4) roll through the toe at 5.67 s. [The counter](Evidence/Windows2352/Counter.mp4) keeps the opponent's name when the reticle loses sight. [The crest](Evidence/Windows2352/Surge.mp4) still dissolves abruptly. Astra accepted these three for gameplay.
+[Play Windows 2352](Builds/Continuity2352/Windows/Meatbash.exe) for the previous comparison. The new [shop entry](Evidence/Windows2358/Breach.mp4) failed clearance with 43 crossings against loose glass, up to 4.5 mm deep. The earlier capture had none. The [collapse](Evidence/Windows2358/FailedEscape.mp4) ended pinned. A skin edge stretched by an extra 66.76 cm at 18.67 s. [The giant](Evidence/Windows2358/MissedShoulder.mp4) missed the structural break.
 
-The [shop entry](Evidence/Windows2352/Breach.mp4) and [glide](Evidence/Windows2352/Controls.mp4) cleared the moving surface check in all 288 poses each. The camera obscures the cabinet impact, and the wings still fold quickly. In the [shield fight](Evidence/Windows2352/Cover.mp4), the second strike is visible beside the lamp. The camera then loses part of each fighter. [The giant](Evidence/Windows2352/MissedShoulder.mp4) touched the wall too softly to break it. In the [collapse](Evidence/Windows2352/FailedEscape.mp4), the player stayed trapped. The skin gained more than 50 cm along an edge in six frames.
+In the [shield fight](Evidence/Windows2358/Cover.mp4), the lamp stays clear of the second blow. The rival still reaches the top of the frame on recovery. [The glide](Evidence/Windows2358/Controls.mp4) cleared the moving surfaces across 288 poses. The tips still fold away in four frames. Watch the [runner](Evidence/Windows2358/Arrival.mp4) plant on the kerb, the [crest](Evidence/Windows2358/Surge.mp4) meet the trough and the [wrist catch](Evidence/Windows2358/FailedPan.mp4) beside the taxi. That counter failed the skin check in frame 154.
 
-All seven packaged checks and five earlier save tests passed. At 1440 × 810 the street averaged **36.28 FPS**, floodwater **29.25 FPS** and the collapse **20.70 FPS**. Recordings use a fixed 24 Hz step and hide live frame drops. See [Fieldwork](Evidence/Fieldwork.md) for timings, failed checks and reviews by build.
+All seven packaged checks and five earlier save tests passed. At 1440 × 810 the street averaged **36.93 FPS**, the flood **31.07 FPS** and the collapse **17.74 FPS**. The previous collapse averaged 20.70 FPS. The runs broke 99 spans each but left the player with different injuries and mass. Recordings use a fixed 24 Hz step. See [Fieldwork](Evidence/Fieldwork.md) for timings, failed checks and reviews by build.
 
 ### Movement and combat
 
