@@ -10,19 +10,19 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2362](Builds/Continuity2362/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+[Play Windows 2383](Builds/Continuity2383/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
-Open the newest complete `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2362 writes save format 037. Keep a separate copy of older saves.
+Open the newest complete `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2383 writes save format 037. Keep a separate copy of older saves.
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
 
-### Windows 2362 results
+### Windows 2383 results
 
-[Play Windows 2358](Builds/Continuity2358/Windows/Meatbash.exe) for the previous comparison. In [the landing](Evidence/Windows2362/Controls.mp4) the camera now moves 10.3 cm across the shoulder at frame 275, down from 39.8 cm. The wing tips still fold away too quickly. [The counter](Evidence/Windows2362/Counter.mp4) passed the skin check this time. The [shield fight](Evidence/Windows2362/Cover.mp4) still crops both fighters on recovery.
+[Windows 2362](Builds/Continuity2362/Windows/Meatbash.exe) is the comparison build. Watch the [runner](Evidence/Windows2383/Arrival.mp4) absorb the curb step and the feeding cue stay visible beside the bus in [the counter](Evidence/Windows2383/Counter.mp4). The [cabinet](Evidence/Windows2383/Breach.mp4) came loose and shed groceries. Two glass pieces still passed through the skin by 4.5 mm. The [collapse](Evidence/Windows2383/FailedEscape.mp4) left the player trapped behind the green panels.
 
-In [the shop](Evidence/Windows2362/UnverifiedThrow.mp4) an offcut intercepted the second punch. The hand lifted glass instead of a cabinet. The [collapse](Evidence/Windows2362/FailedEscape.mp4) left the player trapped. At 18.5 seconds the torso spreads into a sheet. The [giant](Evidence/Windows2362/Titan.mp4) hit the building at 3.89 seconds, but the contact is hard to see. Watch [the runner](Evidence/Windows2362/Arrival.mp4) step off the curb and [the flood](Evidence/Windows2362/Surge.mp4) carry the beams.
+The [wing tips](Evidence/Windows2383/Controls.mp4) still disappear quickly on landing. [The shield fight](Evidence/Windows2383/Cover.mp4) crops both fighters on recovery. [The giant](Evidence/Windows2383/Titan.mp4) knocks loose an awning, but its back hides part of the damage. In [the flood](Evidence/Windows2383/Surge.mp4) the right crest still fades too early.
 
-All seven packaged checks and five earlier saves passed. At 1440 × 810 the street averaged **36.37 FPS**, the flood **29.07 FPS** and the collapse **19.29 FPS**. The collapse broke 94 spans versus 99 in the earlier run. Recordings use a fixed 24 Hz step. See [Fieldwork](Evidence/Fieldwork.md) for timings, failed checks and reviews by build.
+All seven packaged checks and five earlier saves passed. The shop clearance and escape replays failed. At 1440 × 810 the street averaged **35.44 FPS**, the flood **28.98 FPS** and the collapse **18.94 FPS**. One street frame took 151 ms. Two repeats peaked at 43 and 36 ms. Recordings use a fixed 24 Hz step. See [Fieldwork](Evidence/Fieldwork.md) for timings, failed checks and reviews by build.
 
 ### Movement and combat
 
