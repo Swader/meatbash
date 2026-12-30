@@ -313,6 +313,7 @@ namespace StreetLens {
     constexpr float FOV=77.f;
     constexpr float Aspect=4.f/3.f;
     constexpr float MaxFOV=FOV+15.f;
+    constexpr double CentreSlope=.39;
     inline double OrbitFOV(FVector Subject,double Radius) {
         const double Reach=Subject.Size()/FMath::Max(1.,Radius);
         // A low camera looking below a rolling beam can run out of
@@ -322,11 +323,14 @@ namespace StreetLens {
         const double Near=1.-FMath::SmoothStep(4.35,5.,Depth);
         const double Offset=FMath::Max(FMath::Abs(Subject.Y),Near*Aspect*FMath::Abs(Subject.Z));
         const double Side=FMath::SmoothStep(.25,.55,Offset/FMath::Max(1.,Subject.X));
-        return FOV+(MaxFOV-FOV)*FMath::Max(1.-FMath::SmoothStep(2.35,4.35,Reach),Side);
+        // A long boom can still crop the player when it looks down
+        // past a canopy. Open the lens only beyond the vertical guide,
+        // leaving the ordinary headroom for clearing a falling edge.
+        const double Vertical=FMath::SmoothStep(CentreSlope,.55,FMath::Abs(Subject.Z)/FMath::Max(1.,Subject.X));
+        return FOV+(MaxFOV-FOV)*FMath::Max3(1.-FMath::SmoothStep(2.35,4.35,Reach),Side,Vertical);
     }
     inline double HalfHeight() {return FMath::Tan(FMath::DegreesToRadians(FOV*.5))/Aspect;}
 
-    constexpr double CentreSlope=.39;
     constexpr double GuideInset=.25;
     // Leave the same clearance as a translated eye. A tangent to
     // the guide fails the strict containment test after projection.

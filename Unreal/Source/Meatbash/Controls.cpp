@@ -1909,6 +1909,44 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         }
         if(LiftingEye) Target=HighEye;
         else if(HoldingWrist) Target=PriorEye;
+        else if(Tracking&&Targeting()&&!Held&&GripRecoil<=0.f&&!WatchingScout()&&!Counter.Turning()&&
+                !ThreateningWrist&&!Restricted&&ShoulderMix==1.&&Rival.Body) {
+            // Test the ordinary shoulder every frame. A clear view from the
+            // flank is not a reason to return behind the same vehicle.
+            const V MarkedCentre=Rival.Pos();
+            if(Coachwork.Contains(Trace(Goal,MarkedCentre,0.,Player.Body,Rival.Body).GetComponent())) {
+                const V Local=Framing.UnrotateVector(Root-Goal);
+                const double Width=FMath::Min(3.*R,.733*Local.X-1.55*R);
+                const double PriorSide=Relative.Y<0.?-1.:1.;
+                if(Width>FMath::Abs(Local.Y)&&FMath::Abs(Local.Z)+1.53*R<=.41*Local.X)
+                    for(double Side:{PriorSide,-PriorSide}) {
+                        const V Eye=Goal+Right*(Local.Y+Side*Width);
+                        const V Subject=Framing.UnrotateVector(Root-Eye);
+                        auto Open=[&](V Mark) {
+                            const V D=Framing.UnrotateVector(Mark-Eye);
+                            return FMath::Abs(D.Y)<=.733*D.X&&FMath::Abs(D.Z)<=.398*D.X&&
+                                StreetLens::CastGap(Eye,Root,Pivot,Mark).Size()>.82*R&&
+                                !Trace(Eye,Mark,0.,Player.Body,Rival.Body).bBlockingHit;
+                        };
+                        // Keep an earned flank while a real forepaw is exposed.
+                        // Only the centre can start a pan or uncover the lock.
+                        const bool Centre=Open(MarkedCentre);
+                        bool Keep=false;
+                        if(!Centre&&Relative.Y*Side>OpenLimit*R&&Rival.UsesPads())
+                            for(int k=0;k<2&&!Keep;++k) if(!(Rival.Severed&(1<<k))&&Rival.Feet.IsValidIndex(6+k))
+                                Keep=Open(Rival.Feet[6+k]);
+                        if((!Centre&&!Keep)||(L!=-DBL_MAX&&
+                           FrameLoss(Framing.UnrotateVector(Eye-Start),Subject,FrameGate(Subject))>0.)||
+                           World->LineTraceTestByChannel(Eye,Root,ECC_Visibility,Query)||
+                           World->SweepTestByChannel(Pivot,Eye,FQuat::Identity,ECC_Camera,Probe,Query)||
+                           World->SweepTestByChannel(Camera,Eye,FQuat::Identity,ECC_Camera,Probe,Query)) continue;
+                        // Supply a destination only. The ordinary eye sweep and
+                        // step resolver still own the next reachable position.
+                        Target=Eye;
+                        if(Centre) break;
+                    }
+            }
+        }
         else if(Passing) {
             // Slide along the near face. A normal retraction stops at
             // the minimum radius exactly when the nose passes the lens.
@@ -2336,7 +2374,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 StreetLens::CastGap(At,Root,Pivot,Recoiling->Bounds.Origin).Size()-.82*R,
                 FMath::PointDistToSegment(Root,At,HitAt)-CoreRoom);
         };
-        bool ShortRebound=false;
+        bool ShortRebound=false,PanAcrossHit=false;
         // After a split the old rim is gone. Follow the surviving
         // piece and the point that took the blow through obstructions.
         if(Tracking&&Recoiling) {
@@ -2352,8 +2390,8 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             // can still sweep the shoulder across the struck corner
             // before the boom reaches its open tangent.
             const double BeforePan=FMath::PointDistToSegment(Pivot,Camera+Motion,ReleaseView.Contact);
-            if(FMath::PointDistToSegment(Pivot,PriorEye,ReleaseView.Contact)+.01<FMath::Min(.82*R,BeforePan))
-                Departing=Recoiling;
+            PanAcrossHit=FMath::PointDistToSegment(Pivot,PriorEye,ReleaseView.Contact)+.01<FMath::Min(.82*R,BeforePan);
+            if(PanAcrossHit) Departing=Recoiling;
             // Even a full-length boom can cross the back while
             // returning to the shoulder. Test the next swept step,
             // not just the clear destination on the opposite side.
@@ -2368,9 +2406,9 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
         // centre. Spend the same reserve along a restricted flight.
         const bool TightFlight=Restricted&&Departing&&!CastTouch&&Departing==LaunchedDebris.Get();
         const V BeforeStep=Framing.UnrotateVector(Root-PriorEye);
-        const bool RecoverStride=ShortRebound&&BeforeStep.X<Back&&
-            (FMath::Abs(BeforeStep.Y)+1.55*R>.733*BeforeStep.X||
-            FMath::Abs(BeforeStep.Z)+1.53*R>.41*BeforeStep.X);
+        const bool SpentMargin=FMath::Abs(BeforeStep.Y)+1.55*R>.733*BeforeStep.X||
+            FMath::Abs(BeforeStep.Z)+1.53*R>.41*BeforeStep.X;
+        const bool RecoverStride=ShortRebound&&BeforeStep.X<Back&&SpentMargin;
         auto LowRay=[&](V At,UPrimitiveComponent* CarriedObject) {
             const V Subject=Framing.UnrotateVector(Root-At);
             const double Fov=StreetLens::OrbitFOV(Subject,R);
@@ -2546,6 +2584,12 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             // falling edge can leave a clear lane between the guide
             // and the aperture. Use it only with a measured silhouette.
             const bool SkirtPanel=ScreenRisk&&L!=-DBL_MAX;
+            // When the turn carries the ribs across the impact, use
+            // only the aperture the eye already had. Spending extra
+            // width from the new offset would drive the boom outward.
+            const double RecoveryWidth=PanAcrossHit&&SpentMargin&&!Restricted&&!LosingSubject&&!Passing?
+                FrameGate(BeforeStep):Half;
+            const bool WideRecovery=RecoveryWidth>Half;
             auto HalfGate=[&](V D) {
                 // Use the visible aperture while recovering from the
                 // shoulder. The normal inset can be farther than one
@@ -2625,10 +2669,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 // Reject a veiled step outside the frame before it
                 // can displace an in-frame step and force a camera cut.
                 if((RecoverCore||Passing||Veiled)&&!InsideGate(D)) return;
-                // A lateral offset alone also opens the lens. Spending
-                // that extra angle to move farther out would feed back
-                // on itself. Use it only when the boom is obstructed.
-                const bool ThrowSight=(Departing||ShortRebound)&&Restricted&&!LosingSubject&&!Passing;
+                const bool ThrowSight=WideRecovery||((Departing||ShortRebound)&&Restricted&&!LosingSubject&&!Passing);
                 const double Gate=L!=-DBL_MAX||ThrowSight||OverBody?FrameGate(D):Half;
                 const double Crop=L!=-DBL_MAX?FrameLoss(LensToWorld.UnrotateVector(Clear-Start),D,Gate,
                     SkirtPanel?HalfGate(D):.68):0.;
@@ -2636,8 +2677,9 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 // for the next stride even when the feet are together.
                 // A rack can shorten the boom during a throw. Reserve
                 // the same stride in the opened lens that fits the skin.
-                const double SideGate=ThrowSight?FMath::Max(.733,Gate):.733;
-                const double TopGate=ThrowSight||OverBody?FMath::Max(.41,FrameHeight((Gate-Half)/(Wide-Half))):.41;
+                const double StrideGate=WideRecovery?FMath::Min(Gate,RecoveryWidth):Gate;
+                const double SideGate=ThrowSight?FMath::Max(.733,StrideGate):.733;
+                const double TopGate=ThrowSight||OverBody?FMath::Max(.41,FrameHeight((StrideGate-Half)/(Wide-Half))):.41;
                 const double Clip=FMath::Max(Crop,FMath::Max(.0,FMath::Abs(D.Y)+1.55*R-SideGate*D.X)
                     +FMath::Max(.0,FMath::Abs(D.Z)+1.53*R-TopGate*D.X));
                 // Seeing a hip around a pole may still leave the
@@ -2900,7 +2942,7 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 // After a lock releases the old shoulder can still be
                 // under the same awning. The free lens needs a way
                 // up beside the hem before it can extend the boom.
-                if(Cropped||((Targeting()||Restricted||SkirtPanel)&&(CentreBlocked||Error==DBL_MAX))) {
+                if(Cropped||((Targeting()||Restricted||SkirtPanel||WideRecovery)&&(CentreBlocked||Error==DBL_MAX))) {
                     const V Vertical=Framing.RotateVector(Up);
                     for(double Side:{-1.,1.}) {
                         ResolveStep(PriorEye+Right*(Side*MaxSlew));

@@ -358,10 +358,10 @@ double FStreet::Heave(FCreature& G,V Direction)
     const V LiftAxis=LiftImpulse.GetSafeNormal();
     const V Aim=G.Hide?G.Hide->GetComponentQuat().UnrotateVector(LiftAxis):LiftAxis;
     V Site=Up+Aim*.6;
-    if(Ram&&G.Hide&&!G.Pose.IsEmpty()) {
-        // The first wall may have split. Use the exposed face that
-        // actually took the largest shove, then address its opposing
-        // patch in the tissue lattice's undeformed coordinates.
+    if(G.Hide&&!G.Pose.IsEmpty()) {
+        // The lift direction can point past the rim that took the load.
+        // For either stroke, map the strongest exposed contact on the
+        // posed muscle back to the undeformed tissue lattice.
         const V Touch=G.Hide->GetComponentTransform().InverseTransformPosition(LiftSeat->At);
         const auto& Scan=LoadScan(G.Anatomy)[0];
         double Closest=DBL_MAX;

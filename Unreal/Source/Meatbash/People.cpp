@@ -2762,12 +2762,16 @@ void FStreet::People(float Dt)
         // in the frame of the full shoulder turn. Divide the twist
         // around that leaning line, keeping both endpoints in place.
         const FQuat SocketTurn(Up,Clavicle);
-        const FQuat Desired=FQuat(V::ForwardVector,LandingRoll)*RibRotation(V(Roll,Pitch+.28*KickSide.X*Recoil,Twist))*SocketTurn.Inverse();
+        const FQuat Desired=RibRotation(V(Roll,Pitch+.28*KickSide.X*Recoil,Twist))*SocketTurn.Inverse();
         // Advance the shoulders by the same measured stride as the
         // pelvis. Damp the residual lean and recoil, not the stride.
         FQuat Torso=Desired;
         if(H.HasPose) {
             FQuat Prior=Pose[0].GetRotation();
+            // The shoe already resolved last frame's knee travel.
+            // Remove its roll before advancing the captured stride so
+            // the rib damper only carries lean and recoil across steps.
+            if(H.TreadRoll!=0.) Prior=FQuat(V::ForwardVector,-H.TreadRoll)*Prior;
             // Use the same turn as the driving arm. Before cruising
             // speed the start take supplies the entire rib advance.
             // Leave steering, the look back and the crouch to damping.
@@ -2803,6 +2807,8 @@ void FStreet::People(float Dt)
                 Torso=FQuat(Up,CarryAngle)*Torso;
             }
         }
+        H.TreadRoll=LandingRoll;
+        if(LandingRoll!=0.) Torso=FQuat(V::ForwardVector,LandingRoll)*Torso;
         Pose[0]=FTransform(Torso,Joints[0]+Shift-Torso.RotateVector(Joints[0]));
         // Aim in the current body frame. The old head transform
         // already includes the chest rotation from the previous pose.
@@ -5059,7 +5065,7 @@ bool FStreet::CheckSprint()
     // without downward momentum. The grade still to come down is
     // measured at the pelvis, after clearance of the upper kerb.
     for(int CatchBoot:{0,1}) {
-        struct FCatchRead {double Hip,Ribs,Collar; V Heel; bool Held; double Lever,ShoulderZ;};
+        struct FCatchRead {double Hip,Ribs,Collar; V Heel; bool Held; double Lever,ShoulderZ,Across;};
         auto CatchPose=[&](double GradeCm,double DownSpeed,bool InAir,TArray<FCatchRead>* Path=nullptr) {
             FPedestrian CatchRunner;
             CatchRunner.Id=Runner.Id;
@@ -5102,7 +5108,8 @@ bool FStreet::CheckSprint()
                 Path->Add({JointAt(0,Joints[0]).Z,Chest.Z,V::Dist(JointAt(9,Joints[9]),JointAt(0,Joints[9])),
                     JointAt(Shin,TipOf(Shin)),OnDeck,
                     (Runner.Plants[CatchBoot]-JointAt(0,Joints[0]))|WorldPose.GetUnitAxis(EAxis::Y),
-                    JointAt(7,Joints[7]).Z-JointAt(3,Joints[3]).Z});
+                    JointAt(7,Joints[7]).Z-JointAt(3,Joints[3]).Z,
+                    (JointAt(7,Joints[7])-JointAt(3,Joints[3]))|WorldPose.GetUnitAxis(EAxis::Y)});
                 if(!OnDeck) break;
             }
             return Result;
@@ -5142,6 +5149,13 @@ bool FStreet::CheckSprint()
             const double Transfer=(B.ShoulderZ-A.ShoulderZ)*FMath::Sign(B.Lever);
             UE_LOG(LogTemp,Display,TEXT("Street load boot %d lever %.4f cm dip %.4f shoulder %.4f"),CatchBoot,B.Lever,HipDip,Transfer);
             OK&=FMath::Abs(B.Lever)>.5&&Transfer>.05&&Transfer<HipDip;
+            // The heel stroke is already a displacement. Check the two
+            // shoulder sockets at peak knee travel, before the shoe lifts.
+            const double HalfSpine=.5*PedestrianHeight*V::Dist(Joints[0],TipOf(0));
+            const double Deflect=.75*HipDip*FMath::Abs(B.Lever)/FMath::Square(HalfSpine);
+            const double ExpectedRise=A.Across*FMath::Sin(Deflect);
+            UE_LOG(LogTemp,Display,TEXT("Curb shoulder boot %d loaded %.4f expected %.4f cm"),CatchBoot,Transfer,ExpectedRise);
+            OK&=ExpectedRise>.1&&FMath::Abs(Transfer-ExpectedRise)<.05;
         }
         const double ReleaseGap=FMath::Abs(SoftDrop.Last().Hip-HardDrop.Last().Hip);
         UE_LOG(LogTemp,Display,TEXT("Street yield boot %d samples %d hip %.4f ribs %.4f shoe %.5f collar %.5f release %.5f"),

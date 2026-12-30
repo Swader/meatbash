@@ -12,7 +12,7 @@ float FFlood::RunoutFraction(int Cell) const
 }
 
 namespace {
-constexpr int BreakerLimit=112,FilmRows=FFlood::FBreaker::Rows;
+constexpr int FilmRows=FFlood::FBreaker::Rows;
 constexpr double FilmEnd=.89;
 constexpr double SlitShear=.32;
 

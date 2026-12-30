@@ -272,6 +272,7 @@ struct FFlood
         }
     };
     void ReadFeed(FBreaker& Lip) const;
+    static constexpr int BreakerLimit=112;
     TArray<FBreaker> Breakers;
     // Once the leading edge lands the remaining water can only fall.
     // It no longer blocks a launch or delivers momentum to the pool.

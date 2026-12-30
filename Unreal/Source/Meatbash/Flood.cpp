@@ -4501,10 +4501,33 @@ void FFlood::PrintCrests(bool Breached)
         for(const auto& Lip:FallingFilm) if((Lip.Age==Lip.ReturnedAt)==Fresh) Gather(Lip,Lip.Age-Lip.ReturnedAt+Lip.FirstWet);
         for(const auto& Lip:SurfacePrints) if((Lip.Age==Lip.ReturnedAt)==Fresh) Gather(Lip,0.);
     }
+    if(Strips.IsEmpty()) return;
+    // Adjacent marks share vertices. Apply the older splash first
+    // even as it moves between Breakers, FallingFilm and SurfacePrints.
+    // Sort pointers after gathering to leave the map in place.
+    using FStamp=TPair<int,FStrip>;
+    TArray<const FStamp*,TInlineAllocator<3*BreakerLimit>> Order;
+    for(const auto& Entry:Strips) Order.Add(&Entry);
+    if(Order.Num()>1) Order.Sort([](const FStamp& A,const FStamp& B) {
+        auto SinceTouch=[](const FStrip& S) {
+            const auto& Lip=*S.Lip;
+            // A pending hit records the substep that becomes FirstWet.
+            // Elapsed alone goes to zero when the lift ends.
+            return Lip.ReturnedAt>0.f?Lip.Age-Lip.ReturnedAt+Lip.FirstWet:float(S.Elapsed);
+        };
+        const float OldA=SinceTouch(A.Value),OldB=SinceTouch(B.Value);
+        if(OldA!=OldB) return OldA>OldB;
+        const V& P0=A.Value.Lip->Foot;
+        const V& P1=B.Value.Lip->Foot;
+        if(P0.X!=P1.X) return P0.X<P1.X;
+        if(P0.Y!=P1.Y) return P0.Y<P1.Y;
+        return A.Key<B.Key;
+    });
     struct FDebit {int Slot;double Change,Area;};
     TArray<FDebit,TInlineAllocator<128>> Moves;
     TMap<int,float,TInlineSetAllocator<128>> Caps;
-    for(const auto& [Seat,Patch]:Strips) {
+    for(const FStamp* Entry:Order) {
+        const auto& [Seat,Patch]=*Entry;
         const int a=Seat%N,b=Seat/N;
         if(a<=0||b<=0||a>=N-1||b>=N-1) continue;
         const auto& Lip=*Patch.Lip;
@@ -4550,8 +4573,12 @@ void FFlood::PrintCrests(bool Breached)
                 FoamReach(*this,Seat,float(P[i].Z))<1.f) continue;
             const V D=V(X[x].Position,Y[y].Position,0.)-Patch.Centre;
             const double Across=D|Side;
-            if(FMath::Abs(Across)>Lip.HalfWidth) continue;
-            const double Wing=FMath::Lerp(1.,double(Lip.Inlet[Across>0.?1:0].Head),FMath::Abs(Across)/Lip.HalfWidth);
+            // The old bilinear mark reaches all four neighbouring quads.
+            // Recover only its paid share there, including outside the moving
+            // strip. The new crest and its lift still end on the two rims.
+            const bool InsideWing=FMath::Abs(Across)<=Lip.HalfWidth;
+            if(!InsideWing&&!Ink.R) continue;
+            const double Wing=InsideWing?FMath::Lerp(1.,double(Lip.Inlet[Across>0.?1:0].Head),FMath::Abs(Across)/Lip.HalfWidth):0.;
             // Round just the apex within a mesh interval. The cubic
             // joins the linear flank at unit slope. Rounding the whole
             // ridge lets the older grid peak outweigh the moving lip.
@@ -4569,10 +4596,10 @@ void FFlood::PrintCrests(bool Breached)
             const double Wet=FMath::Max(0.,1.-FMath::Square(Gap/(.75*Length)));
             const double Head=FMath::Lerp(1.,double(Lip.Inlet[Across>0.?1:0].Head),
                 FMath::SmoothStep(0.,1.,FMath::Abs(Across)/Lip.HalfWidth));
-            const double Want=FMath::FloorToDouble(Peak*Head*Wet);
+            const double Want=InsideWing?FMath::FloorToDouble(Peak*Head*Wet):0.;
             // The incident front sets the extent of the rise. The
             // remaining dose has already set its height.
-            if(Height>0.&&Gap<Span) {
+            if(InsideWing&&Height>0.&&Gap<Span) {
                 // Use the crest's own flank and transverse ribs. The
                 // two edges taper to zero before the next sheet.
                 const double Rib=Across/Lip.HalfWidth;

@@ -7826,6 +7826,22 @@ void FStreet::Verify(bool Write)
                                 FocusPulse->MeshY.Detail[Id/MarkBox.Width()+MarkBox.Min.Y].Position,0.);
                         };
                         auto AddedR=[&](int Id) {return int(Verts[Id].Color.R)-DiffuseField[Id].R;};
+                        // At the solver knot's X and halfway to its +Y neighbour,
+                        // exactly half the old tent lies on this vertex. The paid
+                        // strip is entirely to one side and has room for that air.
+                        const int StampKnot=MarkCell/FFlood::N;
+                        const int StampHalf=(FocusPulse->MeshY.Sample[StampKnot]+FocusPulse->MeshY.Sample[StampKnot+1])/2;
+                        const int StampFar=(StampHalf-MarkBox.Min.Y)*MarkBox.Width()+XMap.Sample[MarkCell%FFlood::N]-MarkBox.Min.X;
+                        if(!Verts.IsValidIndex(StampFar)) {StableFocus=false;break;}
+                        const V StampSide=Up^MarkRun.GetSafeNormal();
+                        const double StampBeyond=FMath::Abs((SheetSite(StampFar)-AnchorMark)|StampSide)-FieldStripe.HalfWidth;
+                        const double StampPaid=.5*FieldStripe.PrintAir;
+                        const double StampAim=(DiffuseField[StampFar].R-255.*StampPaid)/(1.-StampPaid);
+                        UE_LOG(LogTemp,Display,TEXT("Stripe flank %d pitch %d outside %.3f cm bare %.3f diffuse %d shown %d"),
+                            CatchSide,3+2*k,StampBeyond,StampAim,int(DiffuseField[StampFar].R),int(Verts[StampFar].Color.R));
+                        Require(StampBeyond>0.&&Verts[StampFar].Color.A==255&&StampAim>1.&&
+                            FMath::Abs(Verts[StampFar].Color.R-StampAim)<=1.,
+                            TEXT("A displaced return takes its paid air from the full knot and leaves the separate film beyond its flank"));
                         int SeenRows=0;
                         for(int j=0;j+2<Tri.Num();j+=3) {
                             const int a=Tri[j],b=Tri[j+1],c=Tri[j+2];
@@ -7846,6 +7862,42 @@ void FStreet::Verify(bool Write)
                         }
                         DriftAt[k]=FMath::Abs(DriftAt[k])/(6.*255.*FFlood::WaterCellArea(MarkCell));
                         StableFocus&=SeenRows==511&&FocusPulse->Froth==PaidField&&SignalAt[k]>0.&&DriftAt[k]<.001;
+                        // Two submerged streaks reach adjacent knots. Both have
+                        // already paid their air. Reordering the history leaves
+                        // the receiver, location and age of each one unchanged.
+                        for(float OtherDose:{.22022f,.11011f}) {
+                            auto AdjacentMark=FieldStripe;
+                            AdjacentMark.Foot.X-=CatchSide*FFlood::Width;
+                            AdjacentMark.PrintAt.X=1858.f*CatchSide;
+                            AdjacentMark.PrintAir=OtherDose;
+                            if(OtherDose<FieldStripe.PrintAir) AdjacentMark.Age+=CatchDt;
+                            const int CompanionKnot=FocusPulse->CellAt(FocusPulse->Origin+
+                                V(AdjacentMark.PrintAt.X,AdjacentMark.PrintAt.Y,0.));
+                            if(CompanionKnot!=MarkCell-CatchSide) {StableFocus=false;break;}
+                            TGuardValue<float> NeighbourSeat(FocusPulse->Froth[CompanionKnot],
+                                PaidField[CompanionKnot]+OtherDose);
+                            FocusPulse->SurfacePrints.Reset();
+                            FocusPulse->Draw(*PacketRig);
+                            const auto UnmarkedPair=FocusPulse->Colors;
+                            FocusPulse->SurfacePrints.Add(FieldStripe);
+                            FocusPulse->SurfacePrints.Add(AdjacentMark);
+                            FocusPulse->Draw(*PacketRig);
+                            const auto PairedInk=FocusPulse->Colors;
+                            FocusPulse->SurfacePrints.Swap(0,1);
+                            FocusPulse->Draw(*PacketRig);
+                            int PeakOrder=0,SharedChanges=0;
+                            const bool SameSize=PairedInk.Num()==FocusPulse->Colors.Num()&&PairedInk.Num()==UnmarkedPair.Num();
+                            if(SameSize) for(int j=0;j<PairedInk.Num();++j) {
+                                PeakOrder=FMath::Max(PeakOrder,FMath::Abs(int(PairedInk[j].R)-FocusPulse->Colors[j].R));
+                                const auto& KnotX=XMap.Detail[j%MarkBox.Width()+MarkBox.Min.X];
+                                if(KnotX.Cell==FMath::Min(CompanionKnot,MarkCell)%FFlood::N&&KnotX.Fraction>0.f&&
+                                    PairedInk[j].A==255&&PairedInk[j].R!=UnmarkedPair[j].R) ++SharedChanges;
+                            }
+                            UE_LOG(LogTemp,Display,TEXT("Adjacent stripe side %d pitch %d dose %.5f shared %d order %d"),
+                                CatchSide,3+2*k,double(OtherDose),SharedChanges,PeakOrder);
+                            Require(SharedChanges>0&&PairedInk==FocusPulse->Colors,
+                                TEXT("Two paid streaks overlapping between neighbouring knots give the same visible film in either storage order"));
+                        }
                     }
                     FocusPulse->Sheet->DestroyComponent();
                     UE_LOG(LogTemp,Display,TEXT("Focus stripe side %d stable %d signal %.2f %.2f drift %.7f %.7f"),
@@ -38110,6 +38162,37 @@ void FStreet::Verify(bool Write)
                         RamSide,int(RamSeated),RamInward*RamR,RamClear*RamR,RamReleased*RamR);
                     Require(RamSeated&&RamInward>FMath::Max(.0,RamClear)&&RamReleased<.1*RamInward&&RamUnloaded==0.,
                         TEXT("Ram compression peaks on the loaded shoulder and releases without tracking a removed course"));
+                    // The edge of a wide overhead course sits over the
+                    // shoulder. Its centre lies well out on the flank.
+                    Rammer.Tissue={};
+                    Rammer.Power=.73f;
+                    Rammer.Load=0.f;
+                    Rammer.Trapped=true;
+                    RamRig->Plumes.Reset();
+                    const double JackScale=Rammer.Radius();
+                    FPart EavePlate=Course;
+                    EavePlate.Size=V(.18,3.,3.)*JackScale;
+                    EavePlate.Center=RamRoot+V(0.,2.*RamSide,2.34)*JackScale;
+                    auto* EaveBody=RamRig->Add(EavePlate);
+                    const V EavePoint=RamRoot+V(0.,.50*RamSide,2.25)*JackScale;
+                    const V EaveLoaded=NearestRamBind(Rammer.Pose,RamFrame.InverseTransformPosition(EavePoint));
+                    const V EaveBare=NearestRamBind(Rammer.Pose,RamFrame.InverseTransformPosition(
+                        RamRoot+V(0.,1.5*RamSide,.72)*JackScale));
+                    const double EaveKg=RamRig->Heave(Rammer);
+                    const V EaveKick=RamDelta(EaveBody);
+                    const V EaveAxis=RamFrame.InverseTransformVectorNoScale(EaveKick.GetSafeNormal());
+                    const bool EaveSeated=EaveKg>0.&&EaveKick.Z>0.&&EaveKick.Y*RamSide>0.&&
+                        RamRig->Plumes.Num()==1&&RamRig->Plumes[0].Center.Equals(EavePoint,.1);
+                    Rammer.Tissue.Step(1./24.);
+                    const double EaveInward=-(Rammer.Tissue.Sample(EaveLoaded)|EaveAxis);
+                    const double EaveFree=-(Rammer.Tissue.Sample(EaveBare)|EaveAxis);
+                    RamRig->Remove(EaveBody);
+                    Rammer.Tissue.Step(.79);
+                    const double EaveReleased=Rammer.Tissue.Sample(EaveLoaded).Size();
+                    UE_LOG(LogTemp,Display,TEXT("Lift patch %.0f seated %d inward %.4f free %.4f release %.4f cm"),
+                        RamSide,int(EaveSeated),EaveInward*RamR,EaveFree*RamR,EaveReleased*RamR);
+                    Require(EaveSeated&&EaveInward>FMath::Max(.0,EaveFree)&&EaveReleased<.1*EaveInward,
+                        TEXT("An overhead lift compresses the loaded shoulder more than the clear flank and unloads when the slab leaves"));
                     Rammer.Hide->DestroyComponent();
                     Rammer.Body->DestroyComponent();
                 }
@@ -44068,6 +44151,75 @@ void FStreet::Verify(bool Write)
                     TEXT("A mouse turn across a recoiling shelf opens the shoulder gap on the first reachable step"));
                 SightCargo->SetWorldTransform(OldParcel,false,nullptr,ETeleportType::TeleportPhysics);
             }
+            // The cabinet tears on the top corner of the till as a rightward
+            // pan carries the struck face behind the ribs. Translate the
+            // street to the test rig and keep the two real eye sweeps.
+            {
+                const V TillRoot(1757.89,1089.37,98.37);
+                auto TillAt=[&](V Spot){return SightAnchor+(Spot-TillRoot);};
+                const Rot TillAim(8.,91.75,0.);
+                TGuardValue<Rot> RestoreView(SightRig->View,TillAim);
+                TGuardValue<Rot> RestorePan(SightRig->Lens,Rot(8.,TillAim.Yaw-83.*SightTick,0.));
+                TGuardValue<double> RestoreBoom(SightRig->ArmFraction,1.);
+                TGuardValue<float> RestoreBeat(SightRig->Time,2.f);
+                TGuardValue<V> RestoreOrbit(SightRig->Camera,SightRig->Camera);
+                TGuardValue<FReleaseView> RestoreFlight(SightRig->ReleaseView,SightRig->ReleaseView);
+                TGuardValue<USphereComponent*> RestoreRival(SightRig->Rival.Body,Component<USphereComponent>());
+                TGuardValue<float> RestoreMass(SightRig->Rival.Mass,120.f);
+                SightRig->Rival.Body->SetSphereRadius(SightRig->Rival.OpenRadius());
+                SightRig->Rival.Body->SetWorldLocation(TillAt(V(767.,154.,100.43)));
+                SightRig->Solid(SightRig->Rival.Body,false);
+                auto* TillJamb=PrepareShape(TEXT("Cube"),TEXT("wroughtIron"),TillAt(V(1479.,825.,151.)),V(11,25,283),Rot::ZeroRotator);
+                auto* TillScreen=PrepareShape(TEXT("Cube"),TEXT("rubber"),TillAt(V(2171.,2048.,164.)),V(11,55,39),Rot(13.,180.,0.));
+                SightRig->Solid(TillJamb,false);
+                SightRig->Solid(TillScreen,false);
+                const V TillStrike=TillAt(V(2170.0197,2020.3867,184.1601));
+                const V TillPanel=TillAt(V(2167.61,2010.04,184.81));
+                const FTransform OldParcel=SightCargo->GetComponentTransform();
+                // Fit the surviving sheet to the two measured rim directions.
+                const Rot TillPlate=FRotationMatrix::MakeFromXY(TillAim.RotateVector(V(61.94,-33.22,10.83)),
+                    TillAim.RotateVector(V(-64.03,-113.64,17.705))).Rotator();
+                SightCargo->SetWorldLocationAndRotation(TillPanel,TillPlate,false,nullptr,ETeleportType::TeleportPhysics);
+                SightCargo->SetWorldScale3D(V(.71,2.63,.04));
+                SightRig->ReleaseView={nullptr,SightAnchor,TillAim.Vector(),1.66f,2.f,TillStrike,SightCargo};
+                const V TillSpeed=(TillRoot-V(1768.06,1104.33,97.17))*24.;
+                const V TillOffset(-563.08,336.76,116.63);
+                const V TillLast=SightAnchor+SightRig->Lens.RotateVector(TillOffset)-TillSpeed*SightTick;
+                SightRig->Camera=TillLast;
+                const V TillCarry=SightAnchor+TillAim.RotateVector(TillOffset);
+                const double TillStep=StreetLens::OrbitStep(88.,SightTick);
+                const V TillLane=TillCarry+TillAim.RotateVector(V(0.,1.,1.).GetSafeNormal())*TillStep;
+                auto TillGap=[&](V Eye) {
+                    return FMath::Min(StreetLens::CastGap(Eye,SightAnchor,SightPivot,TillStrike).Size(),
+                        StreetLens::CastGap(Eye,SightAnchor,SightPivot,TillPanel).Size());
+                };
+                auto TillCore=[&](V Eye){return FMath::PointDistToSegment(SightAnchor,Eye,TillStrike);};
+                auto TillSafe=[&](V Eye) {
+                    const V D=TillAim.UnrotateVector(SightAnchor-Eye);
+                    return FMath::Abs(D.Y)<.68*D.X&&StreetLens::CoreFits(D,88.,StreetLens::OrbitFOV(D,88.))&&
+                        V::Dist(Eye,TillCarry)<=TillStep+.01&&
+                        !Trace(TillLast,Eye,StreetLens::ProbeRadius(88.),SightRig->Player.Body,SightCargo).bBlockingHit&&
+                        !Trace(SightPivot,Eye,StreetLens::ProbeRadius(88.),SightRig->Player.Body,SightCargo).bBlockingHit&&
+                        !Trace(Eye,TillPanel,0.,SightRig->Player.Body,SightCargo).bBlockingHit&&
+                        !Trace(Eye,TillStrike,0.,SightRig->Player.Body,SightCargo).bBlockingHit;
+                };
+                const bool TillOpen=TillSafe(TillLane)&&TillSafe(TillCarry)&&TillGap(TillCarry)<.82*88.&&
+                    TillGap(TillLast+TillSpeed*SightTick)>TillGap(TillCarry)&&
+                    TillGap(TillLane)>TillGap(TillCarry)&&TillCore(TillLane)>TillCore(TillCarry);
+                SightRig->OrbitCamera(SightTick,536.+.15*TillSpeed.Size2D(),TillSpeed*SightTick);
+                const V TillChosen=SightRig->Camera;
+                UE_LOG(LogTemp,Display,TEXT("Till rebound %d Hz lane %d safe %d core %.2f %.2f %.2f spine %.2f %.2f %.2f eye %s"),
+                    SightHz,int(TillOpen),int(TillSafe(TillChosen)),TillCore(TillCarry),TillCore(TillLane),TillCore(TillChosen),
+                    TillGap(TillCarry),TillGap(TillLane),TillGap(TillChosen),*TillAim.UnrotateVector(TillChosen-SightAnchor).ToCompactString());
+                Require(TillOpen&&TillSafe(TillChosen)&&TillCore(TillChosen)>TillCore(TillCarry)&&TillGap(TillChosen)>TillGap(TillCarry)&&
+                    SightRig->Lens.Equals(TillAim,.0001)&&SightRig->View.Equals(TillAim,.0001)&&SightRig->CameraLoad()==SightCargo&&
+                    SightRig->ReleaseView.Contact.Equals(TillStrike,.001)&&!SightRig->LaunchedDebris.IsValid(),
+                    TEXT("The first step after a cabinet splits improves both sight lines during a swept turn across the shop door"));
+                SightCargo->SetWorldTransform(OldParcel,false,nullptr,ETeleportType::TeleportPhysics);
+                TillScreen->DestroyComponent();
+                TillJamb->DestroyComponent();
+                SightRig->Rival.Body->DestroyComponent();
+            }
             // The shoulder can screen the first rebound even without a
             // wall on the ray. Reproduce the turn across a broken shelf.
             {
@@ -45064,6 +45216,60 @@ void FStreet::Verify(bool Write)
                 TruckRig->Targeting()&&TruckRig->SightAim(TruckHead).Equals(BearingBus,.0001)&&
                 BearingBus.Equals((BehindBus-TruckHead).GetSafeNormal(),.0001),
                 TEXT("A passing coach hides only the sight and never unlocks or redirects the attack"));
+            // Same parked body, rival clear of either sill or behind both ends.
+            // The coach must still stop the body ray when the eye sees past it.
+            {
+                const V CabPark=VanPanel->GetComponentLocation(),CabMotion=VanPanel->GetPhysicsLinearVelocity();
+                VanPanel->SetWorldLocation(TruckHead+V(750.,0.,60.),false,nullptr,ETeleportType::TeleportPhysics);
+                VanPanel->SetPhysicsLinearVelocity(V::ZeroVector);
+                const auto CabLens=FCollisionShape::MakeSphere(StreetLens::ProbeRadius(88.));
+                for(int Hertz:{24,60}) for(int Bank:{-1,1,0}) {
+                    const V CabFoe=TruckHead+(Bank?V(844.,Bank*258.,-5.):V(1420.,0.,-5.));
+                    TruckRig->Rival.Body->SetWorldLocation(CabFoe);
+                    const V CabAim=(CabFoe-TruckHead).GetSafeNormal();
+                    const Rot CabLook(-16.,CabAim.Rotation().Yaw,0.);
+                    auto CabAt=[&](double Side){return StreetLens::Eye(TruckHead,88.,CabLook,536.,Side);};
+                    auto CabBlock=[&](V At){return TruckRig->Trace(At,CabFoe,0.,TruckRig->Player.Body,TruckRig->Rival.Body);};
+                    TGuardValue<Rot> CabInput(TruckRig->View,CabLook),CabFacing(TruckRig->Lens,CabLook);
+                    TGuardValue<V> CabStart(TruckRig->Camera,CabAt(StreetLens::LockOffset));
+                    TGuardValue<double> CabYaw(TruckRig->LockBearing,CabLook.Yaw),CabArm(TruckRig->ArmFraction,1.),CabTrim(TruckRig->OrbitTrim,0.);
+                    auto CabClear=[&](V A,V B){return !World->SweepTestByChannel(A,B,FQuat::Identity,ECC_Camera,CabLens,CabCheck);};
+                    const V CabPivot=StreetLens::Shoulder(TruckHead,88.);
+                    TOptional<StreetLens::FTrafficMark> CabWarning;
+                    bool CabProof=CabBlock(TruckHead).GetComponent()==VanPanel&&CabBlock(TruckRig->Camera).GetComponent()==VanPanel;
+                    for(int End:{-1,1}) {
+                        const V Wide=CabAt(3.*End);
+                        CabProof&=CabClear(CabPivot,Wide)&&CabClear(TruckRig->Camera,Wide)&&
+                            (End==Bank?!CabBlock(Wide).bBlockingHit:CabBlock(Wide).GetComponent()==VanPanel);
+                    }
+                    double PeakStep=0.;
+                    bool Steady=true;
+                    int VisibleTail=0;
+                    for(int Beat=0;Beat<Hertz/2;++Beat) {
+                        const V Before=TruckRig->Camera;
+                        TruckRig->OrbitCamera(1.f/Hertz,536.,V::ZeroVector);
+                        const V Eye=TruckRig->Camera,Hero=TruckRig->Lens.UnrotateVector(TruckHead-Eye);
+                        const V Other=TruckRig->Lens.UnrotateVector(CabFoe-Eye);
+                        const bool Seen=!CabBlock(Eye).bBlockingHit;
+                        const auto Mark=StreetLens::LockPoint(*TruckRig,CabWarning);
+                        VisibleTail=Seen?VisibleTail+1:0;
+                        PeakStep=FMath::Max(PeakStep,V::Dist(Before,Eye));
+                        Steady&=TruckRig->Targeting()&&TruckRig->SightAim(TruckHead).Equals(CabAim,.0001)&&
+                            TruckRig->View.Equals(CabLook,.0001)&&CabClear(Before,Eye)&&CabClear(CabPivot,Eye)&&!InCoach(Eye)&&
+                            StreetLens::CoreFits(Hero,88.,StreetLens::OrbitFOV(Hero,88.))&&
+                            FMath::Abs(Other.Y)<.733*Other.X&&FMath::Abs(Other.Z)<.398*Other.X&&
+                            (Seen?Mark.IsSet()&&Mark->Equals(CabFoe,.01):!Mark.IsSet());
+                    }
+                    UE_LOG(LogTemp,Display,TEXT("Parked lock %d Hz side %d geometry %d safe %d tail %d peak %.3f"),
+                        Hertz,Bank,int(CabProof),int(Steady),VisibleTail,PeakStep);
+                    Require(CabProof&&Steady&&PeakStep<=StreetLens::OrbitStep(88.,1./Hertz)+.01&&
+                        (Bank?VisibleTail>=Hertz/6:VisibleTail==0&&PeakStep<.01),
+                        TEXT("An empty lock rounds a clear coach end within the camera budget and stays screened behind solid cover"));
+                }
+                TruckRig->Rival.Body->SetWorldLocation(BehindBus);
+                VanPanel->SetWorldLocation(CabPark,false,nullptr,ETeleportType::TeleportPhysics);
+                VanPanel->SetPhysicsLinearVelocity(CabMotion);
+            }
             const double BehindYaw=BearingBus.Rotation().Yaw;
             for(double Ratio:{4./3.,16./9.,21./9.}) for(double NeedleYaw:{-135.,-90.,0.,45.,90.,180.}) {
                 const FVector2D Hint=StreetLens::ThreatDirection(BehindYaw-NeedleYaw,BehindBus-TruckHead);
@@ -46478,6 +46684,45 @@ void FStreet::Verify(bool Write)
                 int(AwnBarHit),int(AwnRoute),int(AwnKept),AwnTravel,AwnStep,*(AwnRig->Camera-AwnBase).ToCompactString());
             Require(AwnBarHit&&AwnRoute&&AwnKept&&AwnTravel<=AwnStep+.01&&AwnRig->Targeting()&&AwnRig->View.Equals(AwnRequest,.001),
                 TEXT("A clear eye beside the lamp keeps both fighters in view when body motion alone overlaps the crossbar"));
+            // The iron is behind the eye now. The ordinary return to
+            // the shoulder can shorten the boom with the hand down and
+            // send the attacker over the top of the frame. Keep the two
+            // canvas bays and the crossbar in the return path.
+            const V LateRoot=AwnBase+V(1401.,734.,96.),LateFoe=AwnBase+V(1419.38,285.72,100.38);
+            AwnRig->Player.Body->SetWorldLocation(LateRoot,false,nullptr,ETeleportType::TeleportPhysics);
+            AwnRig->Rival.Body->SetWorldLocation(LateFoe,false,nullptr,ETeleportType::TeleportPhysics);
+            const Rot LateLook(-16.,272.18,0.);
+            for(int LateHz:{24,60,120}) {
+                AwnRig->View=LateLook;
+                AwnRig->LockBearing=LateLook.Yaw;
+                AwnRig->Camera=AwnBase+V(1253.33,623.16,501.63);
+                AwnRig->Lens=Rot(-76.,LateLook.Yaw,0.);
+                AwnRig->OrbitTrim=60.;
+                AwnRig->ArmFraction=1.;
+                const float LateDt=1.f/LateHz;
+                const double LateBudget=StreetLens::OrbitStep(AwnR,LateDt);
+                int LateMiss=0,LatePlayer=0,LateWall=0;
+                double LatePeak=0.;
+                for(int Beat=0;Beat<LateHz;++Beat) {
+                    const V LateBefore=AwnRig->Camera;
+                    AwnRig->OrbitCamera(LateDt,539.,V::ZeroVector);
+                    const V Now=AwnRig->Camera;
+                    const Rot Aim=AwnRig->Lens;
+                    const V NearAt=Aim.UnrotateVector(LateRoot-Now),FarAt=Aim.UnrotateVector(LateFoe-Now);
+                    const double LateWidth=FMath::Tan(FMath::DegreesToRadians(.5*StreetLens::OrbitFOV(NearAt,AwnR)));
+                    auto Fits=[&](V At){return FMath::Max(FMath::Abs(At.Y),FMath::Abs(At.Z)*16./9.)<LateWidth*At.X;};
+                    LateMiss+=!Fits(FarAt);
+                    LatePlayer+=!Fits(NearAt);
+                    LateWall+=World->SweepTestByChannel(LateBefore,Now,FQuat::Identity,ECC_Camera,AwnBall,AwnRay)||
+                        World->LineTraceTestByChannel(Now,LateRoot,ECC_Visibility,AwnRay)||
+                        World->LineTraceTestByChannel(Now,LateFoe,ECC_Visibility,AwnRay);
+                    LatePeak=FMath::Max(LatePeak,V::Dist(LateBefore,Now));
+                }
+                UE_LOG(LogTemp,Display,TEXT("Awning retreat %d Hz foe %d player %d wall %d peak %.3f budget %.3f"),
+                    LateHz,LateMiss,LatePlayer,LateWall,LatePeak,LateBudget);
+                Require(!LateMiss&&!LatePlayer&&!LateWall&&LatePeak<=LateBudget+.01&&AwnRig->Targeting()&&AwnRig->View.Equals(LateLook,.001),
+                    TEXT("The elevated lock keeps both fighters in frame on its swept return along the canvas"));
+            }
             AwnNeighbour->DestroyComponent();
             AwnArm->DestroyComponent();
             AwnRig->LampMasts->DestroyComponent();
