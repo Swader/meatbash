@@ -1247,6 +1247,8 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
             FBox Bounds;
             FQuat ToMember;
             double Reach,Far;
+            const FStreet::FReceiverPose* Carrier;
+            bool Known;
             double Weight(V Ray) const {
                 const double Room=Bounds.ComputeSquaredDistanceToPoint(ToMember.RotateVector(Ray));
                 if(Room>=FMath::Square(Reach)) return 0.;
@@ -1645,7 +1647,12 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                     if(Vertex!=INDEX_NONE) Far=FMath::Min(Far,(Probe-Back)|Out);
                                 }
                             }
-                            EdgeIndex=HeelEdges.Add({FBox((Box.Min-Probe)/Scale,(Box.Max-Probe)/Scale),ToMember,Lip,Far/Scale});
+                            const auto* Carrier=Crushed&&Part->Kind==FPart::Loose?
+                                Street.RigidReceivers.Find(Object):nullptr;
+                            const bool Known=Carrier?Carrier->Continuous&&Carrier->Step==Street.Frame&&
+                                Carrier->End.Equals(BodyFrame,1.e-5):Part->Kind!=FPart::Loose;
+                            EdgeIndex=HeelEdges.Add({FBox((Box.Min-Probe)/Scale,(Box.Max-Probe)/Scale),ToMember,Lip,Far/Scale,
+                                Carrier,Known});
                         }
                         // A released print can lag a tucked ankle by a
                         // full stride. Use the whole shin contact range
@@ -2208,6 +2215,44 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
             if(Into>Room&&Lip.Weight(From+Move)>0.) Move+=Plane.Axis*(Into-Room);
             return true;
         };
+        // A print can lie between the broad faces but beyond the end.
+        // Clip only the inward stroke on its own separating plane. The
+        // old point includes root travel, unlike the carried recovery.
+        auto EndHeel=[&](const FHeelEdge& Lip,int Id,V Held,V& Step) {
+            if(!Lip.Known) return false;
+            const V Anchor=Lip.ToMember.RotateVector(Held);
+            const V Travel=Frame.GetLocation()-PriorFrame->GetLocation();
+            V From=Anchor-Lip.ToMember.RotateVector(Frame.InverseTransformVector(Travel));
+            const auto* Carrier=Lip.Carrier;
+            V First=V::ZeroVector,Last=V::ZeroVector;
+            if(Carrier) {
+                const V OldWorld=PriorFrame->TransformPosition(PriorFold[Id].Position);
+                First=Carrier->Start.InverseTransformPositionNoScale(OldWorld);
+                Last=Carrier->End.InverseTransformPositionNoScale(OldWorld+Travel);
+                From=Anchor+(First-Last)/Scale;
+            }
+            const V Seat=Lip.Bounds.GetClosestPointTo(From);
+            const V Out=(From-Seat).GetSafeNormal();
+            const double Gap=(Anchor-Seat)|Out;
+            if(Gap<=0.) return false;
+            const V Axis=Lip.ToMember.UnrotateVector(Out);
+            const double Into=-(Step|Axis);
+            const double Room=FMath::Max(.0,Gap-.31/Scale);
+            if(Into>Room) Step+=Axis*(Into-Room);
+            // Translation is linear in this frame. For a rotating member,
+            // both ends must also clear the whole intervening arc.
+            double Bend=0.;
+            if(Carrier&&Carrier->Start.GetRotation()!=Carrier->End.GetRotation()) {
+                const V A[]={First},B[]={Last+Lip.ToMember.RotateVector(Step)*Scale};
+                FBox Bounds(ForceInit);
+                double RadiusSq=0.;
+                FLimbMotion Sweep(Carrier->Start,Carrier->End);
+                Sweep.Start.NormalizeRotation();
+                Sweep.End.NormalizeRotation();
+                Bend=.125*Sweep.ChordBend(A,B,Bounds,RadiusSq);
+            }
+            return FMath::Min((From-Seat)|Out,Gap+(Step|Axis))*Scale>Bend+FSkinPlane::Clearance;
+        };
         auto SlideFibre=[&](V Start,V Request,int Leg,int Vertex) {
             // Strain relaxation acts on the same muscle as the ankle fit.
             // Limit its total recovery from the carried print, allowing
@@ -2429,13 +2474,28 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         const V OldHeel=CarriedSkin.TransformPosition(PriorFold[i].Position)-Toe.Local;
                         if(V::DistSquared(OldHeel,Fitted)>FMath::Square(ReleasedPadStroke)) {
                             V Step=Relative-OldHeel;
-                            bool Clear=true;
-                            for(const auto& Plane:Toe.Edges) {
-                                const double H=Relative|Plane.Axis;
-                                if(H<=Plane.Limit-Plane.Margin||BearingAt(Plane,Relative,H)<=0.) continue;
-                                if(!FarHeel(Plane,OldHeel,Step)) {Clear=false;break;}
+                            bool UsedEnd=false;
+                            auto SeatStroke=[&](V& Move,const V* Goal=nullptr) {
+                                for(const auto& Plane:Toe.Edges) {
+                                    auto Active=[&](V Ray) {
+                                        const double H=Ray|Plane.Axis;
+                                        return H>Plane.Limit-Plane.Margin&&BearingAt(Plane,Ray,H)>0.;
+                                    };
+                                    if(!Active(Relative)&&(!Goal||!Active(*Goal))) continue;
+                                    if(FarHeel(Plane,OldHeel,Move)) continue;
+                                    if(Plane.HeelBounds<0||D.PadInfluence(i,false)<1.||
+                                       !EndHeel(HeelEdges[Plane.HeelBounds],i,OldHeel,Move)) return false;
+                                    UsedEnd=true;
+                                }
+                                return true;
+                            };
+                            if(SeatStroke(Step)) {
+                                // Clipping against another member must not spend that gap again.
+                                const V Goal=OldHeel+Step;
+                                V Check=Step;
+                                if(!UsedEnd||Toe.Edges.Num()==1||
+                                   (SeatStroke(Check,&Goal)&&Check.Equals(Step,1.e-10))) Fitted=Goal;
                             }
-                            if(Clear) Fitted=OldHeel+Step;
                         }
                     }
                     if(PriorSole&&V::DistSquared(*PriorSole,Fitted)>FMath::Square(ReleasedPadStroke)) {

@@ -4,6 +4,13 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Editor 2552 • Beside the bus","Living2549/MissedWindow",7.44,"Living2552/MissedWindow",7.44,1.49,"The same coach crosses the landing. The bodies move slightly differently. On the right the camera clears the grille but still loses the feet and the street at 8.6 s. Both runs missed the first sash."],
+["Editor 2542 • A rejected view beside the rail","Living2538/Masonry",6.04,"Living2542/Masonry",6.04,2.77,"The extra lift on the right brought the pier into the frame for six samples before takeoff. The railing hides most of it. Both strikes released 767 kg. We kept the steadier approach."],
+["Editor 2538 • Matched window strike","Living2530/Masonry",6.37,"Living2538/Masonry",6.37,2.52,"The pilot strikes the same point at 7.67 s. The rising fist and fragments obscure the opening. The player's back hides the largest outward brick near the landing."],
+["Editor 2536 • Mortar under the fist","Living2530/Masonry",7.15,"Living2536/Masonry",7.11,1.79,"The strikes land about 3 mm apart. The outside layer breaks into 38 pieces on the left and 29 on the right. Watch the illuminated edge once the shoulder drops below it."],
+["Editor 2535 • Pushing on a loose fixture","Living2536/Masonry",6.53,"Living2535/MissedBreach",7.08,1.76,"The extra movement under one foot costs about 307 cm/s of lift. The short jump on the right ends at the awning."],
+["Editor 2537 • Changing the line of sight","Living2536/Masonry",0.86,"Living2537/MissedWindow",0.86,1.85,"The directed and mouse cameras aim through different parts of the first window. The right side opens the masonry next to the glass."],
+["Editor 2537 • The landing beside the bus","Living2536/Masonry",7.46,"Living2537/MissedWindow",7.44,1.49,"The normal mouse view loses the floor and route ahead as the player comes down beside traffic. Watch the lower corners of the right frame."],
 ["Editor 2530 • One punch beside a window","Niel2137926399197376645",26.48,"Living2530/Masonry",7.2,1.67,"Watch the area around the opening. The reference corner breaks diagonally. On Bell Street the pier loses 767 kg. The arm obscures the first separation and most of the backing falls inside."],
 ["Windows 2534 • Losing the second push","Windows2523/Masonry",5.82,"Windows2534/LostShoulder",5.82,3.1,"Both players jump for the window pier. On the right the feet lose purchase during takeoff and the player hits the fascia."],
 ["Windows 2534 • Skin caught in the pile","Windows2523/FailedEscape",18.98,"Windows2534/FailedEscape",18.98,3.6,"Watch the player pull away. The shape of the pile differs, but the tissue stretches behind both forelegs."],

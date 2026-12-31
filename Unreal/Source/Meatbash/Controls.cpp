@@ -2720,6 +2720,23 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             double EdgeCost=DBL_MAX;
             V EdgeEye=PriorEye;
             bool CentreBlocked=false;
+            int BestPass=0;
+            // Move out of the vehicle lane while there is still room
+            // ahead of the grille. A clear view on the next step can
+            // lead straight under the bumper a few frames later.
+            V ExitSide=V::ZeroVector;
+            if(Passing) {
+                const V Travel=Dir(Screen.GetComponent()->GetPhysicsLinearVelocity());
+                const V Side=Up^Travel;
+                ExitSide=Side*FMath::Sign(Side|(Pivot-NearFace));
+            }
+            const double CrossToSafety=(NearFace-PriorEye)|ExitSide;
+            const bool SweptByCoach=Passing&&Panels.ContainsByPredicate([&](const FPanel& Panel) {
+                return Panel.Surface==Screen.GetComponent()&&Panel.Moving&&
+                    Panel.Box.ComputeSquaredDistanceToPoint(Panel.Future.InverseTransformPosition(PriorEye))
+                        <=FMath::Square(Probe.GetSphereRadius());
+            });
+            const bool CrossingLane=CrossToSafety>R||SweptByCoach;
             const bool LosingSubject=L!=-DBL_MAX&&
                 World->LineTraceTestByChannel(PriorEye,Root,ECC_Visibility,Query);
             // A falling edge can hide the shoulders before crossing the
@@ -3007,14 +3024,16 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 // losing the hit. Spare stride room cannot buy it back.
                 const double Allowance=RecoverStride||TightFlight?MaxSlew:2.6*R;
                 const double Reserve=SpendStride?FMath::Min(40.*Clip,40.*Crop+Allowance):40.*Clip;
-                const double CropCost=Passing?40.*(FMath::Max(.0,FMath::Abs(D.Y)-(HalfGate(D)-.03)*D.X)+
+                // The coach can spend the stride reserve, but trimming
+                // the live pose to get closer to the bumper hides landing.
+                const double CropCost=Passing?40.*FMath::Max(CrossingLane?0.:Crop,
+                    FMath::Max(.0,FMath::Abs(D.Y)-(HalfGate(D)-.03)*D.X)+
                     FMath::Max(.0,FMath::Abs(D.Z)-.37*D.X))+.65*Clip:Reserve;
                 // Until the boom clears the nose, closing straight along
                 // the obscured ray keeps the player hidden. Approach
                 // the outer tangent, then come in along the near side.
-                double Nose=0.;
-                if(Passing&&Foreground>0.&&World->LineTraceTestByChannel(Clear,Root,ECC_Visibility,Query))
-                    Nose=9.*FMath::Max(.0,.73*D.X-FMath::Abs(D.Y));
+                const bool Screened=Passing&&World->LineTraceTestByChannel(Clear,Root,ECC_Visibility,Query);
+                const double Nose=Screened&&Foreground>0.?9.*FMath::Max(.0,.73*D.X-FMath::Abs(D.Y)):0.;
                 const double Cost=Nose+V::Distance(Clear,Target)*((Passing||PassShoulder)?8.:1.)+1.65*Heel*R+3.*LostArc+
                     14.*FMath::Max(.0,V::Distance(Clear,PriorEye)-MaxSlew)+CropCost+40.*PairLoss+Masked*R*(Passing?.17:1.);
                 if(KeepClear&&(Masked>0.||Clip>0.||V::Distance(Clear,PriorEye)>MaxSlew+.01)) return;
@@ -3052,13 +3071,28 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
                 if(Sleeve&&!RecoverCore&&!Obstructed&&Foreground==0.&&Clip==0.&&
                     !SleeveLanes.ContainsByPredicate([&](const auto& Old){return Old.Eye.Equals(Clear,.01);}))
                     SleeveLanes.Add({Clear,Cost,Masked});
-                if(Cost<Error) {
+                // Clear the whole torso before spending the last step
+                // on a foot. Retreating to fit a toe can trap the eye
+                // behind the advancing bonnet.
+                int Pass=0;
+                if(Passing&&!Screened&&!Obstructed&&Crop<=.5*R)
+                    Pass=(Foreground==0.?3:1)+int(Crop<=0.);
+                if(CrossingLane) {
+                    const double LaneStep=(Clear-PriorEye)|ExitSide;
+                    // During an imminent sweep keep gaining clearance,
+                    // even if a closer step briefly crops a planted foot.
+                    const double Needed=SweptByCoach?FMath::Min(MaxSlew,CrossToSafety):Advance|ExitSide;
+                    Pass=(!Screened&&!Obstructed?2:0)+int(LaneStep>=Needed-.01);
+                }
+                if(Pass!=BestPass?Pass>BestPass:Cost<Error) {
+                    BestPass=Pass;
                     Goal=Clear;Error=Cost;CentreBlocked=Masked>0.||LostArc>R*.12;
                     HeelBlocked=Heel>0.;Cropped=Crop>0.;
                 }
             };
             ResolveStep(Target);
             ResolveStep(PriorEye+Advance);
+            if(CrossingLane) ResolveStep(PriorEye+ExitSide*MaxSlew);
             if(FramePair&&RivalCrop(PriorEye,FrameRims)>0.) {
                 // Extend the current line to the player. A vertical lift
                 // can hit the canopy, while this sweep keeps the player

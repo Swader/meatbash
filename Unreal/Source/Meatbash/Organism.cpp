@@ -3612,7 +3612,11 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             // A fully extended braking leg can begin outside the normal
             // return arc. Retain only its previous reach along that ray.
             // The joint stop below still enforces the real limit.
-            if(CatchingPad[i]&&Settling&&StepDuration>FCreature::FPad::Duration(i)&&
+            // The landing spring can settle before the hind foot has
+            // finished its booked return. Preserve that reach while
+            // crossing the old print, even after the pelvis has risen.
+            const bool ReturningHeel=Plantar&&!G.Preload&&!Clinging;
+            if(CatchingPad[i]&&(Settling||ReturningHeel)&&StepDuration>FCreature::FPad::Duration(i)&&
                (Along|Hold.CatchShift)<0.) {
                 const double CarriedReach=(LastAnkle+CoreTravel-RestFoot)|Along.GetSafeNormal();
                 LongReturn=CarriedReach>Reach;
@@ -12740,7 +12744,7 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
         const float Start=G.Preload;
         G.Preload=G.NextPreload(Dt,Local&&Strand.Climbing?Tune.WallStroke:0.f);
         const bool Released=G.Preload>=FCreature::ThrustEnd;
-        double TakeoffSpeed=(Vault?1090.:G.UsesPads()?769.:485.)*Tune.Jump;
+        double TakeoffSpeed=G.JumpSpeed(Tune.Jump);
         // The crouched torso stores one stroke of work. During a run
         // the supporting diagonal carries it. Redistribute the remaining
         // impulse at each step, never a departed foot's past impulse.

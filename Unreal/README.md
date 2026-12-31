@@ -67,7 +67,7 @@ Press **Escape**, then **M** for [tuning](TUNING.md). Use Page Up and Page Down 
 * **Movement** includes **Braking crouch**, which controls how far the legs compress in a stop or turn.
 * **Weather and light** controls **Street wind**, **Wind direction**, **Gust strength** and **Daylight exposure blend**. Set wind speed to zero for still air.
 
-From `Unreal`, use `pwsh -File Tools/Run.ps1 Masonry` or `pwsh -File Tools/Run.ps1 Sidewalk` to record the corresponding route with the editor.
+From `Unreal`, use `pwsh -File Tools/Run.ps1 Masonry` or `pwsh -File Tools/Run.ps1 Sidewalk` to record the corresponding route with the editor. Add `-Orbit` to `Masonry` to test the normal mouse camera and its sight ray. The default uses the directed camera (X). The approach and button timing still come from the replay. A different sight ray can change what the strike hits.
 
 ## Earlier Playtest package
 

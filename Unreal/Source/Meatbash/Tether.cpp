@@ -1318,8 +1318,7 @@ void FStreet::Tendril(const FInputFrame& I,float Dt)
     if(Bearing&&Player.Preload>0.f&&StrokeWork>0.&&Crest<.72) {
         const double Side=DriveSide;
         const double Strength=FMath::Min(1.,.63+.21*Bearing);
-        const double LaunchSpeed=(Player.Form==2?1090.:Player.UsesPads()?769.:485.)*
-            Tune.Jump*Strength*FMath::Min(1.,Player.Mass/Kg);
+        const double LaunchSpeed=Player.JumpSpeed(Tune.Jump)*Strength*FMath::Min(1.,Player.Mass/Kg);
         double Sum=0.;
         double Drive[6]{};
         // The hands start the push. As soon as a rear foot drives,

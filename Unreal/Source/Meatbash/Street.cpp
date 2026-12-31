@@ -105,7 +105,7 @@ void AStreetPawn::BeginPlay()
     S.ControlRun=FParse::Param(FCommandLine::Get(),TEXT("StreetControls"));
     // A recorded fight can use the normal mouse camera. The two
     // views share the same inputs, impact checks and save isolation.
-    const bool FreeCamera=(S.Breach||S.CoverRun||S.Demolition||S.CounterRun)&&FParse::Param(FCommandLine::Get(),TEXT("StreetOrbit"));
+    const bool FreeCamera=(S.Breach||S.CoverRun||S.Demolition||S.CounterRun||S.MasonryRun)&&FParse::Param(FCommandLine::Get(),TEXT("StreetOrbit"));
     S.Directed=S.Demo||(S.Review&&!S.TitanRun&&!FreeCamera)||S.ProfileRun||S.Trial;
     S.ReadOnly=S.Directed||S.Review||S.ControlRun;
     auto* Mode=GetWorld()->GetAuthGameMode();

@@ -540,6 +540,7 @@ struct FCreature
         return FMath::CubicInterp(0.,.61,1.,0.,U);
     }
     double RunSpeed() const { return Form==1?550.:Form==2?1160.:990.; }
+    double JumpSpeed(double Scale) const { return (Form==2?1090.:UsesPads()?769.:485.)*Scale; }
     double DriveSpeedLimit() const { return RunSpeed()*(Feeding?.27:Stun>0?.06:1.); }
     static constexpr double DriveResponse=4.3;
     static double GatherFor(double Effort) { return FMath::SmoothStep(.05,.85,Effort); }

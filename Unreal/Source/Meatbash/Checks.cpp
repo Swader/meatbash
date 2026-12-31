@@ -4058,6 +4058,61 @@ void FStreet::Verify(bool Write)
             UE_LOG(LogTemp,Display,TEXT("Mortar notches %d across twelve strikes"),Steps);
             Require(Closed&&Steps>0,TEXT("Breaking courses at the lip conserves wall area and mass across the measured joints"));
         }
+        // The 100 kg jumper struck the central loft2 pier at 7.666 s.
+        // Move only the contact on the same paid plug. The opposite
+        // side keeps more of its head joints under either loading.
+        auto CheckHeadPressure=[&]() {
+            FPart Bay;
+            Bay.Kind=FPart::Wall;
+            Bay.Finish=TEXT("loft2");
+            Bay.Angle=Rot(0.,-90.,0.);
+            Bay.Center=V(1710.,852.,419.+940./6.);
+            Bay.Size=V(44.,1670.,940./3.);
+            Bay.Outline={{0,0},{1,0},{1,1},{0,1}};
+            Bay.UV=FLinearColor(1.f,1.f/6.f,0.f,5.f/6.f);
+            const V Mark(1701.47,830.,532.41),Across=Up^Bay.Angle.Vector();
+            auto FrameCells=Bay.WindowFrame();
+            auto* Loaded=FrameCells.FindByPredicate([&](const FPart& Cell){return Cell.ClosestOnPrism(Mark).Equals(Mark,.01);});
+            if(!Loaded||FMath::Abs(Loaded->Kilograms()-2518.19)>.1) return false;
+            Loaded->Kind=FPart::Wall;
+            FRandomStream DrillPattern(1);
+            const FStreetTuning Settings{};
+            const double Width=FMath::Sqrt(11400.5/(PI*Bay.Size.X*Settings.BrickBonds));
+            const auto Cut=Loaded->PunchBrick(Mark,Width,DrillPattern);
+            if(Cut.IsEmpty()||Cut[0].Kind!=FPart::Loose) return false;
+            const auto& Core=Cut[0];
+            const double Arrest=1510.*767.48/(767.48+100.);
+            double Opened[3][2]={};
+            for(int Side:{-1,0,1}) {
+                const V Patch=Mark+Across*(Side*.27*Core.Size.Y);
+                if(!Core.ClosestOnPrism(Patch).Equals(Patch,.01)) return false;
+                FRandomStream Pattern(2530);
+                const auto Stones=Core.CrushWall(Patch,Arrest,Settings,Pattern);
+                double Kg=0.,Area=0.,Run=0.;
+                for(int i=0;i<Stones.Num();++i) {
+                    const auto& Stone=Stones[i];
+                    Kg+=Stone.Kilograms();
+                    if(Stone.Facing.IsEmpty()) continue;
+                    Area+=Stone.Area();
+                    Run+=Stone.Area()*Stone.Size.Y;
+                    const V Local=Bay.Angle.UnrotateVector(Stone.Center-Bay.Center);
+                    if(Stone.Facing!=Bay.Finish||FMath::Abs(Stone.UV.B+.5*Stone.UV.R-.5-Local.Y/1670.)>.00001||
+                       FMath::Abs(Stone.UV.A+.5*Stone.UV.G-(1.-(Stone.Center.Z-419.)/1880.))>.00001) return false;
+                    for(int j=0;j<i;++j) if(Stones[j].Facing==Stone.Facing) {
+                        TPair<V,V> Ends;
+                        V Joint=Mark;
+                        const double Span=FPart::SharedCut(Stone,Stones[j],0.,Joint,&Ends);
+                        if(Span>.001&&FMath::Abs((Ends.Key-Ends.Value)|Across)<.001)
+                            Opened[Side+1][((Joint-Mark)|Across)>0.?1:0]+=Span;
+                    }
+                }
+                if(FMath::Abs(Kg-Core.Kilograms())>.01||FMath::Abs(Area-Core.Area())>.01) return false;
+                UE_LOG(LogTemp,Display,TEXT("Fired face %d head cm %.3f %.3f mean run %.3f"),
+                    Side,Opened[Side+1][0],Opened[Side+1][1],Run/Area);
+            }
+            return Opened[0][0]>Opened[2][0]+.01&&Opened[2][1]>Opened[0][1]+.01;
+        };
+        Require(CheckHeadPressure(),TEXT("The same frontal blow opens more mortar on the loaded side of a loft face"));
         FRandomStream Drill(1339);
         auto HolePieces=Pier.PunchPlate(Pier.Center,35.,Drill);
         double Length=0,Released=0;
@@ -20691,6 +20746,72 @@ void FStreet::Verify(bool Write)
                     if(Member) Member->DestroyComponent();
                 CoastPair.Body->DestroyComponent();
             }
+            // Same paid release as Landing peel. Both runs arrive at
+            // the first free stroke with the same booked road print.
+            // Vary only the residual compression supplied to Animate.
+            for(int TrailHz:{24,60}) {
+                const float TrailDt=1.f/TrailHz;
+                V TrailPrint[2]{V::ZeroVector,V::ZeroVector},TrailGoal[2]{V::ZeroVector,V::ZeroVector},TrailToe[2]{V::ZeroVector,V::ZeroVector};
+                double TrailReach[2]{},TrailForce[2]{};
+                bool TrailReady=true;
+                for(int TrailLane=0;TrailLane<2;++TrailLane) {
+                    FCreature TrailRunner;
+                    TrailRunner.Mass=100.f;
+                    const double TrailSize=TrailRunner.FreeRadius();
+                    Spawn(TrailRunner,DeckTop+Up*(1.035*TrailSize),0);
+                    Animate(TrailRunner,TrailDt);
+                    TrailRunner.LandingLoad=.37f;
+                    TrailRunner.Balance(.3f);
+                    TrailRunner.LandingLoad=0.f;
+                    TrailRunner.Balance(.11f);
+                    const V TrailSpeed=TrailRunner.Facing*(4.9*TrailSize);
+                    for(int Leg:{0,3}) {
+                        auto& TrailCatch=TrailRunner.Pads[Leg];
+                        TrailCatch.Release=TrailRunner.Feet[6+Leg];
+                        TrailCatch.CatchShift=TrailRunner.Facing*(1.8*TrailSize);
+                        TrailCatch.StartStep(Leg,Tune.Gravity);
+                    }
+                    Animate(TrailRunner,TrailDt);
+                    const auto& TrailHeel=TrailRunner.Pads[2];
+                    for(int TrailBeat=0;TrailBeat<TrailHz/2;++TrailBeat) {
+                        TrailRunner.LastSpeed=TrailSpeed;
+                        TrailRunner.Body->SetPhysicsLinearVelocity(TrailSpeed);
+                        TrailRunner.Body->SetWorldLocation(TrailRunner.Pos()+TrailSpeed*TrailDt,false,nullptr,ETeleportType::TeleportPhysics);
+                        Move(TrailRunner,{},TrailDt);
+                        if(TrailForce[TrailLane]>0.) {
+                            TrailRunner.LandingBend=TrailLane?.0251:.0249;
+                            Animate(TrailRunner,TrailDt,TrailDt);
+                            TrailToe[TrailLane]=TrailRunner.Feet[8];
+                            TrailReady&=!TrailHeel.Support.IsValid()&&!(TrailRunner.SupportMask&(1<<8))&&
+                                FMath::Abs(TrailHeel.StepTime+TrailDt-TrailHeel.StepSpan)<1.e-5&&
+                                ((TrailToe[TrailLane]-TrailPrint[TrailLane])|TrailSpeed)>0.;
+                            break;
+                        }
+                        double TrailLoad=0.;
+                        for(const auto& Leg:TrailRunner.Plants)
+                            if(Leg.Index==8&&Leg.Floor.Get()==BearingDeck) TrailLoad=Leg.NormalForce;
+                        Animate(TrailRunner,TrailDt);
+                        if(TrailLoad<=0.||TrailHeel.Support.IsValid()||TrailHeel.StepTime!=TrailHeel.StepSpan||
+                           TrailHeel.StepSpan<=FCreature::FPad::Duration(2)||TrailHeel.CatchShift.IsZero()) continue;
+                        TrailForce[TrailLane]=.01*TrailLoad;
+                        TrailPrint[TrailLane]=TrailRunner.Feet[8];
+                        TrailGoal[TrailLane]=TrailHeel.Release+TrailHeel.CatchShift;
+                        const V TrailHome=TrailRunner.Hide->GetComponentTransform().TransformPosition(LoadScan(TrailRunner.Anatomy)[0].Pads[2]);
+                        TrailReach[TrailLane]=((TrailHome-TrailPrint[TrailLane])|TrailHeel.CatchShift.GetSafeNormal())-.756*TrailSize;
+                        TrailReady&=TrailPrint[TrailLane].Equals(TrailHeel.Release,.01)&&TrailReach[TrailLane]>0.;
+                    }
+                    TrailReady&=TrailForce[TrailLane]>0.&&!TrailToe[TrailLane].IsZero();
+                    for(auto* Member:{TrailRunner.Hide,TrailRunner.Legs,TrailRunner.Ribbons,TrailRunner.Tendon,TrailRunner.Fibres})
+                        if(Member) Member->DestroyComponent();
+                    TrailRunner.Body->DestroyComponent();
+                }
+                const double TrailGap=V::Distance(TrailToe[0],TrailToe[1]);
+                UE_LOG(LogTemp,Display,TEXT("Trailing step %d ready %d load %.2f/%.2f N outside %.3f/%.3f travel %.3f/%.3f gap %.4f cm"),
+                    TrailHz,int(TrailReady),TrailForce[0],TrailForce[1],TrailReach[0],TrailReach[1],
+                    V::Dist2D(TrailPrint[0],TrailToe[0]),V::Dist2D(TrailPrint[1],TrailToe[1]),TrailGap);
+                Require(TrailReady&&TrailPrint[0].Equals(TrailPrint[1],.01)&&TrailGoal[0].Equals(TrailGoal[1],.01)&&TrailGap<.1,
+                    TEXT("The first free heel stroke stays continuous as the braking spring settles past the old stance threshold"));
+            }
             // Pivot about one planted palm on a real tread until the other
             // palm leaves it. A similar swing has the same height in limb
             // lengths and the same peak speed in units of sqrt(g*length).
@@ -29760,6 +29881,101 @@ void FStreet::Verify(bool Write)
                                 TEXT("An ankle tangent outside a fixed column cannot pull a free heel beyond its paid stroke"));
                             Remove(PierObject);
                         }
+                        // Bring a stretched print back parallel to a long concrete face.
+                        // The ankle sees +X. Its free heel is still beyond the +Y end.
+                        constexpr int PrintA=4267,PrintB=4266;
+                        const float PrintRadius=HookWalker.Body->GetUnscaledSphereRadius();
+                        HookWalker.Body->SetSphereRadius(.41f*HookWalker.FreeRadius());
+                        const double PrintBudget=HookWalker.PadSpeedLimit()/24.;
+                        FPart PrintPier=PierSample;
+                        PrintPier.Size.Y=340.;
+                        PrintPier.Center=HookAnkle-PrintPier.Angle.RotateVector(V(31.,-166.,-150.));
+                        const FTransform PrintBasis(PrintPier.Angle,PrintPier.Center);
+                        const auto PrintLocal=HookFrame.GetRelativeTransform(PrintBasis);
+                        const FQuat PrintTurn=FQuat::FindBetweenNormals((HookSkin.P[PrintA]-PierPivot).GetSafeNormal(),
+                            PrintLocal.InverseTransformVectorNoScale(V::ForwardVector));
+                        const FTransform PrintJoint(PrintTurn,HookJoint.TransformPositionNoScale(PierPivot)-PrintTurn.RotateVector(PierPivot));
+                        auto PrintAim=[&](int Id) {return PrintLocal.TransformPosition(PrintJoint.TransformPositionNoScale(HookSkin.P[Id]));};
+                        const V PrintSpan=PrintAim(PrintB)-PrintAim(PrintA);
+                        const double PrintEnd=PrintPier.Size.Y*.5;
+                        for(bool PrintLoose:{false,true}) for(bool PrintHit:{false,true}) {
+                            const V PrintOrigin(18.,PrintEnd+(PrintHit?.5*PrintBudget:PrintBudget+1.),-154.);
+                            auto PrintFoot=MakeUnique<FCreature>(HookWalker);
+                            PrintFoot->Squeeze=1.f;
+                            PrintFoot->Pads[0].Joint=PrintJoint;
+                            for(int Id=0;Id<HookSkin.P.Num();++Id) if(HookSkin.Bones[Id].R==3) {
+                                const double PrintShare=HookSkin.PadInfluence(Id,false);
+                                const V PrintOffset=PrintAim(Id)-PrintAim(PrintA);
+                                const double Mix=FMath::Clamp((PrintOffset|PrintSpan)/PrintSpan.SizeSquared(),0.,1.);
+                                V From=PrintOrigin+PrintOffset+(Up*24.71-PrintSpan)*Mix;
+                                From.Y=FMath::Max(From.Y,PrintOrigin.Y);
+                                PierPrior->Pose[Id]=FMath::Lerp(HookWalker.Pose[Id],PrintLocal.InverseTransformPosition(From),PrintShare);
+                                PrintFoot->Pose[Id]=FMath::Lerp(HookWalker.Pose[Id],PrintJoint.TransformPositionNoScale(HookSkin.P[Id]),PrintShare);
+                            }
+                            PierPrior->PublishSkin(HookSkin);
+                            TGuardValue<int> PrintClock(Frame,Frame+1);
+                            PrintPier.Kind=PrintLoose?FPart::Loose:FPart::Pier;
+                            if(PrintLoose) PrintPier.Outline={{0,0},{1,0},{1,1},{0,1}};
+                            auto* PrintBody=Add(PrintPier);
+                            bool PrintHistory=!PrintBody->IsSimulatingPhysics()&&!RigidReceivers.Contains(PrintBody);
+                            if(PrintLoose) {
+                                auto& PrintTrack=RigidReceivers.FindChecked(PrintBody);
+                                auto ReadPrint=[&](int AtStep) {
+                                    FPhysicsCommand::ExecuteRead(PrintBody->BodyInstance.GetPhysicsActor(),[&](const FPhysicsActorHandle&) {
+                                        PrintTrack.ReadLocked(PrintBody->BodyInstance,AtStep);
+                                    });
+                                };
+                                const V Advance=PrintBasis.TransformVectorNoScale(V(0.,.5,0.));
+                                PrintBody->SetWorldLocation(PrintPier.Center-Advance,false,nullptr,ETeleportType::TeleportPhysics);
+                                ReadPrint(Frame-1);
+                                PrintBody->SetWorldLocation(PrintPier.Center,false,nullptr,ETeleportType::TeleportPhysics);
+                                ReadPrint(Frame);
+                                PrintHistory=PrintTrack.Continuous&&(PrintTrack.End.GetLocation()-PrintTrack.Start.GetLocation()).Equals(Advance,.01);
+                            }
+                            auto PrintPoint=[&](const FCreature& Rig,int Id) {return PrintLocal.TransformPosition(Rig.Pose[Id]);};
+                            const V BeforeA=PrintPoint(*PierPrior,PrintA),BeforeB=PrintPoint(*PierPrior,PrintB);
+                            bool PrintPath=true;
+                            // Each triangle incident on either weld starts beyond the same cap.
+                            for(int Id:{PrintA,PrintB}) for(int PrintFan=HookSkin.Fan[Id].X;PrintFan<HookSkin.Fan[Id].Y;++PrintFan) {
+                                const int First=3*HookSkin.Adjacent[PrintFan];
+                                if(First>=HookSkin.Index.Num()) continue;
+                                for(int j=0;j<3;++j) PrintPath&=PrintPoint(*PierPrior,HookSkin.Index[First+j]).Y>PrintEnd+
+                                    (PrintHit?0.:PrintBudget);
+                            }
+                            int PrintHulls=0;
+                            VisitContactHulls(PrintBody->BodyInstance,[&](const auto& Hull,const FTransform& Basis,const FBox&) {
+                                ++PrintHulls;
+                                Chaos::FVec3 Cap;
+                                for(int Id:{PrintA,PrintB}) {
+                                    const V From=PrintPoint(*PierPrior,Id);
+                                    const V Goal=PrintAim(Id);
+                                    const V Paid=From+(Goal-From).GetClampedToMaxSize(PrintBudget);
+                                    const double Gap=Hull.PhiWithNormal(Basis.InverseTransformPosition(PrintBasis.TransformPosition(Paid)),Cap);
+                                    PrintPath&=HookSkin.PadInfluence(Id,false)==1.&&From.Y>PrintEnd&&V::Dist(Goal,From)>330.&&
+                                        (PrintHit?Gap< -2.:Gap>.9)&&FMath::Abs(Paid.Y-PrintEnd-Gap)<.05;
+                                }
+                            });
+                            Require(PrintHistory&&PrintHulls==1&&PrintPath&&PrintFoot->SkinStep+1==Frame&&
+                                !PrintFoot->Pads[0].Support.IsValid()&&FMath::Abs(V::Dist(BeforeA,BeforeB)-24.71)<.01,
+                                TEXT("The first free stroke misses or strikes the cooked end, clear of the long face"));
+                            PrintFoot->Deform(HookSkin,*this,1.f/24,&HookFrame,{},PierJoints);
+                            const V AfterA=PrintPoint(*PrintFoot,PrintA),AfterB=PrintPoint(*PrintFoot,PrintB);
+                            const double PrintPeak=FMath::Max(V::Dist(AfterA,BeforeA),V::Dist(AfterB,BeforeB));
+                            UE_LOG(LogTemp,Display,TEXT("Print seat loose %d hit %d slide draw %.3f budget %.3f span %.3f gap %.3f"),
+                                int(PrintLoose),int(PrintHit),PrintPeak,PrintBudget,V::Dist(AfterA,AfterB),FMath::Min(AfterA.Y,AfterB.Y)-PrintEnd);
+                            bool PrintSafe=PrintFoot->SkinStep==Frame;
+                            for(int Id:{PrintA,PrintB}) {
+                                const V To=PrintPoint(*PrintFoot,Id);
+                                PrintSafe&=To.Y>PrintEnd&&(PrintHit||To.Y<PrintOrigin.Y-FSkinPlane::Clearance);
+                                for(int Copy=HookSkin.NextCopy[Id];Copy!=Id;Copy=HookSkin.NextCopy[Copy])
+                                    PrintSafe&=PrintPoint(*PrintFoot,Copy).Equals(To,.001);
+                            }
+                            Require(PrintSafe&&PrintPeak<=PrintBudget+FSkinPlane::Clearance,
+                                TEXT("Both returning welds stay beyond the cement end within one free stroke"));
+                            RigidReceivers.Remove(PrintBody);
+                            Remove(PrintBody);
+                        }
+                        HookWalker.Body->SetSphereRadius(PrintRadius);
                         HookWalker.PublishSkin(HookSkin);
                         Require(Random.GetCurrentSeed()==PierSeed&&Scatter.GetCurrentSeed()==PierDust,
                             TEXT("The fixed column trials preserve both random streams"));
@@ -49782,6 +49998,71 @@ void FStreet::Verify(bool Write)
                         Hertz,FlankSide,int(CurbClear),CurbRoom,CurbTravel);
                     Require(CurbClear&&CurbRoom>=0.&&CurbTravel<=StreetLens::OrbitStep(88.,1./Hertz)+.01,
                         TEXT("The compressed free boom keeps the core in view beside a coach without cutting beneath the player"));
+                }
+                // Market landing, 199 -> 200. Keep the four ankles and the last
+                // point on the road inferred from left U=-.0187 and 31.14 cm
+                // of crop at the observed short eye (bottom V=.9992 vs .9998).
+                const TArray<V> LandingPose{V(92.31,21.02,-90.94),V(-11.11,95.38,-65.75),
+                    V(21.27,-87.45,-76.61),V(-92.98,2.09,-91.76),V(29.18,-98.68,-96.49)};
+                CabRoad->SetWorldLocation(TruckHead-Up*106.49);
+                RumpSkin->SetWorldLocation(TruckHead);
+                RumpSkin->CreateMeshSection(0,LandingPose,{0,1,2,1,3,2,2,3,4},{},{},{},{},false);
+                const float CabBeat=1.f/24;
+                const double CabBudget=StreetLens::OrbitStep(88.,CabBeat);
+                const V CabOld=TruckHead+V(-387.07,-196.26,-32.95),CabShift(1.69,-3.64,-.04);
+                const Rot CabLast(15.740,55.373,0.),CabTurn(29.,55.941,0.),CabNext(15.783,CabTurn.Yaw,0.);
+                const V CabCarry=TruckHead+CabNext.RotateVector(CabLast.UnrotateVector(CabOld+CabShift-TruckHead));
+                const V CabWide=CabCarry-(Up^Dir(CabTurn.Vector()))*CabBudget;
+                const V CabShort=TruckHead+V(-349.84,-180.26,-24.66);
+                auto CabMarginAt=[&](V At,Rot Bearing) {
+                    const V Local=Bearing.UnrotateVector(TruckHead-At);
+                    const double Gate=.917*FMath::Tan(FMath::DegreesToRadians(StreetLens::OrbitFOV(Local,88.)*.5));
+                    double Room=DBL_MAX;
+                    for(V Point:LandingPose) {
+                        const V Spot=Local+Bearing.UnrotateVector(Point);
+                        Room=FMath::Min3(Room,Spot.X*Gate-FMath::Abs(Spot.Y),Spot.X*Gate/StreetLens::Aspect-FMath::Abs(Spot.Z));
+                    }
+                    return Room;
+                };
+                auto CabChord=[&](V At) {
+                    FHitResult Stop;
+                    return !InCoach(At)&&!World->SweepSingleByChannel(Stop,CabOld,At,FQuat::Identity,ECC_Camera,CabProbe,CabCheck)&&
+                        V::Dist(At,CabCarry)<=CabBudget+.02&&FMath::PointDistToSegment(TruckHead,CabOld,At)>=88.;
+                };
+                auto CabCore=[&](V At) {return !World->LineTraceTestByChannel(At,TruckHead,ECC_Visibility,CabCheck);};
+                for(bool CabClosed:{false,true}) {
+                    // Same near face and speed. Only the leading end crosses
+                    // the wide centre ray. Both lens chords remain possible.
+                    const V CabCentre=TruckHead+V(490.-(CabClosed?260.:144.),-149.-158.91,67.27);
+                    const V CabSpeedNow(-536.28,-16.50,0.),CabHalf(490.,149.,155.);
+                    VanPanel->SetWorldLocation(CabCentre,false,nullptr,ETeleportType::TeleportPhysics);
+                    VanPanel->SetPhysicsLinearVelocity(CabSpeedNow);
+                    auto& CabTrack=TruckRig->RigidReceivers.FindChecked(VanPanel);
+                    TGuardValue<FReceiverPose> CabRestore(CabTrack,FReceiverPose{});
+                    CabTrack.Start=FTransform(CabCentre-CabSpeedNow*CabBeat);
+                    CabTrack.End=FTransform(CabCentre);
+                    CabTrack.Local=FBox(-CabHalf,CabHalf);
+                    CabTrack.Continuous=true;
+                    CabTrack.Step=TruckRig->Frame;
+                    TruckRig->View=CabTurn;
+                    TruckRig->Lens=CabLast;
+                    TruckRig->OrbitTrim=CabTurn.Pitch-CabLast.Pitch;
+                    TruckRig->Camera=CabOld;
+                    TruckRig->ArmFraction=.42339;
+                    FHitResult CabTouch;
+                    const bool HitBus=World->SweepSingleByChannel(CabTouch,StreetLens::Shoulder(TruckHead,88.),
+                        TruckHead+V(-346.22,-348.72,-74.13),FQuat::Identity,ECC_Camera,CabProbe,CabCheck)&&CabTouch.GetComponent()==VanPanel;
+                    Require(HitBus&&CabChord(CabWide)&&CabChord(CabShort)&&CabCore(CabOld)&&CabCore(CabShort)&&
+                        CabCore(CabWide)!=CabClosed&&CabMarginAt(CabWide,CabNext)>0.&&CabMarginAt(CabShort,CabNext)<0.,
+                        TEXT("Only the longer nose screens the swept full-pose view of the landing"));
+                    TruckRig->OrbitCamera(CabBeat,552.,CabShift);
+                    const V CabResult=TruckRig->Camera;
+                    const double CabRoomNow=CabMarginAt(CabResult,TruckRig->Lens);
+                    UE_LOG(LogTemp,Display,TEXT("Cab return closed %d core %d room %.2f step %.2f tilt %.3f"),
+                        int(CabClosed),int(CabCore(CabResult)),CabRoomNow,V::Dist(CabResult,CabCarry),TruckRig->Lens.Pitch);
+                    Require(CabChord(CabResult)&&CabCore(CabResult)&&TruckRig->View.Equals(CabTurn,.001)&&
+                        TruckRig->Lens.Equals(CabNext,.01)&&(CabClosed||CabRoomNow>=0.),
+                        TEXT("A passing coach keeps the open landing in frame without buying margin behind steel or steering the mouse"));
                 }
                 CabRoad->DestroyComponent();
             }
