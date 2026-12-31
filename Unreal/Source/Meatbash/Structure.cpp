@@ -906,7 +906,7 @@ static bool BedsOverlap(const FPart& Upper,const FPart& Lower)
     return false;
 }
 
-// A resolved body must reach both beds. Only members of the same
+// A window web must reach both beds. Only members of the same
 // bonded frame can supply different ends of that load path.
 static bool WindowBearing(const FPart& First,const FStreet::FBrickJoint* Frame,
     const FTransform& Pose,double Below,double Above,TArray<FPart>* Heads=nullptr)
@@ -925,7 +925,11 @@ static bool WindowBearing(const FPart& First,const FStreet::FBrickJoint* Frame,
             const V Rest=Seat.TransformPosition(Point);
             const V Current=Pose.TransformPosition(Point);
             const V Gap=Rest-Current;
-            return FMath::Abs(Rest.Z-Height)<42.&&FMath::Abs(Current.Z-Height)<42.&&
+            // The bed of an authored bay can slope across its width.
+            // Test the span against the storey, then measure slip from
+            // that bed. Do not spend its initial slope as extra travel.
+            const double Target=Cell.HasWindows()?Rest.Z:Height;
+            return FMath::Abs(Rest.Z-Height)<42.&&FMath::Abs(Current.Z-Target)<42.&&
                 Gap.Z<42.&&Gap.Size2D()<55.;
         };
         Sill|=Touches(Toe,Below);
@@ -997,7 +1001,9 @@ void FStreet::FailureFront()
             if(!Piece.BearingKnown||Storey(Piece)!=Lowest-1||Piece.Size.Z<80||Piece.Deck()||Piece.Glazing()) continue;
             const V Gap=Piece.Center-M->GetComponentLocation();
             if(Gap.Z<42&&Gap.Size2D()<55&&M->GetPhysicsLinearVelocity().Z>-190&&Piece.Wear<.24) {
-                if(!Piece.Facing.IsEmpty()&&!Piece.Outline.IsEmpty()&&
+                // A racking cut can shear a bay before its panes are
+                // resolved. Neither short half can bridge the storey.
+                if((Piece.HasWindows()||!Piece.Facing.IsEmpty())&&!Piece.Outline.IsEmpty()&&
                    !WindowBearing(Piece,nullptr,M->GetComponentTransform(),Below,Above)) continue;
                 Bearing(M);
                 Bearings.Add(&Piece);

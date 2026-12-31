@@ -1233,6 +1233,70 @@ bool CheckBearingResume(FStreet& Source)
         Valid&=Rig->Parts.Num()==3&&V::Dist2D(Resultant,Deck.Center)<.001&&!OffsetHeld&&CentredHeld;
         for(auto* Member:Seats) Rig->Remove(Member);
         Valid&=Rig->Parts.IsEmpty()&&Rig->Failing.IsEmpty();
+
+        // A diagonal through the web can separate its head from its foot.
+        // Leave only one half at the third seat. Neither half reaches both floors.
+        FPart Rack=Wall;
+        Rack.Kind=FPart::Hanging; Rack.Finish=TEXT("loft1");
+        Rack.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+        FStreetTuning Strong=Rig->Tune;
+        Strong.BrickBend=4.f;
+        bool FoundWeb=false;
+        for(int Repeat=0;Repeat<8&&!FoundWeb;++Repeat) {
+            // Different fracture seeds, same three-storey texture repeat.
+            const V Shift=Up*(940.*Repeat);
+            Rack.Center=Wall.Center+Shift;
+            const auto Cracked=Rack.SplitBays(Rig->Tune,V::RightVector);
+            const auto Intact=Rack.SplitBays(Strong,V::RightVector);
+            if(Cracked.Num()!=Intact.Num()+1) continue;
+            for(int i=0;i<Intact.Num();++i) {
+                const FPart& Web=Intact[i];
+                const FPart& Foot=Cracked[i];
+                const FPart& Head=Cracked.Last();
+                if(Foot.Size.Z>=Rise-60.||Head.Size.Z>=Rise-60.||
+                    !FMath::IsNearlyEqual(Web.Area(),Foot.Area()+Head.Area(),.001)) continue;
+                FoundWeb=true;
+                const double Y=Web.Center.Y-Deck.Center.Y;
+                const double Sign=Y<0.?-1.:1.;
+                Valid&=Web.Size.Y<670.&&Web.GlazedBays==0;
+                Seats.Reset();
+                SeatAt(1.,-500.*Sign);
+                SeatAt(-1.,100.*Sign);
+                // Both full seat boxes miss the line through the load. At
+                // the intact web a positive third reaction closes the triangle.
+                const V SplitLine(600./1716.,Sign,0.);
+                for(auto* Member:Seats) {
+                    const FBox Box=Member->Bounds.GetBox();
+                    Valid&=((Box.GetCenter()-Load)|SplitLine)+(Box.GetExtent()|SplitLine.GetAbs())<0.;
+                }
+                const double Share=200./(500.+Sign*Y);
+                const V Centre=Seats[0]->GetComponentLocation()*(.5-Share)+
+                    Seats[1]->GetComponentLocation()*.5+Web.Center*Share;
+                Valid&=Share>0.&&Share<.5&&V::Dist2D(Centre,Deck.Center)<.001;
+                for(auto* Cell:{&Web,&Foot,&Head}) {
+                    FPart Part=*Cell;
+                    Part.Center-=Shift;
+                    auto* Body=Rig->Add(Part);
+                    Rig->LoseBearing(Body,{});
+                    const FBox Box=Body->Bounds.GetBox();
+                    const double Toe=Box.Min.Z-(Deck.Center.Z-Rise+.5*Deck.Size.Z);
+                    const double Top=Deck.Center.Z-.5*Deck.Size.Z-Box.Max.Z;
+                    const bool Whole=Cell==&Web;
+                    Valid&=Part.HasWindows()&&Part.Facing.IsEmpty()&&!Part.Glazing()&&Part.Size.Z>=80.&&
+                        Body->IsSimulatingPhysics()&&Rig->Parts.Num()==3&&
+                        (Cell==&Foot?Top>42.&&Toe<0.:Cell==&Head?Toe>42.&&Top<0.:Toe<0.&&Top<0.);
+                    const bool Held=StaysUp(Deck);
+                    UE_LOG(LogTemp,Display,TEXT("Racked web whole %d gaps %.2f %.2f held %d"),
+                        int(Whole),Toe,Top,int(Held));
+                    Valid&=Held==Whole;
+                    CheckRing(Whole);
+                    Rig->Remove(Body);
+                }
+                for(auto* Member:Seats) Rig->Remove(Member);
+                break;
+            }
+        }
+        Valid&=FoundWeb&&Rig->Parts.IsEmpty()&&Rig->Failing.IsEmpty();
     }
     return Valid;
 }
