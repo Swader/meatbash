@@ -12,9 +12,15 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 [Play Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) · [Compare Windows 2396](Builds/Continuity2396/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
-Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396, 2430 and 2455 write save format 037. Windows 2477 writes 038, which adds moving brick joints. Windows 2493 writes 03a and keeps connected groups with more than one load path. Keep separate copies if you switch between builds.
+Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396, 2430 and 2455 write save format 037. Windows 2477 writes 038, which adds moving brick joints. Windows 2493 and 2523 write 03a and keep connected groups with more than one load path. Keep separate copies if you switch between builds.
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
+
+### Windows 2523 results
+
+[Windows 2523](Builds/Continuity2523/Windows/Meatbash.exe) is a private test. Use **Escape → M → Masonry → Mortar tension** to change how much tension a brick joint can carry. A [charged punch](Evidence/Living2514/ToeFilmMarker.mp4#t=1.2) turns the large connected section of an editor test wall. See [the loads and measurements](DESTRUCTION.md). The [packaged giant](Evidence/Windows2523/Titan.mp4#t=3.4) now hits the upper wall, but the [market escape](Evidence/Windows2523/FailedEscape.mp4#t=17) failed. One foreleg stretches across the rubble while the player tries to stand. The [shop entry](Evidence/Windows2523/Breach.mp4) also failed three collision checks. Keep [Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) for play.
+
+At 1440 × 810, the [street](Evidence/Windows2523/PackageProfile.log) averaged 35.97 FPS, the [flood](Evidence/Windows2523/PackageSurgeProfile.log) 31.05 and [collapse](Evidence/Windows2523/PackageStress.log) 17.95. All seven package checks and seven earlier saves passed. The filmed gameplay checks are separate.
 
 ### Windows 2493 results
 
