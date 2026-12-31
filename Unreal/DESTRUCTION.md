@@ -21,7 +21,7 @@ At about 149 s the HUD reads 851 pieces and 37 FPS. At 178.4 s it reads 1,307 pi
 
 ## What moves together now
 
-When a cut removes the last bearing under a bare brick wall, [CheckWallSupport](Source/Meatbash/Structure.cpp) walks the remaining shared edges. A connected group of up to 255 unglazed, unfaced prisms with matching thickness and density can leave the wall as one body. Each prism keeps its own convex shape and material coordinates. In a separate test, a 2.5 mm gap between a sill and jamb produces two bodies. [Checkpoints](Source/Meatbash/Checkpoint.cpp) store one pose and motion, the original seat, relative offsets, every material polygon, scars and the wear on every mortar joint. On load the engine rebuilds the shape IDs.
+When a cut removes the last bearing under a bare brick wall, [CheckWallSupport](Source/Meatbash/Structure.cpp) walks the remaining shared edges. A connected group of up to 255 brick prisms with matching thickness, density and facade finish can leave the wall as one body. The glass remains separate. Each prism keeps its own convex shape and material coordinates. In a separate test, a 2.5 mm gap between a sill and jamb produces two bodies. [Checkpoints](Source/Meatbash/Checkpoint.cpp) store one pose and motion, the original seat, relative offsets, every material polygon, scars and the wear on every mortar joint. On load the engine rebuilds the shape IDs.
 
 [CollectContacts](Source/Meatbash/Contacts.cpp) keeps the point, normal impulse and member ID of each contact on the group. [LoadBrickBed](Source/Meatbash/Breakage.cpp) compares each side’s share of the rigid response with the impulses applied to that side. The difference measures how much load crossed the cut. Missing shape IDs cannot justify breaking a bed. Multiply the shared length, thickness, course height, brick bond strength, bending scale and unworn fraction for each crossing. The sum is the work needed to open the cut. A blow can wear down or open one connected cut. Only the remaining work can cut into the freed tip. Surviving groups inherit their own motion about their new mass centres.
 
@@ -31,13 +31,29 @@ In [the editor test](Evidence/Living2476/Write.log), a 200 kg sphere hit the jam
 
 The [four-cell test](Evidence/Living2490/Write.log) strikes a 40 cm square of brickwork from opposite sides and reverses the order of the pieces. One 20 cm joint costs 82.80 J. A 141.09 J load on the two joints at a corner leaves the square intact. A 176.98 J load frees that corner. A 95.17 J load on a fifth piece attached by one bed frees the addition and preserves all four original joints. The [reload check](Evidence/Living2490/Read.log) restores the moving ring with four different wear values and rejects four invalid records.
 
-On the [shop route](Evidence/Living2490/JambNick.log), the fourth strike frees eight prisms with nine joints as one 1,231.75 kg body. It drops just over 3 cm and rests at a 1.37° pitch. A piece can lose its bond and still sit on the rubble. This does not demonstrate a toppling tower. Glazed facades, different wall planes, steel ties, hanging floors and the layered bathroom still need separate work.
+On the [shop route](Evidence/Living2490/JambNick.log), the fourth strike frees eight prisms with nine joints as one 1,231.75 kg body. It drops just over 3 cm and rests at a 1.37° pitch. A piece can lose its bond and still sit on the rubble. This does not demonstrate a toppling tower. The trial leaves different wall planes, steel ties, hanging floors and the layered bathroom open.
 
 The [six-cell editor test](Evidence/Living2495/ToeFilmDrop.mp4#t=1.95) removes one support at frame 52. The 3,225.6 kg top reaches 21.35° at frame 76 and 75.62° at 94. At 95 it is in two groups and by 98 it has split into 11 bodies. [Reversing the cut](Evidence/Living2495/ToeReverse.log) gives 21.34° at 76 and 11 bodies by 108. A [90 cm seat](Evidence/Living2495/ToeBraced.log) holds where the 60 cm seat gave way. All three are isolated mechanical tests. The scripted support removal, rectangular faces, lack of visible shedding in flight and obscured landing keep this below the tower target.
 
 ### When a pier still touches the wall
 
 [HoldsBrickwork](Source/Meatbash/Structure.cpp) takes the mass centre of every polygon above the surviving level joints. If gravity acts outside their span, the overhang turns about the nearest edge. Compare its gravity moment with the integral of the mortar tension times the distance to that edge. Use only the shared length and overlapping thickness. [Mortar tension](TUNING.md) defaults to 0.15 MPa for playtesting. This assumes a rigid section and a uniform tensile capacity. When the bed fails, the remaining support pushes back against the falling wall in Chaos.
+
+### When a window loses its last support
+
+[Watch the street strike](Evidence/Living2530/Masonry.mp4#t=6.9). At 7.67 s the fist strikes the pier and releases 767 of 2,518 kg. The rest of the frame stands. The torn awning moves separately. The camera leaves the opening before we see where the larger pieces land. Astra 6.3 accepted gameplay at 7.5/10 and rejected cinematic realism at 5.5/10. Compare [Niel’s facade at 26–30 s](https://x.com/nieltenghu/status/2137926399197376645), where the departing section stays in view as it turns and sheds material. The street footage does not establish that behaviour.
+
+For a resolved brick reveal, clip the polygon to the slab’s vertical band. Compare the remaining width to the actual edge of the floor across the 2 cm construction gap. A hole rim supplies no support. A second blow to the floor rechecks the affected masonry. In an adjoining unbroken bay, only a finite edge shared with the brick head, sill or jamb supplies a reaction. The window opening supplies none. An intact neighbouring bay still acts as a fixed support. This approximation cannot resolve flex or load redistribution across the full building.
+
+The [mirrored window tests](Evidence/Living2531/Write.log) swap a neighbouring glazed opening for solid brick at identical bounds. A post or solid jamb holds. With only glass, the two upper pieces fall together while the sill stays mounted. Pull the last slab edge under the post and all four remaining pieces fall together. The [checkpoint test](Evidence/Living2529/Read.log) restores all four texture crops and joint wear values from a moving ring. The existing 03A record stores one common facade name. The writer rejects a mixed ring.
+
+After the two upper pieces fall, the sill can still hold the pane. [Removing the slab](Evidence/Living2532/Write.log) used to leave a floating obstacle when the sill dropped and the sash stayed fixed. [The next check](Evidence/Living2534/Write.log) requires both parts to become moving bodies and verifies the mass of the pane. The rail and pane each need an edge on surviving masonry. A bay hidden behind an intact facade contributes only the solid intervals of its window frame.
+
+### When two feet turn away from one another
+
+The combined mass centre can be inside the base while both halves turn outwards. For a single connecting seam, project its slope to the pavement. Weight the two moments about the outer toes by the opposite distances to the intersection. This removes the shared shear force. Compare the result against the tensile moment along the actual seam. After one side breaks away, a strip formerly supported at both ends has only one joint left. Check it again.
+
+The [pier tests](Evidence/Living2529/Write.log) cover both directions and inclined seams. On a 7.5 cm joint with 101.25 N·m capacity, the 60 cm strip stays attached at 50.80 N·m. The 120 cm strip releases at 203.21 N·m. [Before the recheck](Evidence/Living2526/Write.log), both remained in the air.
 
 ### Why a wall can stay up after a joint fails
 

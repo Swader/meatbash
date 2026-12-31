@@ -1,6 +1,11 @@
 #pragma once
 #include "SupportAudit.h"
 
+// A punch and the loss of a nearby support can open different edges
+// on the same mounted prism. Both use the surviving wall geometry.
+void ExposeWallCuts(FStreet& Street,TConstArrayView<FPart> Cuts);
+void DropUnsupportedSign(FStreet& Street,const FPart& Wall);
+
 // Capture the original frame before a tile sinks to the subgrade or
 // a plate is removed. A stale component still identifies its own slot.
 struct FDeckCut {

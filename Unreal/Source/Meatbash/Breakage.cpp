@@ -1698,7 +1698,7 @@ bool FStreet::FBrickJoint::Fits(const FPart& First) const
     auto Whole=[](const FPart& Piece) {
         const auto& Rim=Piece.Outline;
         if(Piece.Kind!=FPart::Loose||Piece.Finish!=TEXT("brick")||Piece.HasWindows()||
-           !Piece.Facing.IsEmpty()||Piece.GlazedBays||Rim.Num()<3||Rim.Num()>256||
+           Piece.GlazedBays||Rim.Num()<3||Rim.Num()>256||
            Piece.Size.ContainsNaN()||Piece.Size.GetMin()<=0.||Piece.Angle.ContainsNaN()||
            Piece.Center.ContainsNaN()||!FMath::IsFinite(Piece.Wear)||
            !FMath::IsFinite(Piece.UV.R)||!FMath::IsFinite(Piece.UV.G)||
@@ -1723,12 +1723,17 @@ bool FStreet::FBrickJoint::Fits(const FPart& First) const
         return Sign!=0.&&Piece.Area()>0.&&FMath::IsFinite(Piece.Kilograms())&&Piece.Kilograms()>.08;
     };
     if(!Whole(First)||Links.IsEmpty()||Links.Num()>254) return false;
+    if(!First.Facing.IsEmpty()) {
+        const auto Name=First.Facing.LeftChop(1);
+        const TCHAR Height=First.Facing[First.Facing.Len()-1];
+        if((Name!=TEXT("loft")&&Name!=TEXT("factory"))||Height<'1'||Height>'8') return false;
+    }
     TArray<int,TInlineAllocator<8>> Group;
     for(int i=0;i<=Links.Num();++i) Group.Add(i);
     for(int i=1;i<=Links.Num();++i) {
         const auto& Link=Links[i-1];
         const auto& Other=Link.Other;
-        if(!Whole(Other)||First.Site!=Other.Site||First.Size.X!=Other.Size.X||
+        if(!Whole(Other)||First.Site!=Other.Site||First.Size.X!=Other.Size.X||First.Facing!=Other.Facing||
            First.BulkDensity!=Other.BulkDensity||!Other.Angle.Equals(First.Angle,.0001)||
            Link.Beds.Num()>i) return false;
         const V Separation=First.Angle.UnrotateVector(Other.Center-First.Center);
@@ -3272,6 +3277,296 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
         Valid&=CheckPierSeat(Side,60.,false);
         Valid&=CheckPierSeat(Side,48.,true);
     }
+    auto PierRoom=[&]() {
+        auto Room=MakeUnique<FStreet>(Pawn);
+        Room->Tune=Tune;
+        Room->Tune.Gravity=980.f;
+        Room->Tune.BedTension=.15f;
+        Room->Tune.BrickBend=1.f;
+        Room->Materials=Materials;
+        Room->RubbleContact=RubbleContact;
+        Room->Player.Body=Player.Body;
+        auto& Shop=Room->Sites.AddDefaulted_GetRef();
+        Shop.Center=Root-Normal*868.;
+        Shop.Open=true;
+        return Room;
+    };
+    auto PierCell=[&](int Side,TArray<FVector2D> Rim) {
+        const FBox2D Bounds(Rim);
+        FPart P=Sill;
+        P.Kind=FPart::Wall;
+        P.Site=0;
+        P.Center=At(Side*Bounds.GetCenter().X,Bounds.GetCenter().Y);
+        P.Size=V(24.,Bounds.GetSize().X,Bounds.GetSize().Y);
+        P.UV=FLinearColor(P.Size.Y/1736.,P.Size.Z/410.,
+            .5+(Side>0?Bounds.Min.X:-Bounds.Max.X)/1736.,1.-Bounds.Max.Y/410.);
+        P.Outline.Reset();
+        for(int j=0;j<Rim.Num();++j) {
+            FVector2D Q=(Rim[Side>0?j:Rim.Num()-1-j]-Bounds.Min)/Bounds.GetSize();
+            if(Side<0) Q.X=1.-Q.X;
+            P.Outline.Add(Q);
+        }
+        return P;
+    };
+    auto PiersStanding=[](const FStreet& Yard,int Count) {
+        if(Yard.Parts.Num()!=Count||!Yard.BrickJoints.IsEmpty()) return false;
+        for(const auto& [Body,Piece]:Yard.Parts) if(Body->IsSimulatingPhysics()) return false;
+        return true;
+    };
+    // Two undercut returns balance about the centre even as each
+    // turns away from the other. The only tie starts at pavement level.
+    auto CheckTwinPier=[&](int FirstSide,double NearFoot,double FarFoot,double Neck,double Run,int Falling) {
+        auto Room=PierRoom();
+        ON_SCOPE_EXIT {
+            TArray<UPrimitiveComponent*> Clear;
+            Room->Parts.GenerateKeyArray(Clear);
+            for(auto* Member:Clear) Room->Remove(Member);
+        };
+        FPart Pier[2],Head[2],Cut[2];
+        UPrimitiveComponent* Removed[2]{};
+        UPrimitiveComponent* Plinth[2]{},*Crown[2]{};
+        double Kg[2]{},Turn[2]{};
+        V Point=Root;
+        for(int i=0;i<2;++i) {
+            const int Side=i?-FirstSide:FirstSide;
+            const double Width=i?FarFoot:NearFoot;
+            Pier[i]=PierCell(Side,{{0.,0.},{Width,0.},{160.,97.5},{32.,97.5},{i?-Run:Run,Neck}});
+            Head[i]=PierCell(Side,{{32.,97.5},{160.,97.5},{160.,410.},{32.,410.}});
+            Cut[i]=PierCell(Side,{{Width,0.},{160.,0.},{160.,97.5}});
+            if(FMath::Abs(FPart::SharedCut(Pier[i],Head[i],0.,Point)-128.)>.001||
+               FPart::SharedCut(Pier[i],Cut[i],0.,Point)<97.5) return false;
+            for(const auto* Part:{&Pier[i],&Head[i]}) {
+                Kg[i]+=Part->Kilograms();
+                const double Arm=Side*FacingCourse.UnrotateVector(Part->MassCenter()-Root).Y-Width;
+                Turn[i]+=Arm*Part->Kilograms()*Room->Tune.Gravity*.0001;
+            }
+            Removed[i]=Room->Add(Cut[i]);
+            Plinth[i]=Room->Add(Pier[i]);
+            Crown[i]=Room->Add(Head[i]);
+            if(!Removed[i]||!Plinth[i]||!Crown[i]) return false;
+        }
+        TPair<V,V> Edge;
+        const double Span=FPart::SharedCut(Pier[0],Pier[1],0.,Point,&Edge);
+        const V Top=At(FirstSide*Run,Neck);
+        if(!((Edge.Key.Equals(Root,.001)&&Edge.Value.Equals(Top,.001))||
+             (Edge.Value.Equals(Root,.001)&&Edge.Key.Equals(Top,.001)))) return false;
+        // The two toe moments are in N m. Solve for the vertical force
+        // at the seam's base that equalises their remaining demands.
+        // A uniform normal traction gives the couple about that base.
+        const double StripFactor=.5*Pier[0].Size.X*Room->Tune.BedTension*Room->Tune.BendScale(Pier[0]);
+        const double Toe=StripFactor*NearFoot*NearFoot,Tie=StripFactor*Span*Span;
+        const double NearNeed=Turn[0]-Toe,FarNeed=Turn[1]-StripFactor*FarFoot*FarFoot;
+        const double Transfer=100.*(NearNeed-FarNeed)/(NearFoot+FarFoot);
+        const double Demand=NearNeed-.01*NearFoot*Transfer;
+        if((Demand>Tie)!=(Falling>0)||FMath::Abs(Demand-Tie)<1.) return false;
+        if(NearFoot==FarFoot&&(FMath::Abs(Span-Neck)>.001||FMath::Abs(Turn[0]-Turn[1])>.001||
+           FMath::Abs(Kg[0]-Kg[1])>.001||(Falling?Turn[0]<=Toe+Tie:Turn[0]>=FMath::Max(Toe,Tie)))) return false;
+        // Using the seam midpoint as the pivot omits the horizontal
+        // shear moment. It gives the wrong verdict on both slopes.
+        if(Run!=0.&&(Demand+.005*Run*Transfer>Tie)==(Falling>0)) return false;
+        if(Run!=0.&&!Falling&&Demand<=StripFactor*Neck*Span) return false;
+        Room->CheckWallSupport(Head[0]);
+        if(!PiersStanding(*Room,6)) return false;
+        // Remove both wedges before the first graph update. Neither
+        // side can rely on a wedge still present across the seam.
+        for(auto* Member:Removed) Room->Remove(Member);
+        Room->CheckWallSupport(Cut[0]);
+        UE_LOG(LogTemp,Display,TEXT("Clay twins side %d foot %.1f neck %.1f turn %.2f toe %.2f tie %.2f Nm bodies %d groups %d far %.1f run %.1f need %.2f transfer %.2f N"),
+            FirstSide,NearFoot,Span,Turn[0],Toe,Tie,Room->Parts.Num(),Room->BrickJoints.Num(),FarFoot,Run,Demand,Transfer);
+        if(!Falling) return PiersStanding(*Room,4);
+        if(Room->Parts.Num()!=4-Falling||Room->BrickJoints.Num()!=Falling) return false;
+        int Seen=0;
+        for(const auto& [Body,Joint]:Room->BrickJoints) {
+            if(!Body->IsSimulatingPhysics()||Joint.Links.Num()!=1||Joint.Shape.Num()!=2) return false;
+            const auto& A=Room->Parts.FindChecked(Body);
+            const auto& B=Joint.Links[0].Other;
+            const int i=FirstSide*FacingCourse.UnrotateVector(A.Center-Root).Y>0.?0:1;
+            if(!(A.Center.Equals(Pier[i].Center,.01)&&B.Center.Equals(Head[i].Center,.01))&&
+               !(B.Center.Equals(Pier[i].Center,.01)&&A.Center.Equals(Head[i].Center,.01))) return false;
+            if(FMath::Abs(Body->GetMass()-Kg[i])>.01) return false;
+            Seen|=1<<i;
+        }
+        for(int i=0;i<2;++i) {
+            const bool Falls=(Seen&(1<<i))!=0;
+            if(Falls!=((i?FarNeed:NearNeed)>0.)) return false;
+            if(!Falls) for(auto* Member:{Plinth[i],Crown[i]})
+                if(!Room->Parts.Contains(Member)||Member->IsSimulatingPhysics()) return false;
+        }
+        return Falling==2?Seen==3:(Seen==1||Seen==2);
+    };
+    for(int Side:{-1,1}) {
+        Valid&=CheckTwinPier(Side,48.,48.,7.5,0.,2);
+        Valid&=CheckTwinPier(Side,60.,60.,7.5,0.,0);
+        Valid&=CheckTwinPier(Side,48.,48.,90.,0.,0);
+        Valid&=CheckTwinPier(Side,48.,60.,7.5,0.,1);
+        Valid&=CheckTwinPier(Side,60.,48.,7.5,0.,1);
+        Valid&=CheckTwinPier(Side,48.,90.,7.5,0.,0);
+        Valid&=CheckTwinPier(Side,48.,60.,28.5,-6.,1);
+        Valid&=CheckTwinPier(Side,48.,60.,28.5,9.,0);
+    }
+    // Cutting the wedge frees its pier and head. The strip between
+    // the two piers must now carry its own weight at the surviving end.
+    auto CheckPierReturn=[&](int Side,double Width,bool Falls) {
+        auto Room=PierRoom();
+        ON_SCOPE_EXIT {
+            TArray<UPrimitiveComponent*> Clear;
+            Room->Parts.GenerateKeyArray(Clear);
+            for(auto* Member:Clear) Room->Remove(Member);
+        };
+        const FPart Pier=PierCell(-Side,{{0.,0.},{48.,0.},{160.,97.5},{32.,97.5},{0.,37.5}});
+        const FPart Head=PierCell(-Side,{{32.,97.5},{160.,97.5},{160.,410.},{32.,410.}});
+        const FPart Cut=PierCell(-Side,{{48.,0.},{160.,0.},{160.,97.5}});
+        const FPart Strip=PierCell(Side,{{0.,30.},{Width,30.},{Width,37.5},{0.,37.5}});
+        const FPart Foot=PierCell(Side,{{Width,0.},{Width+30.,0.},{Width+30.,37.5},{Width,37.5}});
+        V Point=Root;
+        const double Joint=FPart::SharedCut(Strip,Foot,0.,Point);
+        if(FMath::Abs(Joint-7.5)>.001||FMath::Abs(FPart::SharedCut(Pier,Strip,0.,Point)-Joint)>.001||
+           FPart::SharedCut(Head,Strip,0.,Point)>0.||FPart::SharedCut(Pier,Cut,0.,Point)<97.5) return false;
+        // A vertical edge carries no normal weight. The footing can
+        // resist the turning moment in both trials, but the joint cannot.
+        const double Kg=Strip.Kilograms();
+        const double Moment=.0001*Room->Tune.Gravity*Kg*.5*Width;
+        const double Factor=.5*Strip.Size.X*Room->Tune.BedTension*Room->Tune.BendScale(Strip);
+        const double Limit=Factor*Joint*Joint;
+        if((Moment>Limit)!=Falls||Moment>=Factor*30.*30.) return false;
+        auto* Wedge=Room->Add(Cut);
+        auto* Base=Room->Add(Foot);
+        auto* Bar=Room->Add(Strip);
+        if(!Wedge||!Base||!Bar||!Room->Add(Pier)||!Room->Add(Head)) return false;
+        Room->CheckWallSupport(Head);
+        if(!PiersStanding(*Room,5)) return false;
+        Room->Remove(Wedge);
+        Room->CheckWallSupport(Cut);
+        if(Room->Parts.Num()!=3||Room->BrickJoints.Num()!=1||!Room->Parts.Contains(Base)||
+           Base->IsSimulatingPhysics()||!Room->Parts.Contains(Bar)) return false;
+        for(const auto& [Body,Bed]:Room->BrickJoints)
+            if(!Body->IsSimulatingPhysics()||Bed.Links.Num()!=1||Bed.Shape.Num()!=2||
+               FMath::Abs(Body->GetMass()-Pier.Kilograms()-Head.Kilograms())>.01) return false;
+        UE_LOG(LogTemp,Display,TEXT("Clay return span %.1f side %d demand %.2f limit %.2f Nm free %d"),
+            Width,Side,Moment,Limit,int(Bar->IsSimulatingPhysics()));
+        return Bar->IsSimulatingPhysics()==Falls&&Room->Parts.FindChecked(Bar).Kind==(Falls?FPart::Loose:FPart::Wall)&&
+            (!Falls||FMath::Abs(Bar->GetMass()-Kg)<.01);
+    };
+    for(int Side:{-1,1}) {
+        Valid&=CheckPierReturn(Side,60.,false);
+        Valid&=CheckPierReturn(Side,120.,true);
+    }
+    // A window reveal sits on the rim of a real 23 cm slab. Its
+    // bottom is at slab centre, with a 2 cm setback to the inside face.
+    // Crash the narrow post between the sill and the two upper cells.
+    auto CheckReveal=[&](int Side,bool Post,int BayEdge) {
+        auto Room=PierRoom();
+        ON_SCOPE_EXIT {
+            TArray<UPrimitiveComponent*> Clear;
+            Room->Parts.GenerateKeyArray(Clear);
+            for(auto* Member:Clear) Room->Remove(Member);
+        };
+        auto& Tower=Room->Sites[0];
+        Tower.Center=Root-Normal*858.;
+        Tower.Top=TEXT("loft2");
+        Tower.Size=V(1760.,1760.,2290.);
+        FPart Deck;
+        Deck.Site=0;Deck.Kind=FPart::Floor;Deck.Finish=TEXT("cement");
+        Deck.Size=V(1668.,1668.,23.);
+        Deck.Center=Tower.Center+Up*410.;
+        Deck.Angle=FacingCourse;
+        auto* Slab=Room->Add(Deck);
+        if(!Slab) return false;
+        auto Reveal=[&](double A,double B,double Low,double High) {
+            FPart Panel=PierCell(Side,{{A,Low},{B,Low},{B,High},{A,High}});
+            Panel.Size.X=44.;
+            Panel.Center+=Up*410.;
+            Panel.Facing=Tower.Top;
+            Panel.UV=FLinearColor((B-A)/1670.,(High-Low)/1880.,.5+(Side>0?A:-B)/1670.,1.-High/1880.);
+            return Panel;
+        };
+        const FPart Foot=Reveal(0.,100.,0.,60.),Cut=Reveal(0.,50.,60.,120.);
+        const FPart JambTop=Reveal(0.,50.,120.,200.),Head=Reveal(0.,100.,200.,240.);
+        auto* Base=Room->Add(Foot);
+        auto* Stem=Room->Add(Cut);
+        if(!Base||!Stem||!Room->Add(JambTop)||!Room->Add(Head)) return false;
+        // A window and an adjoining masonry post touch the same edges.
+        FPart Return=Reveal(50.,100.,60.,200.);
+        if(!Post) {
+            Return.Finish=TEXT("sash");
+            Return.Size.X=2.4;
+            Return.Center+=Normal*18.8;
+        }
+        auto* OtherSide=Room->Add(Return);
+        if(!OtherSide) return false;
+        if(BayEdge) {
+            // The neighbouring bay is still a single wall. Its depth
+            // and outline match in both trials. Slide the atlas across
+            // to put either a pane or a solid jamb beside the head.
+            FPart Bay=Reveal(100.,140.,0.,940./3.);
+            Bay.Finish=Tower.Top;
+            Bay.Facing.Reset();
+            Bay.UV=FLinearColor(40.f/1670.f,1.f/6.f,BayEdge==1?.07f:.01f,5.f/6.f);
+            const auto Bricks=Bay.WindowFrame();
+            V Joint=Head.Center;
+            const bool Bearing=Bricks.ContainsByPredicate([&](const FPart& Cell) {
+                return FPart::SharedCut(Cell,Head,0.,Joint)>.001;
+            });
+            if(Bearing!=(BayEdge==2)||!Room->Add(Bay)) return false;
+        }
+        Room->CheckWallSupport(Cut);
+        if(!PiersStanding(*Room,6+int(BayEdge!=0))) return false;
+        Room->Remove(Stem);
+        Room->CheckWallSupport(Cut);
+        UE_LOG(LogTemp,Display,TEXT("Clay reveal side %d post %d frame %d bodies %d groups %d"),
+            Side,int(Post),BayEdge,Room->Parts.Num(),Room->BrickJoints.Num());
+        if(BayEdge==2) return PiersStanding(*Room,6);
+        if(Post) {
+            if(!PiersStanding(*Room,5)) return false;
+            Room->Remove(Slab);
+            // The bitten deck still reaches the wall, then loses the
+            // last strip. A rim two centimetres farther in cannot help.
+            FPart Lip=Deck;
+            Lip.Angle=(Deck.Angle.Quaternion()*Rot(90.,0.,0.).Quaternion()).Rotator();
+            Lip.Size=V(23.,1668.,1668.);
+            Lip.Outline={{0.,0.},{1.,0.},{1.,.5},{0.,.5}};
+            auto* Bearing=Room->Add(Lip);
+            Room->CheckWallSupport(Deck);
+            if(!Bearing||!PiersStanding(*Room,5)) return false;
+            Room->Remove(Bearing);
+            FPart Short=Lip;
+            Short.Center-=Normal*2.;
+            if(!Room->Add(Short)) return false;
+            Room->CheckWallSupport(Lip);
+            if(Room->Parts.Num()!=2||Room->BrickJoints.Num()!=1) return false;
+            for(const auto& [Body,Bed]:Room->BrickJoints)
+                if(Bed.Shape.Num()!=4||!Body->IsSimulatingPhysics()||
+                   FMath::Abs(Body->GetMass()-Foot.Kilograms()-Return.Kilograms()-Head.Kilograms()-JambTop.Kilograms())>.01) return false;
+            return true;
+        }
+        if(!Room->Parts.Contains(Base)||Base->IsSimulatingPhysics()||Room->BrickJoints.Num()!=1) return false;
+        for(const auto& [Body,Bed]:Room->BrickJoints) {
+            if(!Body->IsSimulatingPhysics()||Bed.Links.Num()!=1||Bed.Shape.Num()!=2||
+               FMath::Abs(Body->GetMass()-JambTop.Kilograms()-Head.Kilograms())>.01) return false;
+            for(int i=0;i<2;++i) {
+                const auto& Cell=Bed.Cell(Room->Parts.FindChecked(Body),i);
+                if(Cell.Facing!=Tower.Top||Cell.UV!=(Cell.Center.Z<Head.Center.Z?JambTop:Head).UV) return false;
+            }
+        }
+        // The pane rests on the sill after losing both uprights.
+        // Pull the slab. Neither the pane nor its mount can hang there.
+        if(!BayEdge) {
+            if(!Room->Parts.Contains(OtherSide)||OtherSide->IsSimulatingPhysics()) return false;
+            Room->Remove(Slab);
+            Room->CheckWallSupport(Deck);
+            if(!Room->Parts.Contains(Base)||!Base->IsSimulatingPhysics()||
+               !Room->Parts.Contains(OtherSide)) return false;
+            UE_LOG(LogTemp,Display,TEXT("Clay reveal side %d sill free 1 sash free %d"),
+                Side,int(OtherSide->IsSimulatingPhysics()));
+            if(!OtherSide->IsSimulatingPhysics()||Room->Parts.FindChecked(OtherSide).Kind!=FPart::Loose||
+               FMath::Abs(OtherSide->GetMass()-Return.Kilograms())>.01) return false;
+        }
+        return true;
+    };
+    for(int Side:{-1,1}) {
+        for(int BayEdge:{0,1,2}) Valid&=CheckReveal(Side,false,BayEdge);
+        Valid&=CheckReveal(Side,true,0);
+    }
     // The full wall balances on the left pier. The projecting cap and
     // its load still have to pass their moment through the short cut.
     auto CheckBridge=[&](int Side,bool Tied,bool GroundTie) {
@@ -3772,6 +4067,8 @@ void FStreet::ReleaseMember(UPrimitiveComponent* Member,FPart& Piece)
     // Keep the registered body and any attached tissue. The same
     // material, fracture threshold and drag apply on checkpoint load.
     Piece.Kind=FPart::Loose;
+    if(Piece.Finish==TEXT("brick")&&!Piece.Facing.IsEmpty())
+        if(auto* SurfaceMesh=Cast<Skin>(Member)) WallMesh(Piece,SurfaceMesh);
     if(Piece.Masonry()) {
         Member->SetPhysMaterialOverride(RubbleContact);
         Piece.BendLimit=Tune.BreakingSpeed(Piece);
@@ -5649,9 +5946,26 @@ static void DropDoorFittings(FStreet& Street,int Site,V Normal)
     }
 }
 
+void ExposeWallCuts(FStreet& Street,TConstArrayView<FPart> Cuts)
+{
+    if(Cuts.IsEmpty()) return;
+    const int Site=Cuts[0].Site;
+    // Keep the remaining hull, attachment and component identity.
+    for(auto& [Component,Neighbour]:Street.Parts) {
+        if(Neighbour.Kind!=FPart::Wall||Neighbour.Site!=Site) continue;
+        bool Opened=false;
+        for(const auto& Cut:Cuts) if(Cut.Kind==FPart::Loose) Opened|=Neighbour.ExposeCut(Cut);
+        if(auto* SurfaceMesh=Cast<Skin>(Component);SurfaceMesh&&Opened) {
+            Street.WallMesh(Neighbour,SurfaceMesh);
+            if(Street.MasonryRun) UE_LOG(LogTemp,Display,TEXT("Newly exposed bed at site %d with %d torn edges"),
+                Site,Neighbour.TornEdges.Num());
+        }
+    }
+}
+
 // The two mounting rails enter the masonry at their inboard ends. A
 // detached plug may still fill the hole until the next physics step.
-static void DropUnsupportedSign(FStreet& Street,const FPart& Wall)
+void DropUnsupportedSign(FStreet& Street,const FPart& Wall)
 {
     if(!Street.Sites.IsValidIndex(Wall.Site)||Wall.Outline.Num()<3) return;
     const auto& Signs=Street.Sites[Wall.Site].Signs;
@@ -5665,7 +5979,8 @@ static void DropUnsupportedSign(FStreet& Street,const FPart& Wall)
         if(!Bears(Wall)) continue;
         UPrimitiveComponent* Cabinet=nullptr;
         for(const auto& [Body,Piece]:Street.Parts) if(Piece.Site==Wall.Site) {
-            if(Piece.Kind==FPart::Wall&&Piece.Outline.Num()>=3&&Piece.Masonry()&&Bears(Piece)) return;
+            if(Piece.Kind==FPart::Wall&&Piece.Outline.Num()>=3&&Piece.Masonry()&&Bears(Piece)&&
+               (!Piece.HasWindows()||Piece.WindowFrame().ContainsByPredicate(Bears))) return;
             if(Piece.Kind==FPart::Prop&&Piece.ShopSign()&&int(Piece.UV.B)==i) Cabinet=Body;
         }
         // The strike already drove the plug. Let the cabinet fall
@@ -6500,21 +6815,7 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
             const FFractureBond PlateBond(*this,Object);
             const FDeckCut FormerPlate(P.Kind==FPart::Floor?Object:nullptr);
             Remove(Object);
-            if(Infill&&(!P.Facing.IsEmpty()||P.CastWall())) {
-                // Existing neighbours are outside this punch's partition.
-                // Expose only the newly opened interval. Their mass, hull,
-                // attachment and component identity survive the cut.
-                for(auto& [Component,Neighbour]:Parts) {
-                    if(Neighbour.Kind!=FPart::Wall||Neighbour.Site!=P.Site) continue;
-                    bool Opened=false;
-                    for(const auto& Cut:Pieces) if(Cut.Kind==FPart::Loose) Opened|=Neighbour.ExposeCut(Cut);
-                    if(auto* SurfaceMesh=Cast<Skin>(Component);SurfaceMesh&&Opened) {
-                        WallMesh(Neighbour,SurfaceMesh);
-                        if(MasonryRun) UE_LOG(LogTemp,Display,TEXT("Newly exposed bed at site %d with %d torn edges"),
-                            P.Site,Neighbour.TornEdges.Num());
-                    }
-                }
-            }
+            if(Infill&&(!P.Facing.IsEmpty()||P.CastWall())) ExposeWallCuts(*this,Pieces);
             // The central plug and the edge stones share one strike.
             // Treat them as a single mass until the bonds separate.
             double Detached=0.;
@@ -6584,7 +6885,7 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
                         Chunk.Kilograms(),!Chunk.Facing.IsEmpty(),Chunk.Size.X,Releases[i].Velocity|P.Angle.Vector());
                 }
             }
-            if(Infill&&P.Masonry()) CheckWallSupport(P);
+            if((Infill&&P.Masonry())||(P.Kind==FPart::Floor&&P.Deck())) CheckWallSupport(P);
             PlateBond.Transfer(*this,P);
             if(!StandingDeck.IsEmpty()) FormerPlate.RetainDeckTreads(*this,StandingDeck);
             if(Infill&&P.Finish.StartsWith(TEXT("repair"))) DropDoorFittings(*this,P.Site,P.Angle.Vector());

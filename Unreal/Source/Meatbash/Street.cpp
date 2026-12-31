@@ -878,19 +878,19 @@ void FStreet::Step(APlayerController* PC,float Dt)
             // The condenser can fall across the run-up or bounce us
             // away from the pier. Wait for a firm plant in reach, then
             // time the release from the jump rather than the last hit.
-            const bool Firm=Player.Plants.ContainsByPredicate([&](const FCreature::FPlant& Foot) {
-                return Foot.Floor.IsValid()&&!Foot.Floor->IsSimulatingPhysics()&&
-                    Foot.Normal.Z>.8&&P.Z-Foot.Point.Z<1.45*Player.Radius();
-            });
-            I.Jump=Time>=6.07&&PierLeap<0.f&&Player.Stun<=0.f&&Firm&&
-                FMath::Abs(Velocity.Z)<92.&&V::Dist2D(P+Coast,Plant)<119.;
+            int Firm=0;
+            for(const auto& Foot:Player.Plants)
+                if(Foot.Floor.IsValid()&&!Foot.Floor->IsSimulatingPhysics()&&
+                   Foot.Normal.Z>.8&&P.Z-Foot.Point.Z<1.45*Player.Radius()) ++Firm;
+            I.Jump=Time>=6.07&&PierLeap<0.f&&Player.Stun<=0.f&&Firm>=2&&
+                FMath::Abs(Velocity.Z)<64.&&V::Dist2D(P+Coast,Plant)<95.;
             if(I.Jump) PierLeap=Time;
             I.Strike=Time>5.86&&(PierLeap<0.f||Time-PierLeap<.686);
         }
         // Feather the stick as the body approaches its plant, including
         // the distance it will coast on loose masonry and wet paint.
         if(Time>2.14&&PierLeap<0.f&&(Beat>2.14||Beat<.43||
-            (Time>=5.54&&V::Dist2D(P+Coast,Plant)>=119.)))
+            (Time>=5.54&&V::Dist2D(P+Coast,Plant)>=95.)))
             I.Move=((Flat(Plant-P)-Coast)/165.).GetClampedToMaxSize(1.);
         if(Time>2.14) {
             const V Target=V(1710,830,0)-P;
@@ -2109,7 +2109,7 @@ void FStreet::CameraStep(float Dt,V BodyStep)
     double Follow=0.;
     if(Age>=0.&&Age<1.78&&!Profile&&!SideView&&!Held) {
         const V Offset=BreachPoint-P;
-        Follow=FMath::SmoothStep(0.,.31,Age)*(1.-FMath::SmoothStep(1.05,1.78,Age))*
+        Follow=FMath::SmoothStep(0.,.31,Age)*(1.-FMath::SmoothStep(1.29,1.78,Age))*
             FMath::SmoothStep(.52,.92,Dir(Offset)|Player.Facing)*(1.-FMath::SmoothStep(610.,1100.,Offset.Size2D()));
         const V Across=(Up^Player.Facing);
         V EyeAbove=P-Player.Facing*Back+Across*FMath::Min(428.,3.91*RoomForBoth)+Up*(RoomForBoth*2.85);
@@ -2694,7 +2694,7 @@ void FStreet::CameraStep(float Dt,V BodyStep)
     // underground on landing. Rotate the boom onto a road-level
     // tangent before sweeping for obstructions. Leave strike aim alone.
     const double StreetLevel=FMath::Max(ProbeRadius+32.,FMath::Min(158.,1.61*RoomForBoth));
-    auto Unobstructed=[&](V Target,bool Forecast=false) {
+    auto Unobstructed=[&](V Target,bool Forecast=false,double* TrappedMargin=nullptr) {
         if(Target.Z<StreetLevel&&!Room.IsValid&&Target.Z<Root.Z) {
             const V Offset=Target-Root;
             const double HeightAbove=FMath::Min(StreetLevel,Root.Z)-Root.Z;
@@ -2749,6 +2749,7 @@ void FStreet::CameraStep(float Dt,V BodyStep)
             FHitResult FrameHit;
             World->SweepSingleByChannel(FrameHit,From,To,FQuat::Identity,ECC_Camera,
                 FCollisionShape::MakeSphere(Width),Q);
+            if(TrappedMargin&&FrameHit.bStartPenetrating&&!H.bBlockingHit) *TrappedMargin=Width;
             return FrameHit;
         });
         if(Rim&&(((Clipped-Root)|(Target-Root))<=0.||
@@ -3221,6 +3222,25 @@ void FStreet::CameraStep(float Dt,V BodyStep)
     const double Aspect=ScreenY>0&&ScreenX>0?double(ScreenX)/ScreenY:16./9.;
     const double LowerHalf=(1.-2.*Tune.CameraMargin)*FMath::Tan(FMath::DegreesToRadians(38.5))/Aspect;
     double Requested=ClosingSpeed;
+    if(Follow>0.&&!Room.IsValid) {
+        // Fit the loaded foot and the opening in the same gate as the
+        // player descends. Leave the existing boom and sweep in control.
+        const V Behind=Arm.Vector();
+        const V Rise=Behind^Dir(Up^Behind);
+        // Give the boom the same lead as a closing fighter. Otherwise
+        // the eye is still shortening when the feet reach the street.
+        const V Drop=(Player.Body->GetPhysicsLinearVelocity()*.105).GetClampedToMaxSize(RoomForBoth);
+        const V Span=BreachPoint-Root-Up*FMath::Min(0.,Drop.Z);
+        const double Need=StreetLens::FarReach(Requested,-(Behind|Span),Rise|Span,
+            RoomForBoth,.55*RoomForBoth,LowerHalf);
+        // Price the extra reach along the arm as it turns. Looking
+        // through a trunk to fit more pavement costs the whole strike.
+        if(Need>Requested) {
+            const V Clear=Unobstructed(Root+Behind*Need,true);
+            const double Reach=FMath::Clamp((Clear-Root)|Behind,Requested,Need);
+            Requested=FMath::Lerp(Requested,Reach,Follow);
+        }
+    }
     if(Duel&&!Room.IsValid) {
         // During a throw the foe can pass under the current orbit
         // while the chosen flank is clear. Fit the two silhouettes
@@ -3262,7 +3282,8 @@ void FStreet::CameraStep(float Dt,V BodyStep)
     // The lane forecast already aims along the clear pavement. Use
     // the finite boom sweep here. Constraining the orbit to an infinite
     // tangent kept it trapped on the wrong side of an oncoming bus.
-    V Safe=Unobstructed(Next);
+    double TrappedMargin=0.;
+    V Safe=Unobstructed(Next,false,&TrappedMargin);
     // The destination may be clear while the turning boom still
     // looks through a checkout. Judge this step after clipping to
     // the room. Keep the low entry limit under the lintel.
@@ -3467,6 +3488,16 @@ void FStreet::CameraStep(float Dt,V BodyStep)
            !World->SweepTestByChannel(Root,At,FQuat::Identity,ECC_Camera,FCollisionShape::MakeSphere(ProbeRadius),Q)&&
            !World->SweepTestByChannel(Camera,At,FQuat::Identity,ECC_Camera,FCollisionShape::MakeSphere(18.),Q);
     };
+    // Retraction can start the wide framing probe inside a trunk even
+    // though the lens is still clear. A stationary eye would request
+    // that same blocked step forever. Sweep the wide lens along its
+    // actual travel, keeping the narrow boom clear to the player.
+    if(TrappedMargin>0.&&!Room.IsValid&&!FallingHere&&!Duel&&!ShowCargo&&
+       Safe.Equals(Camera,.01)&&V::DistSquared(Root,Next)<V::DistSquared(Root,Camera)) {
+        const V Ease=Camera+(Next-Camera).GetClampedToMaxSize(Limit);
+        if(CanEase(Ease)&&!World->SweepTestByChannel(Camera,Ease,FQuat::Identity,ECC_Camera,
+                FCollisionShape::MakeSphere(TrappedMargin),Q)) Safe=Ease;
+    }
     const V TravelToEye=Safe-CarriedEye;
     if(!FallingHere&&TravelToEye.SizeSquared()>Limit*Limit) {
         const V Ease=CarriedEye+TravelToEye.GetClampedToMaxSize(Limit);
@@ -3533,9 +3564,12 @@ void FStreet::CameraStep(float Dt,V BodyStep)
         Aim=FMath::Lerp(Aim,FMath::Lerp(P+Up*.44*RoomForBoth,Target,.39),RiseView);
     }
     if(Follow>0.) {
-        V Debris=BreachPoint;
-        Debris.Z=FMath::Max(P.Z-.31*RoomForBoth,Debris.Z+World->GetGravityZ()*.5*Age*Age);
-        Aim=FMath::Lerp(Aim,FMath::Lerp(P+Up*.44*RoomForBoth,Debris,.57),Follow);
+        // The hole stays put while the fist and chips fall. Frame the
+        // two sight lines after the boom retracts against the scenery.
+        const V BodyRay=P+Up*.44*RoomForBoth-Camera;
+        const V StrikeRay=BreachPoint-Camera;
+        const V Rays=FMath::Lerp(BodyRay.GetSafeNormal(),StrikeRay.GetSafeNormal(),.44);
+        Aim=FMath::Lerp(Aim,Camera+Rays*BodyRay.Size(),Follow);
     }
     if(Duel) {
         // Bisect the visible angle, not the world-space separation.

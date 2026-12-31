@@ -40,6 +40,9 @@ struct FChannel {
 };
 const FChannel Channel;
 constexpr float SettleAfter=35.f;
+constexpr double FullWake=.75;
+double WakeWidth(double Radius);
+double WakeClock(double Speed,double Radius);
 constexpr double WakeSpeed=44.;
 // Background breaking spray leaves room for actual impacts,
 // including the film carried out by a turning log or a heel.
@@ -49,18 +52,21 @@ constexpr int ImpactSprayLimit=1740,BackgroundSprayLimit=1580;
 double DropDiameter(double Gauge) {return .43+.483*Gauge;}
 }
 
-void FFlood::FMeshAxis::Resolve(float Position,const FFlood* Tank,int AxisStride)
+void FFlood::FMeshAxis::Resolve(float Position,const FFlood* Pool,int AxisStride,bool MeasureGate)
 {
     // Keep every solver knot. Reassign only subdivisions, retaining
     // the 7.6 cm reflection patch and a fixed 237 samples per axis.
     const bool InFocus=!Detail.IsEmpty()&&FMath::Abs(Position-Focus*Width)<.78f*Width;
-    if(InFocus&&(!Tank||Refined)) return;
+    const auto* Tank=MeasureGate&&Pool&&!Pool->Aperture.IsEmpty()?Pool:nullptr;
+    const bool Loaded=Pool&&!Pool->Bows.IsEmpty();
+    const bool Cached=InFocus&&(!Tank||Refined);
+    if(Cached&&(!Loaded||PressureFit)) return;
     // At a plate opening the surface can descend ten metres over
     // one pressure cell. Resolve that exposed face on both axes.
     constexpr int Rim=7;
     float Drop[2*Rim]{};
     bool Steep=false;
-    if(Tank) for(int j=-Rim;j<Rim;++j) for(int k=-Rim;k<=Rim;++k) {
+    if(Tank&&!Cached) for(int j=-Rim;j<Rim;++j) for(int k=-Rim;k<=Rim;++k) {
         const int a=Source+j*AxisStride+k*(AxisStride==1?N:1),b=a+AxisStride;
         if(Tank->H[a]<.04f||Tank->H[b]<.04f||Tank->Bed[a]>=1499.f||Tank->Bed[b]>=1499.f||
            Tank->Aperture[a]<=0.f||Tank->Aperture[b]<=0.f) continue;
@@ -70,15 +76,19 @@ void FFlood::FMeshAxis::Resolve(float Position,const FFlood* Tank,int AxisStride
     }
     // Hold the new topology while the pressure drops. Changing
     // subdivision every tick would move reflections across the crest.
-    if(InFocus&&!Steep) return;
-    Refined=Steep;
-    Focus=FMath::RoundToInt(Position/Width);
+    const bool Reuse=InFocus&&!Steep;
+    if(Reuse&&(!Loaded||PressureFit)) return;
+    if(!Reuse) {
+        Refined=Steep;
+        PressureFit=false;
+        Focus=FMath::RoundToInt(Position/Width);
+    }
     int Steps[N-1];
     float Weight[N-1];
     const auto& X=Channel.Position;
     for(int i=0;i<N-1;++i) {
         const float Radius=FMath::Abs(i+.5f-N/2);
-        Steps[i]=Radius<3?12:1;
+        Steps[i]=Reuse?Sample[i+1]-Sample[i]:Radius<3?12:1;
         const float Distance=FMath::Max3(.0f,X[i]-Focus*Width,Focus*Width-X[i+1]);
         const float Local=1.f/(1.f+FMath::Square(Distance/190.f));
         const float Outlet=.34f/(1.f+FMath::Square((X[i]+X[i+1])/1720.f));
@@ -86,7 +96,7 @@ void FFlood::FMeshAxis::Resolve(float Position,const FFlood* Tank,int AxisStride
     }
     // Split the widest projected interval first. Even a single
     // stretched street cell may span the whole width of the animal.
-    for(int k=0;k<74;++k) {
+    if(!Reuse) for(int k=0;k<74;++k) {
         int Best=0;
         float Gap=0.f;
         for(int i=0;i<N-1;++i) {
@@ -115,6 +125,55 @@ void FFlood::FMeshAxis::Resolve(float Position,const FFlood* Tank,int AxisStride
         }
         if(Donor==INDEX_NONE||Receiver==INDEX_NONE) break;
         --Steps[Donor]; ++Steps[Receiver];
+    }
+    // At most one transfer per focus. Keep both samples on this span
+    // through the return, even after the pressure falls or moves on.
+    if(Loaded&&(!Reuse||!PressureFit)) {
+        const int Component=AxisStride==1?0:1;
+        int Receiver=INDEX_NONE;
+        double Best=0.;
+        bool Active[N-1]{};
+        for(const auto& Bow:Pool->Bows) {
+            if(Bow.Age<=0.||Bow.Radius<=0.||Bow.Pressure*Bow.Radius<FullWake*WakeWidth(Bow.Radius)) continue;
+            const double Speed=FMath::Sqrt(Pool->Gravity*Bow.Radius/PI);
+            const double Sigma=WakeWidth(Bow.Radius)+.18*Bow.Age*Speed;
+            const double Head=Bow.Pressure*Bow.Radius/Sigma*
+                (1.-FMath::SmoothStep(.72,1.04,Bow.Age*WakeClock(Speed,Bow.Radius)));
+            if(Head<FullWake) continue;
+            const double Centre=Bow.Point[Component];
+            int i=Channel.Lane(Centre);
+            if(i<0) continue;
+            if(Centre<X[i]) --i;
+            if(i<0||i>=N-1) continue;
+            Active[i]=true;
+            if(i>0) Active[i-1]=true;
+            if(i+1<N-1) Active[i+1]=true;
+            // Use the same three-sample limit as the wake normal.
+            // Ignore crests which two more spans still cannot resolve.
+            const double Turns=FMath::Sqrt(6.)*FMath::Abs(Bow.Axis[Component])*(X[i+1]-X[i])/Sigma;
+            constexpr double Limit=2.*UE_DOUBLE_PI/3.;
+            if(Turns<=Steps[i]*Limit||Turns>(Steps[i]+2)*Limit||
+               (Steps[i]+2)*Width>12.f*(X[i+1]-X[i])+.01f) continue;
+            const double Need=Head*Weight[i]/Steps[i];
+            if(Need>Best) {Best=Need;Receiver=i;}
+        }
+        // Borrow an adjacent pair to keep the diagonal pattern on
+        // intervening quads intact. Protect the tank, stance and waves.
+        int Donor=INDEX_NONE;
+        float Cost=FLT_MAX;
+        auto CanLend=[&](int i) {
+            return Steps[i]>1&&!Active[i]&&FMath::Abs(i+.5f-N/2)>=Rim&&
+                FMath::Max(X[i]-Focus*Width,Focus*Width-X[i+1])>190.f;
+        };
+        if(Receiver!=INDEX_NONE) for(int i=0;i<N-2;++i) {
+            if(!CanLend(i)||!CanLend(i+1)) continue;
+            const float Loss=Weight[i]/(Steps[i]-1)+Weight[i+1]/(Steps[i+1]-1);
+            if(Loss<Cost) {Cost=Loss;Donor=i;}
+        }
+        if(Donor!=INDEX_NONE) {
+            --Steps[Donor]; --Steps[Donor+1]; Steps[Receiver]+=2;
+            PressureFit=true;
+        } else if(Reuse) return;
     }
     Detail.Reset(237);
     for(int i=0;i<N-1;++i) {
@@ -2759,6 +2818,10 @@ bool JoinWake(TArray<FFlood::FBow>& Bows,int Keep,const FFlood::FBow& Bow,double
 {
     for(int k=Keep-1;k>=0&&(Bows[k].Age-Dt)*Clock<.086;k--) {
         auto& Prior=Bows[k];
+        // A wet tip can land before its column starts to descend.
+        // Preserve both front positions without sharing a phase or
+        // dividing by zero while their pressure is still zero.
+        if(Bow.Pressure<=0.||Prior.Pressure<=0.) continue;
         if((Prior.Axis|Bow.Axis)<.88||FMath::Abs(Prior.Radius-Bow.Radius)>.37*Bow.Radius||
             V::DistSquared2D(Prior.Point,Bow.Point)>FMath::Square(.68*Bow.Radius)) continue;
         const double Share=Bow.Pressure/(Prior.Pressure+Bow.Pressure);
@@ -3526,7 +3589,13 @@ static TOptional<FCrestEntry> CrestEntry(const FFlood& Pool,const FFlood::FBreak
         (!Pool.Aperture.IsEmpty()&&Pool.Aperture[Carried]<=0.f);
     // The centre determines the crossing. The whole column pays the wave.
     const double ColumnSpeed=EntrySpeed(Lip,Pool.Gravity,Lip.Age-Age);
-    return FCrestEntry{Run,At,Entry,Water,Close,Age,ColumnSpeed,Bank?Receiver:Carried,Bank};
+    // Resolve the impact in the receiving column's frame. A tip
+    // running up a slope can close faster without lifting the pool.
+    // Accept extra rise only when both the current and crossing show it.
+    const double Rise=Pool.PeelRise(Pool.Origin+At+Up*Water.Level,Water.Level-Water.Floor);
+    const double Rising=FMath::Max(.0,Close-Pool.Gravity*Age-Down);
+    const double Relative=FMath::Max(.0,ColumnSpeed+FMath::Min(Rise,Rising));
+    return FCrestEntry{Run,At,Entry,Water,Close,Age,Relative,Bank?Receiver:Carried,Bank};
 }
 
 struct FCrestPress {
@@ -3600,6 +3669,80 @@ int FFlood::CrestWash(FBreaker& Lip,V Tip,int Cell,float Dt)
     return Carried;
 }
 
+// A returning lip crosses the same cell in two valid mesh histories.
+// Match the measured second arrival in a straight uniform stream.
+// Call CrestWash before the foam deposit to isolate the pressure pair.
+static bool CheckMovingTrough(FStreet& Stage,int Side)
+{
+    auto Pool=MakeUnique<FFlood>();
+    constexpr float Depth=111.591f,Dt=1.f/24;
+    constexpr double Wet=.005978,End=.375,Fall=163.572,Speed=780.;
+    const V Run=V::ForwardVector*Side;
+    // Bed and SurfaceZ are world heights. Only XY track the viewer.
+    Pool->Origin=Flat(Stage.Player.Pos())-Run*(17.5*FFlood::Width);
+    Pool->H.Init(0.f,FFlood::Cells);
+    Pool->Qx=Pool->Qy=Pool->Bed=Pool->Froth=Pool->H;
+    const V At=Run*1736.;
+    const int Seat=Pool->CellAt(Pool->Origin+At);
+    for(int y=-4;y<=4;++y) for(int x=-4;x<=4;++x) {
+        const int i=Seat+x+y*FFlood::N;
+        Pool->H[i]=Depth;
+        Pool->Qx[i]=float(Side*Speed*Depth);
+    }
+    const double G=Pool->Gravity,Touch=End-Wet;
+    FFlood::FBreaker Lip{};
+    Lip.Age=float(End);Lip.Life=.8f;Lip.HalfWidth=79.f;Lip.FeedDepth=25.961f;
+    Lip.Flow=Run*(.42*Speed);Lip.Throw=Run*(.58*Speed)+Up*(G*Touch-Fall);
+    Lip.Foot=Pool->Origin+At+Up*Depth-(Lip.Flow+Lip.Throw-Up*(.5*G*Touch))*Touch;
+    Lip.StartGap=Lip.TipAt(End-Dt,G).Z-Pool->Origin.Z-Depth;
+    const V Tip=Lip.TipAt(End,G);
+    const int Paid=Pool->CrestWash(Lip,Tip,Seat,Dt);
+    UE_LOG(LogTemp,Display,TEXT("Travelling entry side %d start %.5f depth %.5f seat %d/%d wet %.7f waves %d"),
+        Side,Lip.StartGap,Depth-Tip.Z,Paid,Seat,Lip.FirstWet,Pool->Bows.Num());
+    if(Paid!=Seat||FMath::Abs(Lip.FirstWet-Wet)>.00001) return false;
+    for(int n=0;n<3;++n) CarryWakes(*Pool,Dt);
+    if(Pool->Bows.Num()!=2||!Pool->Landings.IsEmpty()) return false;
+    const double Time=Wet+3.*Dt;
+    Pool->Seconds=float(Time);
+    const V Centre=At+Run*(Speed*Time);
+    const auto& A=Pool->Bows[0];
+    const auto& B=Pool->Bows[1];
+    const double Miss=V::Dist2D(Centre,(A.Point+B.Point)*.5);
+    UE_LOG(LogTemp,Display,TEXT("Travelling midpoint side %d miss %.5f age %.7f"),Side,Miss,A.Age);
+    if(Miss>.01||FMath::Abs(A.Age-Time)>.00001) return false;
+    // At one third wavelength ahead the two exact profiles are
+    // above rest in sum. Both rays follow the centreline without shear.
+    const V Ahead=Centre+Run*(2.*A.Radius/3.);
+    auto Profile=[&](const FFlood::FBow& Bow,V Position) {
+        const double Width=WakeWidth(Bow.Radius)+.18*Time*FMath::Sqrt(G*Bow.Radius/PI);
+        const double U=((Position-Bow.Point)|Bow.Axis)/Width;
+        return Bow.Pressure*FMath::Exp(-U*U)*(FMath::Cos(Bow.Phase)*(1.-2.*U*U)+
+            FMath::Sqrt(3.)*FMath::Sin(Bow.Phase)*U);
+    };
+    const double SignedLoad=Profile(A,Ahead)+Profile(B,Ahead);
+    bool Good=SignedLoad>0.&&Profile(A,Centre)+Profile(B,Centre)<0.;
+    const int Lane=FFlood::N/2+Side*20;
+    auto Read=[&](V AtSite) {return Pool->SurfaceZ(AtSite,Pool->CellAt(Pool->Origin+AtSite));};
+    for(int Focus:{17,18}) {
+        Pool->MeshX.Resolve(float(Side*Focus)*FFlood::Width,nullptr,1);
+        // Compare both signs on the same sampling lattice, including
+        // the same horizontal chop below the advancing pressure.
+        Pool->Draw(Stage);
+        const double WetA=Read(Centre),WetB=Read(Ahead);
+        const int Steps=FMath::Abs(Pool->MeshX.Sample[Lane+Side]-Pool->MeshX.Sample[Lane]);
+        auto Waves=MoveTemp(Pool->Bows);
+        Pool->Draw(Stage);
+        const double Hollow=WetA-Read(Centre),Roll=WetB-Read(Ahead);
+        Pool->Bows=MoveTemp(Waves);
+        Good&=Steps==FMath::Abs(Pool->MeshX.Sample[Lane+Side]-Pool->MeshX.Sample[Lane]);
+        UE_LOG(LogTemp,Display,TEXT("Travelling trough side %d focus %d spans %d centre %.4f roll %.4f sign %.4f"),
+            Side,Focus,Steps,Hollow,Roll,SignedLoad);
+        Good&=Hollow<0.&&Roll>0.;
+    }
+    if(Pool->Sheet) Pool->Sheet->DestroyComponent();
+    return Good;
+}
+
 // Follow the centre of impact with the uniform receiving current. Both
 // opposed packets move out from this line. Their returning pressure
 // must still depress the centre during these first three observations.
@@ -3613,6 +3756,7 @@ bool CheckGasReturn(const FFlood& Hit,FStreet& Stage,int Hz,int Side)
     const V At=Flat(Lip.TipAt(Entry,Hit.Gravity)-Hit.Origin);
     const float Dt=1.f/Hz;
     bool Good=Hit.Gravity*Entry>Lip.Throw.Z&&Current.X*Side>0.;
+    if(Hz==24) Good&=CheckMovingTrough(Stage,Side);
     for(int n=0;n<3;++n) {
         if(n) {
             Pool->Seconds+=Dt;
@@ -3682,6 +3826,44 @@ bool CheckCrestEntryEnergy()
             UE_LOG(LogTemp,Display,TEXT("Water entry %d Hz meet %.5f tip %.2f mean %.2f paid %.4f expected %.4f"),
                 Rate,Met,Kick,Mean,Hit->Down,Expected);
             Good&=FMath::Abs(Hit->Down-Expected)<.001;
+        }
+    }
+    // A flat free surface over an 8% ramp. Uniform horizontal speed
+    // implies w = u * slope at every depth, including the free surface.
+    // Hold the fall speed fixed, then move both columns together.
+    constexpr float Depth=160.f;
+    constexpr int Seat=FFlood::Source;
+    Pool.H.Init(Depth,FFlood::Cells);
+    for(int Side:{-1,1}) for(int Grade:{-1,0,1}) {
+        const V Run=V::ForwardVector*(500.*Side);
+        const double Rise=40.*Grade;
+        for(int j=-1;j<=1;++j) {
+            Pool.Bed[Seat+j]=float(.08*FFlood::Width*j*Side*Grade);
+            Pool.H[Seat+j]=Depth-Pool.Bed[Seat+j];
+            Pool.Qx[Seat+j]=float(Run.X*Pool.H[Seat+j]);
+        }
+        const double Measured=Pool.PeelRise(Pool.Origin+Up*Depth,20.);
+        for(bool Together:{false,true}) for(int Hz:{24,60,120}) {
+            if(Together&&!Grade) continue;
+            const float Dt=1.f/Hz;
+            constexpr double End=.4375;
+            const double Wet=.5*Dt,At=End-Wet,Fall=170.-(Together?Rise:0.);
+            FFlood::FBreaker Lip{};
+            Lip.Age=float(End);Lip.Life=.8f;Lip.HalfWidth=74.f;Lip.FeedDepth=20.f;
+            Lip.Flow=Run*.42;Lip.Throw=Run*.58+Up*(G*At-Fall);
+            Lip.Foot=Pool.Origin-Run*At+Up*(Depth-Rise*Wet-At*(Lip.Throw.Z-.5*G*At));
+            Lip.StartGap=Lip.TipAt(End-Dt,G).Z-(Depth-Rise*Dt);
+            const auto Hit=CrestEntry(Pool,Lip,Lip.TipAt(End,G),Seat,Dt);
+            if(!Hit||Hit->Bank||Hit->Seat!=Seat||FMath::Abs(Hit->Age-Wet)>.000001) return false;
+            const auto Press=EntryPress(Lip,*Hit,G);
+            // Recover the incident speed from the two outgoing packets.
+            // At 210 cm/s the shared speed is 23.33, below either cap.
+            const double Paid=(Depth+20.)*Press.Lift*Press.Rate/20.;
+            const double Closing=Hit->Close-G*Hit->Age;
+            UE_LOG(LogTemp,Display,TEXT("Crest receiver %d Hz side %d fall %.3f pool %.3f close %.3f paid %.3f"),
+                Hz,Side,Fall,Measured,Closing,Paid);
+            Good&=FMath::Abs(Measured-Rise)<.001&&FMath::Abs(Closing-(Fall+Rise))<.001&&
+                FMath::Abs(Paid-(Fall+Rise))<.001;
         }
     }
     return Good;
@@ -4777,8 +4959,14 @@ void FFlood::Draw(FStreet& S)
     // Grow in strips. Receding waves can reuse the index buffer.
     const V Feet=S.Player.Body&&CellAt(S.Player.Pos())>=0?S.Player.Pos()-Origin:V::ZeroVector;
     const bool Breached=!Aperture.IsEmpty()&&Origin.Equals(FStreet::Waterworks(),1.);
-    MeshX.Resolve(Feet.X,Breached?this:nullptr,1);
-    MeshY.Resolve(Feet.Y,Breached?this:nullptr,N);
+    MeshX.Resolve(Feet.X,this,1,Breached);
+    MeshY.Resolve(Feet.Y,this,N,Breached);
+    if(S.SurgeRun&&!S.ProfileRun&&Seconds<3.6&&FParse::Param(FCommandLine::Get(),TEXT("WaterSight"))) {
+        FString Spans;
+        for(int i=N/2+12;i<N/2+25;i++) Spans+=FString::Printf(TEXT(" %d"),MeshX.Sample[i+1]-MeshX.Sample[i]);
+        UE_LOG(LogTemp,Display,TEXT("Water sampling %d focus %d pressure %d spans%s"),
+            S.Frame-48,MeshX.Focus,int(MeshX.PressureFit),*Spans);
+    }
     auto Start=[](const FMeshAxis& Axis,int Cell) {return Axis.Sample[FMath::Max(0,Cell-1)]/24*24;};
     auto End=[](const FMeshAxis& Axis,int Cell) {
         const int Last=Axis.Sample[FMath::Min(N-1,Cell+1)];
@@ -5399,7 +5587,7 @@ void FFlood::Draw(FStreet& S)
             const double Strip=FMath::Max(.0,Shape-.4*AcrossWake*AcrossWake);
             Lace+=Wake*Strip*(.045+.15*Track.Aeration+.038*Warp+.095*FMath::Abs(T));
             if(Wake>.035&&Track.Aeration>SmoothWater)
-                SmoothWater=FMath::Max(SmoothWater,Track.Aeration*FMath::SmoothStep(.035,.75,Wake));
+                SmoothWater=FMath::Max(SmoothWater,Track.Aeration*FMath::SmoothStep(.035,FullWake,Wake));
         }
         // A spreading pressure wave can still bend reflections long
         // after it stops breaking. Let coincident crests build steepness
@@ -5726,7 +5914,7 @@ void FFlood::Draw(FStreet& S)
             if(LandingAir.IsEmpty()) LandingAir=Froth;
             LandingAir[Seat]=FMath::Max(LandingAir[Seat],Fraction);
         }
-        if(Hit.IsSet()) {
+        if(Hit.IsSet()&&Hit->Down>0.) {
             if(LandingBows.IsEmpty()) {
                 LandingBows.Reserve(Bows.Num()+2*Breakers.Num());
                 LandingBows.Append(Bows);

@@ -1246,7 +1246,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         struct FHeelEdge {
             FBox Bounds;
             FQuat ToMember;
-            double Reach;
+            double Reach,Far;
             double Weight(V Ray) const {
                 const double Room=Bounds.ComputeSquaredDistanceToPoint(ToMember.RotateVector(Ray));
                 if(Room>=FMath::Square(Reach)) return 0.;
@@ -1285,7 +1285,9 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         TArray<FClearHook,TInlineAllocator<4>> ClearHooks;
         TArray<FBodyInstance*,TInlineAllocator<12>> FoldSupports;
         auto MountedHull=[](const FPart* Receiver) {
-            return Receiver&&(Receiver->Kind==FPart::Prop||Receiver->Kind==FPart::Wall);
+            // The same fixed support can change from a column to a pier
+            // when the floor breaks. Its finite ends do not change.
+            return Receiver&&(Receiver->Kind==FPart::Prop||Receiver->LoadBearing());
         };
         struct FShaft {V A,B;FBox Box;double Radius;int Wire=INDEX_NONE;bool PadSide=false;};
         TArray<FShaft,TInlineAllocator<24>> Shafts;
@@ -1629,7 +1631,21 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                             !Rigid->IsInstanceSimulatingPhysics()&&!Street.RigidReceivers.Contains(Object)))) {
                             const double Lip=FMath::Min(FBearingPatch::Lip,(Box.GetExtent()|Out.GetAbs())/Scale);
                             const FQuat ToMember=BodyFrame.GetRotation().Inverse()*Frame.GetRotation();
-                            EdgeIndex=HeelEdges.Add({FBox((Box.Min-Probe)/Scale,(Box.Max-Probe)/Scale),ToMember,Lip});
+                            // A clipped corner can leave two neighbouring digits
+                            // behind the brick, but only one behind its box.
+                            // Cache the true back support while the hull is locked.
+                            double Far=((Probe-Box.GetCenter())|Out)+(Box.GetExtent()|Out.GetAbs());
+                            if(Crushed&&!Toe.Seated&&!Toe.Embedded&&Out.GetAbsMax()<.99999) {
+                                Chaos::FVec3 Stretch;
+                                Chaos::FReal Margin;
+                                const auto* Shape=Chaos::UnwrapImplicit<Chaos::FConvex>(Hull,Stretch,Margin);
+                                if(Shape&&Stretch.GetAbsMin()>UE_SMALL_NUMBER) {
+                                    int32 Vertex=INDEX_NONE;
+                                    const V Back=Shape->SupportScaled(-Out,Margin,Stretch,Vertex);
+                                    if(Vertex!=INDEX_NONE) Far=FMath::Min(Far,(Probe-Back)|Out);
+                                }
+                            }
+                            EdgeIndex=HeelEdges.Add({FBox((Box.Min-Probe)/Scale,(Box.Max-Probe)/Scale),ToMember,Lip,Far/Scale});
                         }
                         // A released print can lag a tucked ankle by a
                         // full stride. Use the whole shin contact range
@@ -2185,9 +2201,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         auto FarHeel=[&](const FBarrier& Plane,V From,V& Move) {
             if(Plane.HeelBounds<0) return false;
             const auto& Lip=HeelEdges[Plane.HeelBounds];
-            const V Axis=Lip.ToMember.RotateVector(Plane.Axis);
-            const double Far=(Lip.Bounds.GetCenter()|Axis)+(Lip.Bounds.GetExtent()|Axis.GetAbs());
-            const double Gap=(From|Plane.Axis)-Far;
+            const double Gap=(From|Plane.Axis)-Lip.Far;
             if(Gap<0.) return false;
             const double Into=-(Move|Plane.Axis);
             const double Room=FMath::Max(.0,Gap-.31/Scale);

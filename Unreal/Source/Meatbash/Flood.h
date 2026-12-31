@@ -27,8 +27,10 @@ struct FFlood
         TArray<FPoint> Detail;
         int Sample[N]={};
         int Focus=MIN_int32;
-        bool Refined=false;
-        void Resolve(float Position,const FFlood* Tank,int AxisStride);
+        bool Refined=false,PressureFit=false;
+        // A supplied tank exposes its plate by default. A street
+        // flood can carry pressure waves without that gate.
+        void Resolve(float Position,const FFlood* Pool,int AxisStride,bool MeasureGate=true);
     } MeshX,MeshY;
     TArray<FVector> P,Normals;
     TArray<FVector2D> UV,Pigment,FoamTravel;

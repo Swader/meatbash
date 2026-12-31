@@ -137,6 +137,9 @@ struct FRecord
             if(Ar.IsLoading()) {
                 Other.Kind=FPart::Loose;
                 Other.Finish=P.Finish;
+                // The whole course shares one facade. Each cell has
+                // its own crop, so no additional name is stored.
+                Other.Facing=P.Facing;
                 Other.Site=P.Site;
                 Other.Size.X=P.Size.X;
                 Other.BulkDensity=P.BulkDensity;
@@ -576,18 +579,24 @@ bool CheckBrick039(FStreet& Source)
 
 // Opposite corners arrive first. The diagonal is not a bond. Each
 // later cell has two support paths with different accumulated damage.
-bool CheckBrickLoop(FStreet& Source)
+bool CheckBrickLoop(FStreet& Source,const FString& Facing)
 {
     FRecord Square=BrickRecord(false);
     auto& Base=Square.Part;
     Base.Size=V(24.,80.,80.);
     Base.Outline={{0,0},{1,0},{1,1},{0,1}};
     Base.Scars.Reset();
+    Base.Facing=Facing;
     auto& Joint=Square.Joint.Emplace();
     Joint.Seat=FTransform(Base.Angle,Base.Center);
     Joint.Links.Add({Base,FVector2D(80.,80.),{}});
     Joint.Links.Add({Base,FVector2D(80.,0.),{{0,.125f},{1,.25f}}});
     Joint.Links.Add({Base,FVector2D(0.,80.),{{0,.625f},{1,.8125f}}});
+    if(!Facing.IsEmpty()) {
+        Base.UV=FLinearColor(.05f,.04f,.25f,.85f);
+        for(auto& Link:Joint.Links)
+            Link.Other.UV=FLinearColor(.05f,.04f,.25f+Link.Offset.X*.05/80.,.85f-Link.Offset.Y*.04/80.);
+    }
     Joint.Place(Base);
     auto Transfer=[](FArchive& Ar,FRecord& Item) {
         Item.Header(Ar,CheckpointVersion);
@@ -596,6 +605,14 @@ bool CheckBrickLoop(FStreet& Source)
     TArray<uint8> Bytes;
     FMemoryWriter Out(Bytes);
     if(!Transfer(Out,Square)) return false;
+    FRecord Mixed=Square;
+    Mixed.Joint->Links.Last().Other.Facing=TEXT("factory1");
+    TArray<uint8> InvalidBytes;
+    FMemoryWriter Bad(InvalidBytes);
+    if(Transfer(Bad,Mixed)) return false;
+    Mixed.Part.Facing=TEXT("sash");
+    for(auto& Link:Mixed.Joint->Links) Link.Other.Facing=Mixed.Part.Facing;
+    if(Mixed.Joint->Fits(Mixed.Part)) return false;
     FRecord Restored;
     FMemoryReader In(Bytes);
     if(!Transfer(In,Restored)||!In.AtEnd()||!Restored.Joint||!Restored.Joint->Shape.IsEmpty()) return false;
@@ -614,6 +631,10 @@ bool CheckBrickLoop(FStreet& Source)
        !M->GetCenterOfMass().Equals(B.P+B.R.RotateVector(V(0.,40.,40.)),.02)||
        !M->GetPhysicsLinearVelocity().Equals(B.Velocity,.01)||!M->GetPhysicsAngularVelocityInRadians().Equals(B.Spin,.001))
         return false;
+    for(int i=0;i<4;++i) {
+        const auto& Cell=Read->Cell(Rig->Parts.FindChecked(M),i);
+        if(Cell.Facing!=Facing||Cell.UV!=Joint.Cell(Base,i).UV) return false;
+    }
     for(int i=1;i<=2;++i) {
         const auto& Edges=Read->Links[i].Beds;
         if(Edges.Num()!=2) return false;
@@ -1324,11 +1345,11 @@ void FStreet::Load()
         } else {
             UE_LOG(LogTemp,Display,TEXT("039 course restored three moving cells, both beds and a clear corner, rejected nine corrupt records"));
         }
-        if(!CheckBrickLoop(*this)) {
+        if(!CheckBrickLoop(*this,TEXT(""))||!CheckBrickLoop(*this,TEXT("loft2"))) {
             ChecksOK=false;
             UE_LOG(LogTemp,Error,TEXT("A loop lost a path or its wear, or accepted corrupt material"));
         } else {
-            UE_LOG(LogTemp,Display,TEXT("03A ring restored four moving cells and four joints and rejected four corrupt paths"));
+            UE_LOG(LogTemp,Display,TEXT("03A rings restored bare and faced brick, four UV crops, four joints and rejected mixed finishes and corrupt paths"));
         }
         if(!CheckBearingResume(*this)) {
             ChecksOK=false;

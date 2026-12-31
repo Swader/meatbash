@@ -29520,6 +29520,96 @@ void FStreet::Verify(bool Write)
                         BedSlat->DestroyComponent();
                         HookWalker.PublishSkin(HookSkin);
                     }
+                    // Collapse f387, leg 2. Two adjacent heel fibres straddle
+                    // the projected back of a brick's box. Both are beyond the
+                    // clipped brick itself and have a clear lane beside it.
+                    if(HookFoot==0) {
+                        constexpr int BevelTipA=18,BevelTipB=19;
+                        FPart BevelBrick;
+                        BevelBrick.Kind=FPart::Loose;
+                        BevelBrick.Finish=TEXT("brick");
+                        BevelBrick.Size=V(44.,14.33,21.02);
+                        BevelBrick.Outline={{.35,0},{1,0},{1,.65},{.65,1},{0,1},{0,.35}};
+                        const V BevelSlope(0.,1./BevelBrick.Size.Y,1./BevelBrick.Size.Z);
+                        const V BevelOut=BevelSlope.GetSafeNormal();
+                        const double BoxBack=1./BevelSlope.Size(),ClayBack=.65*BoxBack;
+                        const V BevelPivot=HookSkin.Pads[2]+Up*(.115-HookSkin.Pads[2].Z);
+                        const V BevelBase=HookWalker.Pads[2].Joint.TransformPositionNoScale(BevelPivot);
+                        const V BevelAnkle=HookFrame.TransformPosition(BevelBase);
+                        const V BevelProbe=V(17.5,0.,0.)+BevelOut*(ClayBack+19.878);
+                        BevelBrick.Angle=FRotationMatrix::MakeFromXZ(HookWalker.Pos()-BevelAnkle,Up).Rotator();
+                        BevelBrick.Center=BevelAnkle-BevelBrick.Angle.RotateVector(BevelProbe);
+                        const FTransform BevelFrame(BevelBrick.Angle,BevelBrick.Center);
+                        const auto BevelLocal=HookFrame.GetRelativeTransform(BevelFrame);
+                        const V BevelStart[2]{V(26.,0.,0.)-BevelOut*(BoxBack+.96),V(26.,0.,0.)-BevelOut*(BoxBack-2.27)};
+                        const FQuat BevelTurn=FQuat::FindBetweenNormals((HookSkin.P[BevelTipB]-BevelPivot).GetSafeNormal(),
+                            BevelLocal.InverseTransformVectorNoScale(V::ForwardVector));
+                        const FTransform BevelJoint(BevelTurn,BevelBase-BevelTurn.RotateVector(BevelPivot));
+                        auto BevelAim=[&](int Id) {return BevelLocal.TransformPosition(BevelJoint.TransformPositionNoScale(HookSkin.P[Id]));};
+                        const V BevelEdge=HookSkin.P[BevelTipB]-HookSkin.P[BevelTipA];
+                        auto BevelPrior=MakeUnique<FCreature>(HookWalker);
+                        auto BevelFoot=MakeUnique<FCreature>(HookWalker);
+                        BevelFoot->Pads[2].Joint=BevelJoint;
+                        BevelFoot->Squeeze=1.f;
+                        for(int Id=0;Id<HookSkin.P.Num();++Id) if(HookSkin.Bones[Id].R==9) {
+                            const double Mix=FMath::Clamp(((HookSkin.P[Id]-HookSkin.P[BevelTipA])|BevelEdge)/BevelEdge.SizeSquared(),0.,1.);
+                            const double Share=HookSkin.PadInfluence(Id,false);
+                            const V Aim=BevelAim(Id);
+                            V BevelPosition=Aim+FMath::Lerp(BevelStart[0]-BevelAim(BevelTipA),BevelStart[1]-BevelAim(BevelTipB),Mix);
+                            BevelPosition.X=FMath::Max(BevelPosition.X,BevelStart[0].X);
+                            BevelPrior->Pose[Id]=FMath::Lerp(HookWalker.Pose[Id],BevelLocal.InverseTransformPosition(BevelPosition),Share);
+                            BevelFoot->Pose[Id]=FMath::Lerp(HookWalker.Pose[Id],BevelLocal.InverseTransformPosition(Aim),Share);
+                        }
+                        BevelPrior->PublishSkin(HookSkin);
+                        TArray<FTransform,TInlineAllocator<4>> BevelJoints;
+                        for(const auto& LimbJoint:HookWalker.Pads) BevelJoints.Add(LimbJoint.Joint);
+                        auto* BevelBody=Add(BevelBrick);
+                        auto& BevelTrack=RigidReceivers.FindChecked(BevelBody);
+                        auto BevelRead=[&]() {
+                            FPhysicsCommand::ExecuteRead(BevelBody->BodyInstance.GetPhysicsActor(),[&](const FPhysicsActorHandle&) {
+                                BevelTrack.ReadLocked(BevelBody->BodyInstance,Frame);
+                            });
+                        };
+                        BevelRead();
+                        TGuardValue<int> BevelClock(Frame,Frame+1);
+                        BevelRead();
+                        Require(BevelFoot->SkinStep+1==Frame&&!BevelFoot->Pads[2].Support.IsValid()&&BevelTrack.Continuous&&
+                            BevelTrack.Start.Equals(BevelTrack.End,.001),TEXT("A free heel returns beside an unmoving loose brick"));
+                        const double BevelStroke=BevelFoot->PadSpeedLimit()/60.;
+                        BevelFoot->Deform(HookSkin,*this,1.f/60,&HookFrame,{},BevelJoints);
+                        int BevelMembers=0;
+                        VisitContactHulls(BevelBody->BodyInstance,[&](const auto& Hull,const FTransform& Basis,const FBox& Bounds) {
+                            ++BevelMembers;
+                            Chaos::FVec3 BackNormal,FaceNormal;
+                            const double BackGap=Hull.PhiWithNormal(-BevelOut*BoxBack,BackNormal);
+                            const double FrontGap=Hull.PhiWithNormal(Basis.InverseTransformPosition(BevelAnkle),FaceNormal);
+                            const double FarBound=(Bounds.GetExtent()|BevelOut.GetAbs())-(Bounds.GetCenter()|BevelOut);
+                            Require((FaceNormal|BevelOut)>.999&&(BackNormal|BevelOut)<-.999&&
+                                FMath::Abs(FrontGap-19.878)<.05&&FMath::Abs(FarBound-BoxBack)<.05&&
+                                FMath::Abs(BackGap-(BoxBack-ClayBack))<.05,
+                                TEXT("The cooked brick has two opposed bevels inside its axial bounds"));
+                            for(int j=0;j<2;++j) {
+                                const int Id=j?BevelTipB:BevelTipA;
+                                const V From=BevelStart[j],Paid=From+(BevelAim(Id)-From).GetClampedToMaxSize(BevelStroke);
+                                const V To=Basis.InverseTransformPosition(HookFrame.TransformPosition(BevelFoot->Pose[Id]));
+                                const double BoxRoom=-(From|BevelOut)-FarBound;
+                                const double ClayRoom=-(From|BevelOut)-(BoxBack-BackGap);
+                                const double BevelLane=FMath::Min(From.X,Paid.X)-Bounds.Max.X;
+                                UE_LOG(LogTemp,Display,TEXT("Bevel heel %d box %.4f back %.4f lane %.4f draw %.4f budget %.4f to %s"),
+                                    Id,BoxRoom,ClayRoom,BevelLane,V::Dist(From,To),BevelStroke,*To.ToCompactString());
+                                Require(HookSkin.PadInfluence(Id,false)==1.&&ClayRoom>FSkinPlane::Clearance&&
+                                    (j?BoxRoom<0.:BoxRoom>0.)&&BevelLane>FSkinPlane::Clearance,
+                                    TEXT("Both heel fibres can take their paid stroke outside the cooked solid"));
+                                Require(V::Dist(From,To)<=BevelStroke+FSkinPlane::Clearance&&
+                                    !FMath::LineBoxIntersection(Bounds,From,To,To-From),
+                                    TEXT("The empty corner of a brick cannot haul one heel fibre through its neighbour"));
+                            }
+                        });
+                        Require(BevelMembers==1,TEXT("The returning heel sees exactly one convex brick"));
+                        RigidReceivers.Remove(BevelBody);
+                        Remove(BevelBody);
+                        HookWalker.PublishSkin(HookSkin);
+                    }
                     // Collapse f374. The two sides of this free heel started
                     // clear beside a loose iron panel. Hold the panel still
                     // and repeat with the same outline mounted. The incoming
@@ -29611,6 +29701,68 @@ void FStreet::Verify(bool Write)
                         HookWalker.PublishSkin(HookSkin);
                         Require(Random.GetCurrentSeed()==LandingRandom&&Scatter.GetCurrentSeed()==LandingScatter,
                             TEXT("A heel contact and panel cleanup preserve the game and fracture random streams"));
+                    }
+                    // A fixed shop column becomes a pier when the floor falls.
+                    // The ankle is beside its +X face and the trailing heel
+                    // returns across the open space beyond the -Y corner.
+                    if(HookFoot==0) {
+                        const auto PierSeed=Random.GetCurrentSeed(),PierDust=Scatter.GetCurrentSeed();
+                        constexpr int PierHeel=295;
+                        const V PierAnkle(31.,-26.,-150.),PierOld(-37.5,-34.75,-154.);
+                        FPart PierSample;
+                        PierSample.Finish=TEXT("cement");
+                        PierSample.Size=V(56.,56.,398.);
+                        PierSample.Angle=FRotationMatrix::MakeFromYZ(HookAnkle-HookWalker.Pos(),Up).Rotator();
+                        PierSample.Center=HookAnkle-PierSample.Angle.RotateVector(PierAnkle);
+                        const FBox PierSolid(-PierSample.Size*.5,PierSample.Size*.5);
+                        const auto PierLocal=HookFrame.GetRelativeTransform(FTransform(PierSample.Angle,PierSample.Center));
+                        const V PierPivot=HookSkin.Pads[0]+Up*(.115-HookSkin.Pads[0].Z);
+                        const FQuat PierTurn=FQuat::FindBetweenNormals((HookSkin.P[PierHeel]-PierPivot).GetSafeNormal(),
+                            PierLocal.InverseTransformVectorNoScale(V(5.25,-12.5,3.8).GetSafeNormal()));
+                        const FTransform PierJoint(PierTurn,HookJoint.TransformPositionNoScale(PierPivot)-PierTurn.RotateVector(PierPivot));
+                        auto PierTarget=[&](int Id) {return PierLocal.TransformPosition(PierJoint.TransformPositionNoScale(HookSkin.P[Id]));};
+                        const V PierAim=PierTarget(PierHeel);
+                        auto PierPrior=MakeUnique<FCreature>(HookWalker);
+                        for(int Id=0;Id<HookSkin.P.Num();++Id) if(HookSkin.Bones[Id].R==3) {
+                            V PierStart=PierOld+(PierTarget(Id)-PierAim);
+                            PierStart.Y=FMath::Min(PierStart.Y,PierOld.Y);
+                            PierPrior->Pose[Id]=FMath::Lerp(HookWalker.Pose[Id],PierLocal.InverseTransformPosition(PierStart),
+                                HookSkin.PadInfluence(Id,false));
+                        }
+                        TArray<FTransform,TInlineAllocator<4>> PierJoints;
+                        for(const auto& LimbJoint:HookWalker.Pads) PierJoints.Add(LimbJoint.Joint);
+                        const double PierStroke=HookWalker.PadSpeedLimit()/60.;
+                        Require(HookSkin.PadInfluence(PierHeel,false)==1.&&PierOld.X+PierStroke<PierSolid.Min.X&&
+                            PierAim.X>PierSolid.Max.X&&FMath::Max(PierOld.Y,PierAim.Y)<PierSolid.Min.Y-FSkinPlane::Clearance,
+                            TEXT("The returning heel and its full path clear the finite market column"));
+                        for(auto PierKind:{FPart::Prop,FPart::Pier,FPart::Column}) {
+                            PierSample.Kind=PierKind;
+                            auto* PierObject=Add(PierSample);
+                            PierPrior->PublishSkin(HookSkin);
+                            auto PierFoot=MakeUnique<FCreature>(HookWalker);
+                            PierFoot->Pads[0].Joint=PierJoint;
+                            for(int Id=0;Id<HookSkin.P.Num();++Id) if(HookSkin.Bones[Id].R==3)
+                                PierFoot->Pose[Id]=FMath::Lerp(HookWalker.Pose[Id],PierJoint.TransformPositionNoScale(HookSkin.P[Id]),
+                                    HookSkin.PadInfluence(Id,false));
+                            PierFoot->Squeeze=1.f;
+                            TGuardValue<int> PierClock(Frame,Frame+1);
+                            Require(PierFoot->SkinStep+1==Frame&&!PierFoot->Pads[0].Support.IsValid()&&
+                                !PierObject->IsSimulatingPhysics()&&!RigidReceivers.Contains(PierObject),
+                                TEXT("A continuous free heel returns beside an immobile cement member"));
+                            PierFoot->Deform(HookSkin,*this,1.f/60,&HookFrame,{},PierJoints);
+                            const V PierEnd=PierLocal.TransformPosition(PierFoot->Pose[PierHeel]);
+                            const double PierDraw=V::Distance(PierOld,PierEnd);
+                            const bool PierCross=FMath::LineBoxIntersection(PierSolid,PierOld,PierEnd,PierEnd-PierOld);
+                            UE_LOG(LogTemp,Display,TEXT("Pier hook kind %d from %s aim %s to %s draw %.4f budget %.4f crossed %d"),
+                                int(PierKind),*PierOld.ToCompactString(),*PierAim.ToCompactString(),*PierEnd.ToCompactString(),
+                                PierDraw,PierStroke,int(PierCross));
+                            Require(!PierCross&&PierDraw<=PierStroke+FSkinPlane::Clearance,
+                                TEXT("An ankle tangent outside a fixed column cannot pull a free heel beyond its paid stroke"));
+                            Remove(PierObject);
+                        }
+                        HookWalker.PublishSkin(HookSkin);
+                        Require(Random.GetCurrentSeed()==PierSeed&&Scatter.GetCurrentSeed()==PierDust,
+                            TEXT("The fixed column trials preserve both random streams"));
                     }
                     Require(InnerDigit!=INDEX_NONE&&HookReach>FExposedBar::Radius,
                         TEXT("The returning foot has a free inward digit beyond the ankle"));
@@ -37770,6 +37922,67 @@ void FStreet::Verify(bool Write)
                     StreetLens::ThresholdEye(212.,240.,0.,0.)==255.,
                     TEXT("A normal throw, a view inside and a free approach keep their original shop heights"));
                 LensBar->DestroyComponent();
+            }
+            // The pavement tree at the end of the outward pan. Aim back along the
+            // measured boom so only its length needs to change on the next step.
+            {
+                const V BarkShift(191200.,-181300.,0.);
+                const V BarkLead=BarkShift+V(2107.75,568.25,88.);
+                const V BarkStart=BarkShift+V(2809.83,593.87,340.44);
+                const V BarkRoot=BarkLead+Up*(.53*88.);
+                const Rot BarkLook(-13.2,-165.17,0.);
+                FPart BarkTrunk;
+                BarkTrunk.Kind=FPart::Timber;
+                BarkTrunk.Finish=TEXT("bark");
+                BarkTrunk.Site=-9;
+                BarkTrunk.Center=BarkShift+V(2610.,663.,254.);
+                BarkTrunk.Size=V(38.,38.,490.);
+                auto* BarkTree=Add(BarkTrunk);
+                auto BarkSweep=[&](V From,V To,double Width) {
+                    FHitResult Stop;
+                    World->SweepSingleByChannel(Stop,From,To,FQuat::Identity,ECC_Camera,
+                        FCollisionShape::MakeSphere(Width),FCollisionQueryParams{});
+                    return Stop;
+                };
+                for(int BarkHz:{24,60}) {
+                    auto BarkRig=MakeUnique<FStreet>(Pawn);
+                    BarkRig->Directed=true;
+                    BarkRig->Time=10.f;
+                    auto& BarkPlayer=BarkRig->Player;
+                    BarkPlayer.Body=Component<USphereComponent>();
+                    BarkPlayer.Body->SetSphereRadius(88.);
+                    BarkPlayer.Body->SetWorldLocation(BarkLead);
+                    BarkPlayer.Facing=Dir(BarkLook.Vector());
+                    BarkRig->Solid(BarkPlayer.Body,true,100.f,ECR_Ignore);
+                    BarkRig->View=BarkLook;
+                    BarkRig->Lens=(BarkRoot-BarkStart).Rotation();
+                    BarkRig->Camera=BarkStart;
+                    const float BarkDt=1.f/BarkHz;
+                    const V BarkGoal=BarkLead+Up*(.92*88.)-BarkLook.Vector()*536.+(Up^BarkPlayer.Facing)*118.;
+                    const V BarkEye=StreetLens::FrameEnd(BarkRoot,BarkGoal,88.,false,BarkSweep);
+                    const V BarkAxis=(BarkEye-BarkRoot).GetSafeNormal();
+                    const double BarkReach=FMath::FInterpTo(V::Dist(BarkRoot,BarkStart),V::Dist(BarkRoot,BarkEye),BarkDt,7.);
+                    const V BarkNext=BarkRoot+BarkAxis*BarkReach;
+                    const auto BarkHit=BarkSweep(BarkNext-BarkAxis*123.,BarkNext,84.);
+                    auto BarkClear=[&](V At) {
+                        return !BarkSweep(BarkRoot,At,28.).bBlockingHit&&!BarkSweep(BarkStart,At,28.).bBlockingHit;
+                    };
+                    Require(StreetLens::FrameEnd(BarkRoot,BarkStart,88.,false,BarkSweep).Equals(BarkStart,.01)&&
+                        BarkHit.GetComponent()==BarkTree&&BarkHit.bStartPenetrating&&BarkClear(BarkNext)&&
+                        !BarkSweep(BarkRoot,BarkGoal,28.).bBlockingHit&&V::Dist(BarkGoal,BarkEye)>31.,
+                        TEXT("The tree intercepts the broad margin on retraction while both camera paths stay clear"));
+                    BarkRig->CameraStep(BarkDt);
+                    const double BarkTravel=V::Dist(BarkStart,BarkRig->Camera);
+                    const double BarkGain=V::Dist(BarkStart,BarkEye)-V::Dist(BarkRig->Camera,BarkEye);
+                    const double BarkLimit=1470.*BarkDt;
+                    UE_LOG(LogTemp,Display,TEXT("Bark view %d Hz overlap %.3f step %.3f travel %.3f gain %.3f"),
+                        BarkHz,BarkHit.PenetrationDepth,V::Dist(BarkStart,BarkNext),BarkTravel,BarkGain);
+                    Require(BarkGain>.5*FMath::Min(BarkLimit,V::Dist(BarkStart,BarkNext))&&BarkTravel<=BarkLimit+.01&&
+                        BarkClear(BarkRig->Camera)&&BarkRig->View.Equals(BarkLook,.0001),
+                        TEXT("The eye closes along the pavement within its slew budget and keeps the player's aim"));
+                    BarkPlayer.Body->DestroyComponent();
+                }
+                Remove(BarkTree);
             }
             // Same shelf, same line of sight. A longer request puts
             // the start of the final metre inside the wide margin.
