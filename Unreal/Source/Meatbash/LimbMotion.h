@@ -1507,9 +1507,12 @@ struct FLimbMotion
             FullDrop=FMath::Max(FullDrop,V::Dist(Free,Peer)-Radius);
             FullStop=FMath::Max(FullStop,V::Dist(Pulled,Peer)-Radius);
         };
-        for(int j=0;j<3;++j) if(j!=Corner) Measure(Aim[j],Reach2[j]);
-        for(const auto& Link:Loaded) Measure(Link.Peer,Link.Limit2);
-        OtherEdges(Measure);
+        auto EachEdge=[&](auto Visit) {
+            for(int j=0;j<3;++j) if(j!=Corner) Visit(Aim[j],Reach2[j]);
+            for(const auto& Link:Loaded) Visit(Link.Peer,Link.Limit2);
+            OtherEdges(Visit);
+        };
+        EachEdge(Measure);
         if(FullStop>=FullDrop) return Free;
         if(!TautStop) {
             // The new seat must fit every stitch and clear both
@@ -1519,6 +1522,34 @@ struct FLimbMotion
             Held[Corner]=Pulled;
             FSkinPlane Wall;
             if(Hold(Hull,Bounds,Old,Held,Wall,{},{},0.,Knots)||!ClearFan(Pulled)) return Free;
+        } else if(!Thin&&FullStop>0.&&!Loaded.IsEmpty()) {
+            // A second face can seat the weld yet leave a taut fibre
+            // just beyond reach. Slide along the common tangent of the
+            // arrest and the nearest surface without spending either gap.
+            const V Step=Pulled-Aim[Corner];
+            const double Spare=Draw*Draw-Step.SizeSquared();
+            Chaos::FVec3 Face;
+            if(Spare<=0.||Hull.PhiWithNormal(Pulled,Face)<=0.) return Pulled;
+            V Along=Step^V(Face);
+            if(!Along.Normalize()) return Pulled;
+            double High=FMath::Sqrt(Spare),Low=-High;
+            EachEdge([&](V Peer,double Limit2) {
+                const V Edge=Peer-Pulled;
+                const double Mid=Edge|Along;
+                const double Room=Limit2-(Edge-Along*Mid).SizeSquared();
+                if(Room<0.) {Low=DBL_MAX;return;}
+                const double Half=FMath::Sqrt(Room);
+                Low=FMath::Max(Low,Mid-Half);
+                High=FMath::Min(High,Mid+Half);
+            });
+            if(Low>High) return Pulled;
+            const V Seat=Pulled+Along*FMath::Clamp(.0,Low,High);
+            const V Before=End.InverseTransformPosition(Start.TransformPosition(Old[Corner]));
+            if(V::DistSquared(Seat,Before)>=V::DistSquared(Pulled,Before)) return Pulled;
+            V Held[3]={Aim[0],Aim[1],Aim[2]};
+            Held[Corner]=Seat;
+            FSkinPlane Wall;
+            if(!Hold(Hull,Bounds,Old,Held,Wall,{},{},0.,Knots)&&ClearFan(Seat)) return Seat;
         }
         return Pulled;
     }

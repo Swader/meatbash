@@ -2,6 +2,7 @@
 #include "LimbMotion.h"
 #include "BearingPatch.h"
 #include "Async/ParallelFor.h"
+#include "Chaos/Box.h"
 #include "Chaos/Convex.h"
 #include "Chaos/ImplicitObjectScaled.h"
 #include "Misc/CommandLine.h"
@@ -1406,6 +1407,90 @@ static V FitStitch(V Start,V Driver,V Old,V Other,V Free,V Goal,double Limit2,do
     return Travel<Distance?Other+Axis*Travel:Goal;
 }
 
+// Faces 3329 and 5473 meet at one weld (2277/3709). Use a solid
+// box as a controlled receiver, not an estimate of the missing chip.
+static bool CheckWeldedRim()
+{
+    const V Half(8.290,28.,37.342);
+    const FBox Bounds(-Half,Half);
+    const Chaos::TBox<Chaos::FReal,3> Box(Bounds.Min,Bounds.Max);
+    const Chaos::FImplicitObject& Hull=Box;
+    const FLimbMotion Track(
+        FTransform(Rot(-.618823,179.853438,5.554425),V(1119.151714,1078.415462,57.324187)),
+        FTransform(Rot(.008929,178.359074,5.623551),V(1118.915498,1078.146446,57.221308)));
+    // Both rows start with the weld. The prior world positions were
+    // recorded in the end frame. Convert them back to the moving start.
+    const V Prior[]={V(-9.650,31.812,-4.689),V(-9.745,35.306,-4.775),V(-10.077,41.669,-1.455),
+                     V(-10.114,17.529,-10.071),V(-9.327,19.253,-6.644)};
+    const int Face[][3]={{0,1,2},{0,3,4}};
+    V Old[2][3];
+    for(int f=0;f<2;++f) for(int j=0;j<3;++j)
+        Old[f][j]=Track.Start.InverseTransformPosition(Track.End.TransformPosition(Prior[Face[f][j]]));
+    // Six measured spans (including the relaxed triangle lengths).
+    // Columns are the two radii from the weld and the fixed outer edge.
+    // Compute before rounding: 2277-2279 is 12.227818 cm and
+    // 2277-2278 is 10.382667 cm from the full-size scan.
+    const double Span[][3]={{12.228,10.383,15.502},{15.342,16.356,8.745}};
+    const V Bed(26.889,76.703,1.270);
+    const V Incoming(-.946307,23.977379,-3.677963);
+    const V First(-8.582992,17.068234,-10.636303),Last(-9.964,11.755,-11.170);
+    const V Rim(-Half.X-FSkinPlane::Clearance,Half.Y+FSkinPlane::Clearance,Prior[0].Z);
+    constexpr double Draw=14.662;
+    bool Valid=V::Dist(Incoming,Rim)<Draw&&V::Dist(Rim,Last)>Span[1][0];
+    // Hold 3706 still. Move 3708 only part way to the later seat:
+    // the complete shift would put this same rim out of reach.
+    for(double Part:{0.,.5}) {
+        V End[]={Incoming,V(-8.045,29.511,-6.282),V(-2.157,33.143,.192),FMath::Lerp(First,Last,Part),Prior[4]};
+        FLimbMotion::FKnots Knots(&Track);
+        auto Clear=[&](int f,V At) {
+            const V P[]={At,End[Face[f][1]],End[Face[f][2]]};
+            FSkinPlane Wall;
+            return !Track.Hold(Hull,Bounds,Old[f],P,Wall,{},{},0.,&Knots);
+        };
+        auto Excess=[&](V At) {
+            double Peak=0.;
+            for(int f=0;f<2;++f) for(int j=1;j<=2;++j)
+                Peak=FMath::Max(Peak,V::Dist(End[Face[f][j]],At)-Span[f][j-1]);
+            return Peak;
+        };
+        for(int f=0;f<2;++f) {
+            const int A=Face[f][1],B=Face[f][2];
+            Valid&=V::Dist(Prior[0],Prior[A])<=Span[f][0]&&V::Dist(Prior[0],Prior[B])<=Span[f][1]&&
+                V::Dist(Prior[A],Prior[B])<=Span[f][2]&&V::Dist(End[A],End[B])<=Span[f][2]&&Clear(f,Rim);
+        }
+        Chaos::FVec3 Gauge;
+        Valid&=Hull.PhiWithNormal(Incoming,Gauge)<-3.&&Excess(Incoming)<.001&&Excess(Rim)<.001;
+        int Refits=0;
+        double Peak=0.;
+        V At=Incoming;
+        for(int f=0;f<2;++f) {
+            const V P[]={At,End[Face[f][1]],End[Face[f][2]]};
+            FSkinPlane Wall;
+            double Need[3]{};
+            if(!Track.Hold(Hull,Bounds,Old[f],P,Wall,Need,{},FSkinPlane::Clearance,&Knots)) continue;
+            // Only the shared point is free. Keep both outer seams.
+            Valid&=Need[1]<.001&&Need[2]<.001;
+            if(Need[0]<.001) continue;
+            At+=Wall.Normal*Need[0];
+            if(V::Dist(At,Bed)<=Draw||Excess(At)<=0.) continue;
+            const int g=1-f;
+            const double Reach2[]={0.,FMath::Square(Span[f][0]),FMath::Square(Span[f][1])};
+            const FLimbMotion::FLoadedEdge Loaded[]={{End[Face[g][1]],FMath::Square(Span[g][0])},
+                {End[Face[g][2]],FMath::Square(Span[g][1])}};
+            const V Held=Track.ReleasePatch(Hull,Bounds,Old[f],P,0,Bed,At,Draw,&Knots,Reach2,Loaded,
+                [](auto){},[&](V Trial){return Clear(g,Trial);});
+            ++Refits;
+            Peak=FMath::Max(Peak,V::Dist(At,Held));
+            At=Held;
+        }
+        const bool Across=Clear(0,At),Along=Clear(1,At);
+        UE_LOG(LogTemp,Display,TEXT("Welded rim %.2f refits %d step %.4f gap %.4f clear %d %d end %s"),
+            Part,Refits,Peak,Excess(At),int(Across),int(Along),*At.ToCompactString());
+        Valid&=Across&&Along&&Excess(At)<.001;
+    }
+    return Valid;
+}
+
 static bool CheckStitchStroke()
 {
     bool Valid=true;
@@ -1471,6 +1556,7 @@ bool CheckTurningChip(FStreet& Rig,V Base)
     Fold.BindSweeps();
     bool Valid=Track.Continuous;
     Valid&=CheckStitchStroke();
+    Valid&=CheckWeldedRim();
     double Raw=0.,Held=0.,Open=0.,KnownCut=0.,Longest=0.,Loaded=0.;
     for(double Above:{0.,54.}) {
         FProcMeshSection Prior;
