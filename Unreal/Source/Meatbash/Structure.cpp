@@ -1103,7 +1103,21 @@ void FStreet::FailureFront()
                 const auto& Panel=Parts[Bay];
                 if(!Panel.Angle.Vector().Equals(Fixture.Angle.Vector(),.0001)) return false;
                 const double Along=Panel.Angle.UnrotateVector(Fixture.Center-Panel.Center).Y;
-                return FMath::Abs(Along)<.5*(Fixture.Size.Y+Panel.Size.Y);
+                if(FMath::Abs(Along)>=.5*(Fixture.Size.Y+Panel.Size.Y)) return false;
+                if(Fixture.Finish!=TEXT("EscapeLanding")) return true;
+                if(!Panel.Masonry()||Panel.Outline.Num()<3) return false;
+                // StreetDetail's five plates have two bolt rows. Test each
+                // pin at the facade face, 66 cm behind the landing origin
+                // (946 - 880). Glass cannot keep a fastener in its socket.
+                const FTransform GratePose(Fixture.Angle,Fixture.Center);
+                auto BacksBolt=[&](const FPart& Solid) {
+                    for(int i=-2;i<=2;++i) for(double Z:{-37.,-73.}) {
+                        const V Pin=GratePose.TransformPosition(V(-66.,113.6*i,Z));
+                        if(Solid.ClosestOnPrism(Pin).Equals(Pin,.001)) return true;
+                    }
+                    return false;
+                };
+                return Panel.HasWindows()?Panel.WindowFrame().ContainsByPredicate(BacksBolt):BacksBolt(Panel);
             });
             if(!Supported) Unbolt(M,Fixture);
         }

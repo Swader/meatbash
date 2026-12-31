@@ -132,6 +132,12 @@ When a joint opens, up to four groups of three grains now leave those edges with
 
 A corner can hit the pavement while most of the wall is still in the air. [CoursePickup](Source/Meatbash/Pavement.cpp) clips each member at the launch height and bounds the projected area that can raise dust. In the upright test this cuts the area from 2,880 to 1,152 cm². At 30° in either direction it gives 2,217 cm² and lying flat it gives 10,800 cm². The pressure and the three jets match after reversing the members and turning them through 117°. A concave outline at an oblique angle can still enclose some empty space in this estimate.
 
+### When a fire escape loses its bolts
+
+A broken storey used to hold a landing if the surviving wall overlapped it in plan. In the [original test](Evidence/Living2558/Read.log), the edge of that wall was 118.86 cm above the steel. None of the ten bolts hit masonry. The landing stayed up.
+
+[FailureFront](Source/Meatbash/Structure.cpp) now tests both rows of bolts on all five plates against the remaining masonry, including the openings in the windows. The [checkpoint test](Evidence/Living2560/Read.log) keeps the landing on a sill with three bolts in brick. Moving the same length of bearing above the window leaves the brick attached and drops the steel. This checks whether any bolt still has a socket. It does not measure bending, pullout force or the load one bolt can carry.
+
 ## What changes first
 
 1. **Find the last support.** In [CheckBearingResume](Source/Meatbash/Checkpoint.cpp) compare one upper bay resting on three lower bays with the identical bay and all three seats moved to the opposite wall. Leave out the slab, header and returns. The first bay stays. The second must begin falling within 0.5 s. Preserve the existing case where a slab can span opposite walls. Test an adjacent unsupported bay beside a supported one at the same height.

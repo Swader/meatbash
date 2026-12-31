@@ -1097,6 +1097,70 @@ bool CheckBearingResume(FStreet& Source)
             Rig->Remove(Support);
             Rig->FailureFront();
         }
+        // The landing belongs to the -Y frontage. Bay 3 carries the
+        // adjacent strip of bay 4 through a vertical cut, without a slab.
+        // The two strips have the same span but only the sill reaches steel.
+        const Rot Egress(0.,-90.,0.);
+        auto EgressBay=[&](int Column,int Level) {
+            FPart Bay=LowerBay(1,Column);
+            Bay.Angle=Egress;
+            Bay.Center=Tower.Center+Egress.RotateVector(Bay.Center-Tower.Center)+Up*(Level*Rise);
+            Bay.UV.A-=Level*Bay.UV.G;
+            if(Level) Bay.Kind=FPart::Hanging;
+            return Bay;
+        };
+        auto* ThirdSeat=ReleaseSeat(EgressBay(3,0));
+        const FPart Adjacent=EgressBay(3,1),Opening=EgressBay(4,1);
+        const auto Strips=Opening.WindowFrame(nullptr);
+        FPart Grate;
+        Grate.Site=0;Grate.Kind=FPart::Prop;Grate.Finish=TEXT("EscapeLanding");
+        Grate.Angle=Egress;Grate.Size=V(130.,474.,164.);
+        Grate.Center=Tower.Center+Egress.RotateVector(V(946.,549.,462.+Rise));
+        const double SideGap=Egress.UnrotateVector(Grate.Center-Adjacent.Center).Y-.5*(Grate.Size.Y+Adjacent.Size.Y);
+        for(bool Low:{true,false}) {
+            const auto* Strip=Strips.FindByPredicate([&](const FPart& Cell) {
+                return FMath::IsNearlyEqual(Cell.Size.Y,Opening.Size.Y,.001)&&(Cell.Center.Z<Opening.Center.Z)==Low;
+            });
+            if(!Strip) return false;
+            V At=Strip->Center;
+            const double JointLength=FPart::SharedCut(Adjacent,*Strip,0.,At);
+            const double Overhead=Strip->Center.Z-.5*Strip->Size.Z-Grate.Center.Z-.5*Grate.Size.Z;
+            FPart Fixed=*Strip;
+            Fixed.Kind=FPart::Hanging;
+            auto* PierBay=Rig->Add(Adjacent);
+            auto* Edge=Rig->Add(Fixed);
+            auto* Iron=Rig->Add(Grate);
+            // Probe each actual plate and the masonry behind both bolt rows.
+            const auto Pose=Iron->GetComponentTransform();
+            int Plates=0,Backed=0;
+            for(int i=-2;i<=2;++i) {
+                const double Y=i*113.6;
+                auto Pin=[&](double X,double Z){return Pose.TransformPosition(V(X,Y,Z));};
+                const auto Hit=Rig->Trace(Pin(-48.,-53.),Pin(-65.,-53.));
+                Plates+=Hit.GetComponent()==Iron&&FMath::Abs(Hit.Distance-13.75)<.15;
+                for(double Z:{-37.,-73.}) {
+                    const auto Bolt=Rig->Trace(Pin(-60.,Z),Pin(-80.,Z),0,Iron);
+                    if(Bolt.bBlockingHit) {
+                        Valid&=Bolt.GetComponent()==Edge;
+                        ++Backed;
+                    }
+                }
+            }
+            Rig->Failing.Add(0);
+            Rig->FailureFront();
+            const bool Bonded=Rig->Parts.FindChecked(PierBay).Kind==FPart::Hanging&&!PierBay->IsSimulatingPhysics()&&
+                Rig->Parts.FindChecked(Edge).Kind==FPart::Hanging&&!Edge->IsSimulatingPhysics();
+            const bool Mounted=Rig->Parts.FindChecked(Iron).Kind==FPart::Prop&&!Iron->IsSimulatingPhysics();
+            const bool Detached=Rig->Parts.FindChecked(Iron).Kind==FPart::Loose&&Iron->IsSimulatingPhysics();
+            UE_LOG(LogTemp,Display,TEXT("Landing bed low %d joint %.2f side %.2f above %.2f plates %d bolts %d bonded %d mounted %d detached %d"),
+                int(Low),JointLength,SideGap,Overhead,Plates,Backed,int(Bonded),int(Mounted),int(Detached));
+            Valid&=Bonded&&JointLength>60.&&SideGap>33.&&Plates==5&&
+                (Low?(Backed==3&&Mounted):(Overhead>118.&&Backed==0&&Detached));
+            Rig->Remove(Iron);Rig->Remove(Edge);Rig->Remove(PierBay);
+            Rig->FailureFront();
+            Valid&=Rig->Failing.IsEmpty();
+        }
+        Rig->Remove(ThirdSeat);
         Rig->Remove(Second);Rig->Remove(First);
         Valid&=Rig->Parts.IsEmpty()&&Rig->Failing.IsEmpty();
     }
