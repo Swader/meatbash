@@ -31586,6 +31586,92 @@ void FStreet::Verify(bool Write)
                 Crawler->Body->DestroyComponent();
             }
             RollDeck->DestroyComponent();
+            // A returning forepaw can reach the ground between the two
+            // thrusts. Compare the same departure on a fixed tread, in
+            // mid-swing and on a loose plate with nothing underneath.
+            for(int RelayHz:{24,60,120}) for(int RelayCase:{0,1,2,3}) {
+                auto RelayRig=MakeUnique<FStreet>(Pawn);
+                RelayRig->Tune=Tune;
+                RelayRig->Invasion=Invasion;
+                RelayRig->Mucus=Mucus;
+                RelayRig->FleshContact=FleshContact;
+                RelayRig->Materials=Materials;
+                RelayRig->Stage=Hunting;
+                auto& RelayBody=RelayRig->Player;
+                RelayBody.Mass=100.f;
+                const double RelayR=RelayBody.FreeRadius();
+                RelayRig->Spawn(RelayBody,CurbTop+Up*(1.28*RelayR),0);
+                const auto& RelayScan=LoadScan(RelayBody.Anatomy)[0];
+                const V RelayHome=RelayScan.Pads[1]*RelayR;
+                const V RelaySite=CurbTop+Flat(RelayHome);
+                const bool RelayLoose=RelayCase==3;
+                auto* RelayPlate=PrepareShape(TEXT("Cube"),TEXT("iron"),RelaySite-Up*2.,V(76,72,4),Rot::ZeroRotator);
+                RelayRig->Solid(RelayPlate,RelayLoose,10.f);
+                const float RelayDt=1.f/RelayHz;
+                auto& RelayPad=RelayBody.Pads[1];
+                RelayPad.Release=CurbTop+RelayHome-V::ForwardVector*12.;
+                RelayPad.StartStep(1);
+                // Four 24 Hz, ten 60 Hz and twenty 120 Hz intervals
+                // leave the same 1.33 ms on this diagonal's return.
+                const float RelayTail=RelayCase==1?RelayPad.StepSpan-1.f/6.f:RelayCase==2?.25f*RelayPad.StepSpan:0.f;
+                RelayPad.StepTime=2.f*RelayDt+RelayTail;
+                RelayBody.Preload=KINDA_SMALL_NUMBER;
+                const float RelayPhase=RelayBody.NextPreload(.125f,0.f);
+                RelayBody.Preload=RelayBody.NextPreload(.125f-RelayDt,0.f);
+                RelayRig->Animate(RelayBody,RelayDt);
+                const V RelayFrom=RelayBody.Feet[7];
+                const bool RelayFree=RelayBody.Plants.IsEmpty()&&!RelayPad.Support.IsValid();
+                auto RelayPoint=[&](int RelayId) {
+                    return RelayBody.Hide->GetComponentTransform().TransformPosition(
+                        RelayBody.Hide->GetProcMeshSection(0)->ProcVertexBuffer[RelayId].Position);
+                };
+                TArray<V> RelayOld;
+                for(int RelayId:RelayScan.Soles[1]) RelayOld.Add(RelayPoint(RelayId));
+                ++RelayRig->Frame;
+                RelayBody.Preload=RelayPhase;
+                RelayRig->Animate(RelayBody,RelayDt);
+                // Test the published sole independently of the stance
+                // flag. Keep the unextended chord and the existing 1.4 cm
+                // tread tolerance distinct. A ray alone earns no lift.
+                double RelayGap=DBL_MAX;
+                bool RelayDirect=false,RelayNear=false;
+                for(int RelayJ=0;RelayJ<RelayOld.Num();++RelayJ) {
+                    const V RelayTip=RelayPoint(RelayScan.Soles[1][RelayJ]);
+                    const V RelayPast=RelayOld[RelayJ];
+                    const double RelayHeight=RelayTip.Z-RelaySite.Z;
+                    if(FMath::Abs(RelayHeight)<FMath::Abs(RelayGap)) RelayGap=RelayHeight;
+                    if(RelayPast.Z<=RelayTip.Z||FMath::Abs(RelayHeight)>1.4) continue;
+                    const auto RelaySweep=Trace(RelayPast,RelayTip-Up*1.4,0.f,RelayBody.Body);
+                    if(!RelaySweep.IsValidBlockingHit()||RelaySweep.GetComponent()!=RelayPlate||RelaySweep.ImpactNormal.Z<.99) continue;
+                    RelayNear=true;
+                    RelayDirect|=Trace(RelayPast,RelayTip,0.f,RelayBody.Body).GetComponent()==RelayPlate;
+                    if(RelayDirect) break;
+                }
+                const double RelayDraw=V::Distance(RelayFrom,RelayBody.Feet[7]);
+                const bool RelayPrint=RelayBody.Plants.Num()==1&&RelayPad.Support.Get()==RelayPlate&&
+                    RelayBody.Plants[0].Index==7&&RelayBody.Plants[0].Floor.Get()==RelayPlate&&
+                    RelayScan.Soles[1].Contains(RelayBody.Plants[0].TreadDigit);
+                const double RelayWork=RelayBody.JumpSpeed(Tune.Jump)*(FCreature::Extension(RelayBody.NextPreload(RelayDt,0.f))-
+                    FCreature::Extension(RelayBody.Preload));
+                const double RelayBefore=QueuedRise(RelayBody.Body);
+                RelayRig->Move(RelayBody,{},RelayDt);
+                const double RelayRise=QueuedRise(RelayBody.Body)-RelayBefore;
+                UE_LOG(LogTemp,Display,TEXT("Launch handoff %d Hz case %d tail %.6f gap %.4f direct %d near %d draw %.3f free %d print %d rise %.3f available %.3f"),
+                    RelayHz,RelayCase,RelayTail,RelayGap,int(RelayDirect),int(RelayNear),RelayDraw,int(RelayFree),int(RelayPrint),RelayRise,RelayWork);
+                const bool RelayReady=RelayFree&&RelayDraw<=RelayBody.PadSpeedLimit()*RelayDt+.1&&RelayNear==(RelayCase!=2)&&
+                    RelayPlate->IsSimulatingPhysics()==RelayLoose&&RelayWork>0.&&
+                    !Trace(RelaySite,RelaySite-Up*RelayR,1.f,RelayBody.Body,RelayPlate).bBlockingHit;
+                Require(RelayReady,
+                    TEXT("The returning forepaw reaches the finite tread within a stroke only near the end of its descent"));
+                if(RelayReady) Require(RelayCase<2?RelayPrint&&RelayRise>0.&&RelayRise<=RelayWork+.1&&
+                    (RelayCase||FMath::Abs(RelayRise-RelayWork)<.1):
+                    RelayBody.Plants.IsEmpty()&&FMath::Abs(RelayRise)<.01,
+                    TEXT("Only a settled sole on a bearing tread can transmit the remaining extension"));
+                for(auto* Member:{RelayBody.Hide,RelayBody.Legs,RelayBody.Ribbons,RelayBody.Tendon,RelayBody.Fibres})
+                    if(Member) Member->DestroyComponent();
+                RelayBody.Body->DestroyComponent();
+                RelayPlate->DestroyComponent();
+            }
         }
         // A physical Shift press reports both the tap and held states.
         // Check the velocity queued in Chaos before any physics substep.
