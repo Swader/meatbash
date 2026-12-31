@@ -4,6 +4,16 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Editor 2530 • One punch beside a window","Niel2137926399197376645",26.48,"Living2530/Masonry",7.2,1.67,"Watch the area around the opening. The reference corner breaks diagonally. On Bell Street the pier loses 767 kg. The arm obscures the first separation and most of the backing falls inside."],
+["Windows 2534 • Losing the second push","Windows2523/Masonry",5.82,"Windows2534/LostShoulder",5.82,3.1,"Both players jump for the window pier. On the right the feet lose purchase during takeoff and the player hits the fascia."],
+["Windows 2534 • Skin caught in the pile","Windows2523/FailedEscape",18.98,"Windows2534/FailedEscape",18.98,3.6,"Watch the player pull away. The shape of the pile differs, but the tissue stretches behind both forelegs."],
+["Windows 2534 • A trapped print","Windows2523/FailedEscape",28.6,"Windows2534/FailedEscape",28.6,3.28,"On the right the forefoot moves more than three metres in one frame at 29.54 seconds. Look for a strip of tissue that stays behind."],
+["Windows 2534 • The display window","Windows2523/Breach",3.38,"Windows2534/Breach",3.38,2.25,"Follow the trailing rear foot as the hip moves forward. A separate collision with a tumbling can affects the hidden forepaw."],
+["Windows 2534 • A shoulder that misses","Windows2523/Titan",3.38,"Windows2534/MissedShoulder",3.38,3.85,"The pale burst at the right shoulder is absent in the second take. The other building blocks the view from 5.62 s."],
+["Windows 2534 • Water leaving the gate","Windows2523/Surge",2.32,"Windows2534/Surge",2.32,2.05,"The wave front gets a finer mesh in the second take. Watch the broad reflection flatten around 3 s. The reviewer saw no clear gain."],
+["Windows 2534 • Landing","Windows2523/Controls",10.05,"Windows2534/Controls",10.05,1.88,"Look at the second membrane as the feet meet the ground. It closes in about five frames."],
+["Windows 2534 • The shield gives way","Windows2523/Cover",7.12,"Windows2534/Cover",7.12,3.9,"Track the arm after the shield breaks. It flattens at 8.59 s before the lamp and awning obscure the recovery."],
+["Windows 2534 • Redirecting the rival","Windows2523/Counter",0.44,"Windows2534/Counter",0.44,7.36,"The wrist catch and the impact against the taxi are clear. Check the rear legs as the player recovers around 5.5 s."],
 ["Editor 2514 • A rising punch","Niel2137926399197376645",12.39,"Living2514/ToeFilmMarker",1.2,4.52,"The street fixture takes a rising hit. Watch the top section rotate until it meets the other pier, then follow the loose corner past the traffic light. The reference tower is much taller."],
 ["Editor 2514 • A low punch","Niel2137926399197376645",26.3,"Living2514/ToeFilmHand",2.5,4.25,"One leg of the test wall fails. Compare the broken silhouette, the material that leaves the loaded joints and the depth of the final pile."],
 ["Editor 2514 • Behind the brick face","Living2508/ToeFilmMarker",2.15,"Living2514/ToeFilmMarker",2.15,3.8,"Follow the sky between the upper pieces at 2.7 s. On the right the chipped outer brick has a denser backing."],
