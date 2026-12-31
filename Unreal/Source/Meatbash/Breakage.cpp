@@ -8832,8 +8832,18 @@ void FStreet::DustStep(float Dt)
             Cloud.Age,Cloud.Roll,Stretch,Cloud.Albedo,FLinearColor::Black,
             Flat(Cloud.Velocity-Wind*.36)*Front,Cloud.ArcTravel*Front);
     }
-    for(const auto& Core:Cores) for(const auto& Patch:Core.Sides) if(Patch.Dose>0.)
-        Dirty|=Core.Owner->CoatHide(Patch.Hub,Patch.Span,Patch.Dose*Dt*Tune.DustPickup,Patch.Aspect);
+    // A dense cloud cannot deposit faster than powder sticks to wet
+    // tissue. Bound the total flux over the six faces, then distribute
+    // it by incident column. Long exposure still builds up a crust.
+    for(const auto& Core:Cores) {
+        double Total=0.;
+        for(const auto& Patch:Core.Sides) Total+=Patch.Dose;
+        if(Total<=0.) continue;
+        const double Flux=Total*Tune.DustPickup;
+        const double Settle=1.-FMath::Exp(-Dt*Flux/(1.+1.45*Flux));
+        for(const auto& Patch:Core.Sides) if(Patch.Dose>0.)
+            Dirty|=Core.Owner->CoatHide(Patch.Hub,Patch.Span,Settle*Patch.Dose/Total,Patch.Aspect);
+    }
     DrawFires(Dt);
     for(const auto& Stream:Bursts) Stream.SprayCloud(*this);
     for(int k=LitVolumes;k<Previous;k++) Air[k].Bounds->SetVisibility(false);

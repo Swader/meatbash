@@ -319,7 +319,7 @@ return lerp(textile,float3(.016,.004,.005),saturate(Opening*1.35));
         # The signed residue travels with the skin. Break up the edge
         # along its moving fibres and let the wound bed show through.
         pins=[]
-        for key in ('Deposit','Muscle','StriaeMask','Fascia','Intact'):
+        for key in ('Deposit','Muscle','StriaeMask','Fascia','Intact','HideUV'):
             pin=u.CustomInput()
             pin.set_editor_property('input_name',key)
             pins.append(pin)
@@ -329,12 +329,23 @@ return lerp(textile,float3(.016,.004,.005),saturate(Opening*1.35));
             float broken=saturate(.22+1.23*grain);
             float amount=abs(Deposit.y);
             float coverage=smoothstep(.02,.31,amount*broken)*(.52+.47*Intact);
-            float dust=smoothstep(.32,.51,amount+.15*(grain-.5));
-            float3 powder=lerp(float3(.061,.039,.022),float3(.51,.498,.48),dust);
+            // Anchor uneven patches in the same skin coordinates as the
+            // muscle grain. Keep wet seams in the troughs of the fibres.
+            float2 p=HideUV*float2(6.7,4.2)+float2(Fascia,StriaeMask)*.43;
+            float2 f=frac(p);
+            f=f*f*(3.-2.*f);
+            float4 corners=dot(floor(p),float2(17.,113.))+float4(0.,17.,113.,130.);
+            float4 cells=frac(sin(corners)*21341.7);
+            float patchiness=lerp(lerp(cells.x,cells.y,f.x),lerp(cells.z,cells.w,f.x),f.y);
+            float ridges=saturate(.89*grain+.72*patchiness-.24);
+            float dust=smoothstep(.24,.57,amount+.36*(ridges-.5));
+            if(Deposit.y>0.) coverage*=lerp(.4,.96,smoothstep(.18,.79,ridges));
+            float3 powder=lerp(float3(.061,.039,.022),float3(.157,.151,.142)*(.63+.62*patchiness),dust);
             float3 clot=float3(.059,.004,.002)*(.35+grain);
             return float4(Deposit.y<0. ? clot : powder*(.58+.76*grain),coverage);
         """)
         link(film_uv,crust,'Deposit')
+        link(uv,crust,'HideUV')
         link(detail,crust,'Muscle')
         link(coarse,crust,'StriaeMask')
         link(band,crust,'Fascia')
