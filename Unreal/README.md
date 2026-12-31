@@ -12,9 +12,13 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 [Play Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) · [Compare Windows 2396](Builds/Continuity2396/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
-Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396, 2430 and 2455 write save format 037. Windows 2477 writes 038, which adds moving brick joints. Keep separate copies if you switch between builds.
+Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396, 2430 and 2455 write save format 037. Windows 2477 writes 038, which adds moving brick joints. Windows 2493 writes 03a and keeps connected groups with more than one load path. Keep separate copies if you switch between builds.
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
+
+### Windows 2493 results
+
+[Windows 2493](Builds/Continuity2493/Windows/Meatbash.exe) is the private destruction test. Keep [Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) for play. The [four-hit shop replay](Evidence/Living2492/JambFilmNick.mp4#t=8.1) shows 1.23 tonnes of brickwork moving together. In [the next take](Evidence/Living2492/FailedOrbit.mp4#t=10.4), the ceiling breaks overhead and the wall separates into groups of five and three pieces. The camera loses the landing. These two recordings are from the editor with input recording enabled. The [Windows collapse test](Evidence/Windows2493/PackageStress.log) averaged 17.28 FPS at 1440 × 810.
 
 ### Windows 2477 results
 
