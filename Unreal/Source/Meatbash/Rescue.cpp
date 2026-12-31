@@ -1037,7 +1037,10 @@ FStreet::FPassage FStreet::FindPassage(const FCreature& G,V Intended,V Prior) co
         const bool Clear=Candidate.RoomAhead&&(&G!=&Player||Candidate.CrawlPoint(*this).IsSet()||
             (PushLane&&!World->SweepTestByChannel(Root,Candidate.Waypoint(),FQuat::Identity,ECC_Visibility,
                 FCollisionShape::MakeSphere(FMath::Max(1.,R-.12)),*PushLane)));
-        if(Gap.RoomAhead&&!Clear&&(ClearStep||Score<=Highest)) return;
+        // A bend must actually clear the core to displace a straight
+        // pocket. A speculative detour cannot improve that first step.
+        const bool AddsTurn=Gap.CrawlTurn.IsZero()&&!Candidate.CrawlTurn.IsZero();
+        if(Gap.RoomAhead&&!Clear&&(ClearStep||AddsTurn||Score<=Highest)) return;
         ClearStep=Clear;
         Highest=Score;
         Gap=Candidate;
@@ -1146,7 +1149,9 @@ FStreet::FPassage FStreet::FindPassage(const FCreature& G,V Intended,V Prior) co
             break;
         }
     }
-    if(Gap.RoomAhead||Gap.RoomHere) return Gap;
+    // A 95% probe can see a standing pocket across a blocked slit.
+    // Check the bends already found on this pass before settling for it.
+    if(ClearStep||Gap.RoomHere) return Gap;
     // At a blind bend the car or fallen wall may force the first step
     // away from daylight. Sweep the entire second leg. Never direct the
     // player through a gap based only on what fits at its far end.
@@ -1177,6 +1182,7 @@ FStreet::FPassage FStreet::FindPassage(const FCreature& G,V Intended,V Prior) co
                 Candidate.Reach=Turn.Distance;
                 Candidate.Elevation=Turn.Start.Z-Root.Z;
                 Candidate.RoomAhead=true;
+                Candidate.StandStep=V::ZeroVector;
                 // The first leg ends at the pier. Point around its end,
                 // never diagonally through it towards the standing pocket.
                 Candidate.CrawlTurn=Heading*FMath::Min(Stand,1.57*R);

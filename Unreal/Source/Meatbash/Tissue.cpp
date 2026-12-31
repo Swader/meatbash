@@ -932,7 +932,7 @@ static bool FoldOverdrawsPrint(FSkinPlane Plane,V Site,V OldSite,const FTransfor
 // overdraws even one of them and the earlier contact can pay the move.
 static FSkinPlane GuidePrint(const Chaos::FImplicitObject& Hull,const FBox& Bounds,FSkinPlane Seat,
     const int32* Face,TConstArrayView<V> Pose,TConstArrayView<FProcMeshVertex> Previous,
-    const FTransform& PriorToSkin,const FTransform& ToHull,double Stroke)
+    const FTransform& PriorToSkin,const FTransform& ToHull,double Stroke,const FLimbMotion* Moving=nullptr)
 {
     auto Overdraw=[&](FSkinPlane Plane,const Chaos::FImplicitObject* Approach=nullptr) {
         for(int j=0;j<3;++j) {
@@ -949,6 +949,16 @@ static FSkinPlane GuidePrint(const Chaos::FImplicitObject& Hull,const FBox& Boun
         Aim[j]=ToHull.TransformPosition(Pose[Id]);
     }
     FSkinPlane Stop;
+    if(Moving) {
+        // Trace the old print in the receiver's earlier frame. A loose
+        // grate can slide along the paw without driving it to the far side.
+        // Leave an overtaking grate to the moving contact solve.
+        V From[3];
+        for(int j=0;j<3;++j) From[j]=Moving->Start.InverseTransformPosition(Moving->End.TransformPosition(Old[j]));
+        if(!Moving->Hold(Hull,Bounds,From,Aim,Stop)) return Seat;
+        for(V Point:Old) if((Point|Stop.Normal)<Stop.Height) return Seat;
+        return Overdraw(Stop)?Seat:Stop;
+    }
     return HoldSkinPatch(Hull,Bounds,Old,Aim,Stop)&&!Overdraw(Stop,&Hull)?Stop:Seat;
 }
 
@@ -1049,6 +1059,43 @@ bool CheckBuriedHeel()
             Side,int(Crossing),Depth,int(Contact),Travel);
         Valid&=Bearing&&Shelf.Intersect(Span)&&Contact==Crossing&&
             (Crossing?Depth>.24&&Travel>0.&&Travel<1.:Depth<.001&&Travel==0.);
+    }
+    // A grate shifts 0.015 cm towards a fixed pier. The unseated
+    // toes fit in the gap with clearance on both sides. A full initial
+    // stroke against the steel still leaves one corner inside it.
+    for(double Side:{-1.,1.}) {
+        const FBox Plate(V(-28.,-8.29,-28.),V(28.,8.29,28.));
+        const Chaos::TBox<Chaos::FReal,3> Steel(Plate.Min,Plate.Max);
+        const V Along(0.,Side,0.);
+        const FLimbMotion Shift(FTransform(Along*37.27),FTransform(Along*37.255));
+        const V Old[]={V(18.,Side*28.49,.5),V(18.,Side*28.49,-.5),V(19.,Side*28.65,0.)};
+        FProcMeshVertex Print[3];
+        V Aim[3],From[3],Held[3];
+        for(int j=0;j<3;++j) {
+            Print[j].Position=Old[j];
+            From[j]=Shift.Start.InverseTransformPosition(Old[j]);
+            Aim[j]=Old[j]+Up*2.;
+        }
+        constexpr double Draw=9.074;
+        Aim[2]+=Along*(10.-Draw);
+        const auto Near=GuidePrint(Steel,Plate,{Along,8.29},Patch.Index.GetData(),Aim,Print,
+            FTransform::Identity,Shift.End.Inverse(),Draw,&Shift);
+        double Furthest=-DBL_MAX;
+        bool Clear=true;
+        for(int j=0;j<3;++j) {
+            Held[j]=Shift.End.InverseTransformPosition(Aim[j]);
+            const double Gap=Near.Height-(Held[j]|Near.Normal);
+            if(Gap>0.) Held[j]+=Near.Normal*(Gap+.08);
+            const V End=Shift.End.TransformPosition(Held[j]);
+            Furthest=FMath::Max(Furthest,End|Along);
+            Clear&=(End|Along)>=28.+FSkinPlane::Clearance&&FMath::Abs(End.Z-Old[j].Z-2.)<.001;
+        }
+        FSkinPlane Check;
+        V Mark;
+        Clear&=!Shift.Hold(Steel,Plate,From,Held,Check,{},{},0.)&&
+            ProbeTriangle(Steel,Held[0],Held[1],Held[2],Mark,0.)<.001;
+        UE_LOG(LogTemp,Display,TEXT("Grate gap %.0f clear %d near %.3f outer %.3f"),Side,int(Clear),Near.Normal|Along,Furthest);
+        Valid&=Clear&&Furthest<=28.745+.001;
     }
     // PrintAudit 376. The fixed market column caught the preceding
     // fold of triangle 40718 (28537,28552,28553). Reuse its last print
@@ -1773,11 +1820,11 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         // top. Keep full pressure across its cooked footprint
                         // and limit the spread to the loaded half-thickness.
                         int EdgeIndex=INDEX_NONE;
-                        // A returning free print can still be beyond the back
-                        // of a mounted lip. FarHeel needs the same finite
-                        // bounds here as it does after the fixture comes loose.
+                        // A carried print can still be beyond a mounted lip
+                        // when the ankle takes a tread. Both free recovery
+                        // and the seated stroke need that same finite bound.
                         if(Part&&SeparatePad&&(Part->Kind==FPart::Loose||
-                           (Crushed&&!Toe.Seated&&!Toe.Embedded&&Dt>0.&&PriorFrame&&
+                           (Crushed&&!Toe.Embedded&&Dt>0.&&PriorFrame&&
                             SkinStep!=INDEX_NONE&&SkinStep+1==Street.Frame&&MountedHull(Part)&&
                             !Rigid->IsInstanceSimulatingPhysics()&&!Street.RigidReceivers.Contains(Object)))) {
                             const double Lip=FMath::Min(FBearingPatch::Lip,(Box.GetExtent()|Out.GetAbs())/Scale);
@@ -3269,6 +3316,8 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         MountedHull(Street.Parts.Find(Rigid->OwnerComponent.Get()))&&
                         !Street.RigidReceivers.Contains(Rigid->OwnerComponent.Get());
                     const bool Carried=StillMember||(Continuous&&Crushed);
+                    TOptional<FLimbMotion> Plate;
+                    if(Carried&&!StillMember&&!PriorFold.IsEmpty()) Plate.Emplace(Carrier->Start,Carrier->End);
                     const bool Slide=!Pass&&Common&&(!Moving||Carried);
                     int FoldMember=INDEX_NONE;
                     VisitContactHulls(*Rigid,[&](const auto& Hull,const FTransform& BodyFrame,const FBox& Box) {
@@ -3524,9 +3573,9 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                             RollFold(SeatPlane);
                                             Changed=Rolled=true;
                                         }
-                                        if((StillMember||FixedMember)&&!Toes[k].Seated&&Face<Common)
+                                        if((StillMember||FixedMember||Plate.IsSet())&&!Toes[k].Seated&&Face<Common)
                                             SeatPlane=GuidePrint(Hull,Box,SeatPlane,Faces.GetData()+Face,Pose,PriorFold,
-                                                PriorToSkin,ToHull,ReleasedPadStroke);
+                                                PriorToSkin,ToHull,ReleasedPadStroke,Plate?&Plate.GetValue():nullptr);
                                         Out=SeatPlane.Normal;
                                         PlaneHeight=SeatPlane.Height;
                                     }

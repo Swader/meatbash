@@ -4,6 +4,16 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Editor 2599 • Back to the street","Living2596/SkinTrace",12.3,"Living2599/SkinTrace",12.3,9.54,"The first attempt stays inside. The second clears the broken floor and takes a full stride on the road at 19.42 s. Different rubble landings. Watch for an overstretched calf as it slips past the slab."],
+["Editor 2599 • Two windows, one landing","Living2594/BayJoined",2.4,"Living2599/BayJoined",2.4,2.52,"The pose at 3.625 s matches. Prioritizing the strongest arrest on one pavement tile splits the middle and chips the road at the loaded opening. Both windows still settle in line."],
+["Editor 2599 • Through the thickness","Living2594/RoadCorner",2.29,"Living2599/RoadCorner",2.29,2.63,"Two strikes on the same sill. Compare the spray along the back rail. The right keeps the far end of the brick facing with its backing. The pavement and wall now share one impact budget."],
+["Editor 2599 • Trapped print","Living2593/SkinTrace",16.3,"Living2599/SkinTrace",16.3,5.9,"One attempt stretches a triangle 9.63 m against a display. The worst in the newer run reaches 1.32 m against concrete. The player took different routes through the debris."],
+["Editor 2594 • Two floors on one bearing","Living2594/BayGap",0.05,"Living2594/BayJoined",0.05,4.90,"A 10 cm break separates the two storeys on the left. On the right 9.78 tonnes rotate together until the pavement stops the fall. The right wall barely breaks on landing. These are isolated physics tests."],
+["Editor 2593 • A second joint opens","Living2576/RoadCorner",1.82,"Living2593/RoadCorner",1.82,3.1,"The same 10,010 kg window surround hits at 2.625 s. On the right the end next to the impact splits again. The rear strip springs up too evenly. Both are isolated tests."],
+["Editor 2593 • Where the wall breaks","Niel2137926399197376645",11.92,"Living2593/RoadCorner",1.6,3.34,"Watch the bricks immediately under the load and the movement of the intact upper section. The reference runs at two thirds of the posted speed. The test on the right is a window surround on two unequal supports."],
+["Windows 2591 • Strike and landing","Windows2553/LostShoulder",5.86,"Windows2591/Masonry",5.86,3.04,"Watch the upper window, then follow the player down to the road. On the right the wrist reaches the opening and the camera clears the lamp before landing."],
+["Windows 2591 • Trapped on the sign","Windows2553/FailedEscape",18.28,"Windows2591/Orbit/FailedEscape",25.74,6.18,"Both attempts failed to recover full size. The piles and injuries differ. On the right watch the rear foot as the core pulls away from the sign at 29 s."],
+["Editor 2593 • Cabinet contact failure","Living2592/SkinTrace",11.35,"Living2593/SkinTrace",11.35,10.18,"These are different piles. On the right a shoulder correction takes the wrist through the cabinet after the collision check. A fold catches and stretches across the aisle. Both takes are diagnostic."],
 ["Editor 2577 • In the market","Windows2553/FailedEscape",12,"Living2577/FailedEscape",12,18.9,"Watch the relation of the creature to the shelves. The earlier pile stretches the skin but lets the creature reach the street. On the right the player is down to 8 kg and remains in the shop. Both attempts failed review."],
 ["Editor 2576 • Loss of the bearing","Living2576/RoadStill",0.05,"Living2576/RoadLeft",0.05,4.9,"Isolated rig above the city. Both surrounds start at 10.01 t. The jointed surround on the left stays upright. On the right it turns as one, hits the road and stays almost flat."],
 ["Editor 2576 • One end catches","Living2576/RoadLeft",1.8,"Living2576/RoadCorner",1.8,3.15,"On the right the return catches one end at 2.5 s. The other end strikes the road around 2.63 s. The centre drops out as the outer strips keep turning. The test road has no subgrade."],
@@ -1764,7 +1774,7 @@ const menu=[
   link('Glide','Glide/Controls'),link('Duel','Counter','FailedPan'),
   link('Guard','Cover','GuardCut','MissedBlock','FailedPaw'),link('Local damage','Masonry'),
   link('Flood','Surge'),link('Giant','Titan','MissedShoulder'),
-  link('Collapse','Collapse','FailedEscape')
+  link('Collapse','Collapse','FailedEscape','Orbit/FailedEscape')
 ].join('')
 replace(template.match(/<nav>.*?<\/nav>/)[0],'<nav>'+menu+'<a href="Fieldwork.md">Tests</a><a href="Compare.html">Earlier tests</a></nav>')
 replace(template.match(/<small>.*?<\/small>/)[0],'<small>Windows clips come from packaged games. The last three pairs use footage from the morning build. Living clips use Unreal’s game mode in the editor. All game footage uses scripted inputs and a fixed 24 Hz step, which hides live frame drops. Step by one game frame or open the clips for audio. Niel’s original runs at 1.5×. This player slows it to two thirds for comparison. Half speed is the slowest shared setting on those pairs. Reference videos stay on this computer.</small>')

@@ -1101,8 +1101,11 @@ static V CarryPad(const FStreet& Street,const FCreature& G,const FScan& Scan,int
                     // joint first, before compressing the softer surface.
                     const bool Bands=CrawlPier||(Moving&&!Yielding&&!Shell);
                     const int Samples=Bands?3:FoldedAnkle?Scan.Soles[Leg].Num():Source.Num();
+                    // Use the joint stroke for every tray on that case.
+                    // Deform still sweeps the published skin.
+                    const bool Returning=FoldedAnkle&&Object==HeelBlocker&&(!Moving||Shell);
                     for(int j=0;j<Samples;++j) {
-                        From.Add(Prior.InverseTransformPosition(Bands?OldCore[j]:Source[j]));
+                        From.Add(Prior.InverseTransformPosition(Bands?OldCore[j]:Returning?JointStart(j):Source[j]));
                         To.Add(Frame.InverseTransformPosition((Bands?NewCore[j]:Target[j])+Shift));
                     }
                     // A planted foot can compress against a shared
@@ -2343,6 +2346,74 @@ bool CheckCrawlShin(FStreet& Rig,V Base,bool& HindCuff)
     }
     Foot.Hide->SetWorldTransform(Previous);
     Foot.Body->SetSphereRadius(Radius);
+    return Valid;
+}
+
+// A returning forepaw can take a tread with its old print still
+// beyond two short uprights. Neither upright spans the diagonal.
+bool CheckEndPrint(FStreet& Rig,V Base)
+{
+    bool Valid=true;
+    for(bool Ends:{false,true}) {
+        auto Lane=MakeUnique<FStreet>(Rig.Pawn);
+        Lane->Frame=49;
+        auto& Foot=Lane->Player;
+        Foot.Mass=77.37f;
+        Foot.Squeeze=1.f;
+        const auto& Scan=Lane->LoadScan(TEXT("brute"))[0];
+        const double Scale=Foot.FreeRadius();
+        const FTransform Basis(FQuat::Identity,Base-Flat(Scan.Pads[1])*Scale,V(Scale));
+        Lane->Spawn(Foot,Basis.TransformPosition(Up*.97),0);
+        Foot.Hide->SetWorldTransform(Basis);
+        Foot.Tendon->SetVisibility(false);
+        Foot.Rest=Scan.P;
+        Foot.Pose=Foot.Rest;
+        Foot.Pigment.Init(FColor::White,Scan.P.Num());
+        TArray<FTransform,TInlineAllocator<4>> Joints;
+        for(auto& Pad:Foot.Pads) {Pad.Joint=FTransform::Identity;Joints.Add(Pad.Joint);}
+        for(int i=0;i<Scan.P.Num();++i) if(Scan.Bones[i].R>=4&&Scan.Bones[i].R<=6)
+            Foot.Pose[i]+=V(64.,64.,0.)*(Scan.PadInfluence(i,false)/Scale);
+        const auto Prior=Foot.Pose;
+        Foot.SkinStep=Lane->Frame;
+        ++Lane->Frame;
+        Foot.PublishSkin(Scan);
+        auto* Ground=Lane->PrepareShape(TEXT("Cube"),TEXT("cement"),Base-Up*10.,V(600.,600.,20.),Rot::ZeroRotator);
+        Lane->Solid(Ground,false);
+        Foot.Pads[1].Support=Ground;
+        Foot.Feet[7]=Basis.TransformPosition(Scan.Pads[1]);
+        Foot.SupportMask=1<<7;
+        TArray<UPrimitiveComponent*> Stops;
+        if(Ends) for(V Axis:{V::ForwardVector,V::RightVector}) {
+            FPart Stop;
+            Stop.Kind=FPart::Prop;Stop.Finish=TEXT("iron");
+            Stop.Size=V(14.,12.,32.);Stop.Angle=Axis.Rotation();
+            Stop.Center=Base+Axis*44.+Up*16.;
+            auto* Post=Lane->Add(Stop);
+            Stops.Add(Post);
+            const V At=Base+Up*9.;
+            Valid&=Lane->Trace(At,At+Axis*64.,.31f,Foot.Body).GetComponent()==Post;
+        }
+        Foot.Pose=Foot.Rest;
+        Foot.Deform(Scan,*Lane,1.f/24,&Basis,{},Joints);
+        Foot.PublishSkin(Scan);
+        const auto& Delivered=Foot.Hide->GetProcMeshSection(0)->ProcVertexBuffer;
+        const double Stroke=Foot.PadSpeedLimit()/24.;
+        double Travel=0.;
+        // The three neighbours form a fully loaded face of the right sole.
+        for(int i:{30698,31102,30703}) {
+            const V Old=Basis.TransformPosition(Prior[i]),Aim=Basis.TransformPosition(Scan.P[i]);
+            const V Now=Basis.TransformPosition(Delivered[i].Position);
+            Valid&=Scan.PadInfluence(i,true)==1.&&!Lane->Trace(Old,Aim,.31f,Foot.Body).bBlockingHit&&
+                !Lane->Trace(Old,Now,.31f,Foot.Body).bBlockingHit&&V::Dist2D(Aim,Now)<V::Dist2D(Aim,Old);
+            Travel=FMath::Max(Travel,V::Dist2D(Old,Now));
+        }
+        UE_LOG(LogTemp,Display,TEXT("Sole diagonal ends %d travel %.3f of %.3f cm"),int(Ends),Travel,Stroke);
+        Valid&=Travel<=Stroke+.1;
+        for(auto* Post:Stops) Lane->Remove(Post);
+        Ground->DestroyComponent();
+        for(auto* Member:{Foot.Hide,Foot.Legs,Foot.Ribbons,Foot.Tendon,Foot.Fibres}) Member->DestroyComponent();
+        Foot.Body->DestroyComponent();
+    }
     return Valid;
 }
 
@@ -3792,13 +3863,15 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
         bool LimitedStep=Tracking&&!Seated&&!Clinging&&(!G.Curl||RollRelease)&&G.Pose.Num()==Scan.P.Num()&&
            (Crawl?!(G.Severed&(1<<i)):(!Brace||FreePad||BracedLift)&&!G.Wading&&
             (Catch||SwingPhase||InStride||((Airborne||G.Preload>0.)&&FreePad)));
+        UPrimitiveComponent* HeelBlocker=nullptr;
+        bool ObstructedReturn=false;
         if(LimitedStep) {
             V ReturnStep=ReturnCorrection(Foot);
             // An unforced withdrawal costs the same stroke as reaching.
             // If rubble closes on the returning limb, the shorter
             // route selected above still takes priority over that rate.
-            if(Crawl&&!ReturnStep.IsNearlyZero()&&
-                (Foot-G.Pos()).SizeSquared2D()<=(CarriedPad-G.Pos()).SizeSquared2D()) {
+            const bool Inward=(Foot-G.Pos()).SizeSquared2D()<=(CarriedPad-G.Pos()).SizeSquared2D();
+            if(Crawl&&!ReturnStep.IsNearlyZero()&&(Inward||!EarlierTread)) {
                 const V From=G.Pos();
                 const V Lane=From+Flat(Foot+ReturnStep-From);
                 const double Width=FMath::Max(2.,double(G.FreeRadius())*.118);
@@ -3817,20 +3890,70 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                     // The back of an intruding slab can reach the old
                     // ankle before the ankle starts to move. A sweep in
                     // the final pose alone would hold it on the far side.
-                    auto* Barrier=HeelStop.GetComponent();
-                    const auto* HeelFrame=Barrier&&Barrier->IsSimulatingPhysics()?Street.RigidReceivers.Find(Barrier):nullptr;
-                    const bool StillFace=Barrier&&(!Barrier->IsSimulatingPhysics()||
-                        (HeelFrame&&HeelFrame->Continuous&&HeelFrame->Step==Street.Frame&&HeelFrame->Start.Equals(HeelFrame->End)));
-                    if(HeelStop.IsValidBlockingHit()&&StillFace) {
+                    auto BlocksReturn=[&](const FHitResult& Stop) {
+                        auto* Barrier=Stop.GetComponent();
+                        if(!Stop.IsValidBlockingHit()||!Barrier) return false;
+                        if(!Barrier->IsSimulatingPhysics()) return true;
+                        const auto* BarrierTrack=Street.RigidReceivers.Find(Barrier);
+                        if(!BarrierTrack||!BarrierTrack->Continuous||BarrierTrack->Step!=Street.Frame) return false;
+                        if(BarrierTrack->Start.Equals(BarrierTrack->End)) return true;
+                        if(EarlierTread) return false;
+                        // Accept a moving face only if no corner can overtake
+                        // this free ankle on the way to the final plane.
+                        const FLimbMotion BarrierMotion(BarrierTrack->Start,BarrierTrack->End);
+                        const FBox& BarrierBox=BarrierTrack->Local;
+                        const double BarrierSpan=BarrierBox.Min.GetAbs().ComponentMax(BarrierBox.Max.GetAbs()).Size();
+                        const V BarrierShift=BarrierTrack->End.GetLocation()-BarrierTrack->Start.GetLocation();
+                        const double BarrierSpeed=BarrierMotion.Travel(BarrierSpan,FMath::Abs(BarrierShift|Stop.Normal)).Speed;
+                        return ((LastAnkle-Stop.Location)|Stop.Normal)>BarrierSpeed;
+                    };
+                    // When the whole old print is beyond the blocking face,
+                    // sweeping it to the returning ankle crosses the case
+                    // backwards. Compare both in the receiver's old pose.
+                    auto ReturnFace=[&](const FHitResult& Stop) {
+                        ObstructedReturn=true;
+                        if(EarlierTread) return;
+                        V Point=Stop.ImpactPoint,Axis=Stop.ImpactNormal;
+                        auto* Barrier=Stop.GetComponent();
+                        if(Barrier->IsSimulatingPhysics()) {
+                            const auto& Old=Street.RigidReceivers.FindChecked(Barrier);
+                            Point=Old.Start.TransformPosition(Old.End.InverseTransformPosition(Point));
+                            Axis=Old.Start.TransformVectorNoScale(Old.End.InverseTransformVectorNoScale(Axis));
+                        }
+                        if(((LastAnkle-Point)|Axis)<HeelGauge) return;
+                        for(int Id:Scan.Soles[i])
+                            if(((PriorFrame.TransformPosition(G.Pose[Id])-Point)|Axis)>=0.) return;
+                        HeelBlocker=Barrier;
+                    };
+                    // Going around the end can bring the heel closer
+                    // to the chest than its destination. A wall between
+                    // them still blocks the next step from that heel.
+                    if(BlocksReturn(HeelStop)) {
+                        ReturnFace(HeelStop);
                         // A clear ankle approaching the near face cannot
                         // plant on the lower tread beyond it. Spend only
                         // the clear fraction of this return. A receiver
                         // already closing on the heel still carries it.
                         const V Approach=ReturnHeel-LastAnkle;
                         const double HeelTravel=FMath::Max(.0,HeelStop.Distance-.15);
-                        ReturnStep=Flat(LastAnkle+Approach.GetSafeNormal()*HeelTravel-Foot);
-                    } else if(HeelStop.bBlockingHit) LimitedStep=false;
-                    else if(CuffBlocked&&Street.Trace(From,ReturnHeel,HeelGauge,G.Body).bBlockingHit) {
+                        const V Edge=LastAnkle+Approach.GetSafeNormal()*HeelTravel;
+                        ReturnStep=Flat(Edge-Foot);
+                        // Pull along the face toward the chest. The slide
+                        // spends only the unused part of this stroke. Test
+                        // the chord too, since the wrist follows it directly.
+                        const V Along=(Up^HeelStop.Normal).GetSafeNormal();
+                        const double Spare=StepRangeXY-Flat(Edge-CarriedPad).Size();
+                        if(Spare>0.&&!EarlierTread&&!Along.IsZero()&&((From-Edge)|HeelStop.Normal)<0.) {
+                            const V Slide=Along*FMath::Clamp((From-Edge)|Along,-Spare,Spare);
+                            const auto Side=Street.Trace(Edge,Edge+Slide,HeelGauge,G.Body);
+                            const V Draw=Side.bBlockingHit?Slide.GetClampedToMaxSize(FMath::Max(.0,Side.Distance-.15)):Slide;
+                            if(!Draw.IsNearlyZero()&&!Street.Trace(LastAnkle,Edge+Draw,HeelGauge,G.Body).bBlockingHit) {
+                                ReturnStep+=Draw;
+                                Plant=false;
+                            }
+                        }
+                    } else if(Inward&&HeelStop.bBlockingHit) LimitedStep=false;
+                    else if(Inward&&CuffBlocked&&Street.Trace(From,ReturnHeel,HeelGauge,G.Body).bBlockingHit) {
                         // Test the bent arm at the paid step. A beam can
                         // block the chest ray under an already raised elbow.
                         const V Elbow=From+Up*Shelf;
@@ -3843,6 +3966,15 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                             const V Bend=ReturnHeel+Flat(Foot-ReturnHeel);
                             LimitedStep=!Street.Trace(From,Bend,HeelGauge,G.Body).bBlockingHit&&
                                 !Street.Trace(Bend,ReturnHeel,HeelGauge,G.Body).bBlockingHit;
+                        }
+                        // A short step can stop clear of the cabinet even
+                        // though the full return would cross it. The blocked
+                        // cuff must not authorize that longer stride.
+                        if(!LimitedStep&&!EarlierTread) {
+                            const V Destination=ReturnHeel+Flat(Foot-ReturnHeel);
+                            const auto FullStop=Street.Trace(LastAnkle,Destination,HeelGauge,G.Body);
+                            LimitedStep=BlocksReturn(FullStop);
+                            if(LimitedStep) ReturnFace(FullStop);
                         }
                     }
                 }
@@ -3919,7 +4051,6 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             }
             return Hit;
         };
-        UPrimitiveComponent* HeelBlocker=nullptr;
         V StoppedStroke=V::ZeroVector;
         // The pad can find a curb, but not stand on a bonnet above
         // the entire swing. Sweep the width of the toe into the side
@@ -4411,7 +4542,9 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
         // above limits a free swing and the pull it exerts on the hip.
         // Clipping the target of an anchored ankle here and moving the
         // toes to the real contact later tore the shin away from them.
-        V Sole=Hold.Support.IsValid()?Frame.InverseTransformPosition(Foot):Home+Offset;
+        // A heel sliding along a case is also constrained. Pulling it
+        // inside nominal socket reach cuts straight through the face.
+        V Sole=Hold.Support.IsValid()||ObstructedReturn?Frame.InverseTransformPosition(Foot):Home+Offset;
         // A free toe reaches a kerb before the ankle clears the riser.
         // Lift on approach, without borrowing a plant from the next tread.
         // The pad and calf sweeps below still constrain the offered stroke.
@@ -5136,6 +5269,20 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             } else if((Hold.Support.IsValid()||LongReturn)&&Adjustment.SizeSquared()>FMath::Square(ShoulderTravel)) {
                 V Return=Adjustment.GetClampedToMaxSize(ShoulderTravel)-Adjustment;
                 Return-=SoleUp*FMath::Min(.0,Return|SoleUp);
+                // Drawing the shoulder back cannot pull the swept heel
+                // through a case or grant another stride. Keep both links
+                // together while the supporting foot lets go.
+                if(ObstructedReturn) {
+                    const V Here=Frame.TransformPosition(Sole);
+                    V Draw=Frame.TransformVector(Return);
+                    const double Spare=FMath::Max(.0,StepRangeXY-Flat(Here-CarriedPad).Size());
+                    const double Across=Draw.Size2D();
+                    if(Across>Spare) Draw*=Spare/Across;
+                    const double Gauge=AnkleGauge(G,Home);
+                    const auto Stop=Street.Trace(Here,Here+Draw,Gauge,G.Body);
+                    if(Stop.bBlockingHit) Draw=Draw.GetClampedToMaxSize(FMath::Max(.0,Stop.Distance-.15));
+                    Return=Frame.InverseTransformVector(Draw);
+                }
                 Sole+=Return;
                 Hip=SeatedHip+Return;
                 if(Hold.Support.IsValid()) {

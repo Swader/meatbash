@@ -608,6 +608,20 @@ TArray<FPart> FPart::CrushWall(V Hit,double Arrest,const FStreetTuning& Settings
     if(Finish!=TEXT("brick")||Facing.IsEmpty()||Size.X<28.||Area()<2480.||
        Arrest<Settings.FacingRelease||((Hit-Center)|Out)<Size.X*.23)
         return Crack(Hit,Arrest,Settings,Noise,Reaction);
+    // Separating both leaves across the entire piece requires enough
+    // pressure at the farthest corner too. Otherwise the first crack
+    // crosses the wall. The loaded end can still shed its own facing
+    // with the work left after that cut.
+    const V LocalHit=Angle.UnrotateVector(Hit-Center);
+    const Point Contact(LocalHit.Y,LocalHit.Z);
+    const Point Span(Size.Y,Size.Z);
+    double Radius2=0.;
+    for(Point Corner:Outline) {
+        const Point Offset=(Corner-Point(.5,.5))*Span-Contact;
+        Radius2=FMath::Max(Radius2,Offset.SizeSquared());
+    }
+    if(Arrest*MortarPressure(FMath::Sqrt(Radius2))<Settings.FacingRelease)
+        return Crack(Hit,Arrest,Settings,Noise,Reaction);
     FPart SkinLayer=*this,Back=*this;
     SkinLayer.Size.X=FMath::Min(11.5,Size.X*.31);
     Back.Size.X-=SkinLayer.Size.X;
@@ -987,7 +1001,7 @@ TArray<FPart::FRelease> FPart::Release(const TArray<FPart>& Pieces,V Hit,V Norma
         F.Spin=Arms[i].Mass.Transform(Pieces[Arms[i].Head].Angle,AngularMomentum,true);
         Work+=F.Velocity.SizeSquared()*Arms[i].Mass.Kg+(F.Spin|AngularMomentum);
     }
-    const double Share=FMath::Min(1.,FMath::Sqrt(.121*Mass*Lost*Lost/FMath::Max(.001,Work)));
+    const double Share=FMath::Min(1.,FMath::Sqrt(OpeningKineticFraction*Mass*Lost*Lost/FMath::Max(.001,Work)));
     for(int i=0;i<Arms.Num();i++) {
         auto& F=Flight[i];
         F.Velocity=Travel+(Turn^(Arms[i].Mass.Pivot-Centre))+F.Velocity*Share;

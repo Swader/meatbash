@@ -1205,6 +1205,7 @@ struct FPart
     // Unscaled response at the centre of one side of the opening.
     // Members that break off it later inherit the same rigid field.
     struct FRecoil { V Pivot,Velocity,Spin; };
+    static constexpr double OpeningKineticFraction=.121;
     static TArray<FRelease> Release(const TArray<FPart>& Pieces,V Hit,V Normal,double Lost,V Travel,V Turn,double Crush=0.,
         V Drive=V::ZeroVector,TConstArrayView<FReleaseArm> Arms={},TConstArrayView<FRecoil> Recoil={});
 };
@@ -2557,7 +2558,8 @@ struct FStreet
     int ReleasePieces(UPrimitiveComponent* M,const FPart& Slab,const FHitResult& H,const TArray<FPart>& Pieces,
         V Travel,V Turn,double Speed,TConstArrayView<FPart> Panes,V Drive=V::ZeroVector,
         TConstArrayView<FBondedRange> Groups={},TConstArrayView<FPart::FRecoil> Recoil={});
-    bool BreakLoose(UPrimitiveComponent* M,const FHitResult& Contact,double Speed,V Delta,double Approach=0.,double StrikeJ=0.,
+    // A work-limited fracture leaves only the unused impact work for the receiver.
+    bool BreakLoose(UPrimitiveComponent* M,const FHitResult& Contact,double Speed,V Delta,double Approach=0.,double* BudgetJ=nullptr,
         TOptional<V> PaidTurn={},TConstArrayView<int> Partition={},TConstArrayView<FPart::FRecoil> Response={});
     void Unbolt(UPrimitiveComponent* Object,FPart& Part);
     bool LoadCanopy(UPrimitiveComponent* Object,V Foot,double Force);

@@ -21835,33 +21835,68 @@ void FStreet::Verify(bool Write)
             // A cabinet can strand the ankle outside while the stretched
             // print is already on the chest side. The floor is visible below
             // the new print, but the free joint cannot land through the case.
-            for(int GateLeg:{0,1}) {
-                constexpr float GateDt=1.f/24.f;
+            enum class EGateEnd { Centre,Open,Blocked };
+            for(int GateLeg:{0,1}) for(bool GateSlides:{false,true}) for(int GateHz:{24,60,120})
+            for(double StretchCm:{0.,36.}) for(auto GateMode:{EGateEnd::Centre,EGateEnd::Open,EGateEnd::Blocked}) {
+                if(StretchCm>0.&&(GateSlides||GateHz!=24)) continue;
+                const bool GateRim=GateMode!=EGateEnd::Centre;
+                if(GateRim&&(GateSlides||GateHz!=24||StretchCm>0.)) continue;
+                TGuardValue<int> GateClock(Frame,GateSlides?FMath::Max(2,Frame):Frame);
+                const float GateDt=1.f/GateHz;
                 FCreature GateRig;
-                GateRig.Mass=100.f;
+                // The corner return had 18.85 cm of travel at 24 Hz.
+                GateRig.Mass=GateRim?77.36f:100.f;
                 GateRig.Squeeze=1.f;
                 const double GateReachR=GateRig.FreeRadius();
                 const V GateCore=DeckTop+Up*(.41*GateReachR);
                 Spawn(GateRig,GateCore,0);
-                for(int Beat=0;Beat<8;++Beat) Animate(GateRig,GateDt);
+                for(int Beat=0;Beat<8;++Beat) Animate(GateRig,1.f/24.f);
                 const int GateFoot=6+GateLeg,GateBrace=6+(GateLeg^1);
                 const V GateStation=GateRig.Feet[GateFoot],GatePivot=GateRig.Feet[GateBrace];
                 const V GateHome=LoadScan(GateRig.Anatomy)[0].Pads[GateLeg];
-                const V GateOut=(Up^GateRig.Facing)*FMath::Sign(GateHome.Y);
+                const V GateExit=Dir(GateCore-GateStation);
+                const V GateOut=(GateRim?GateExit^Up:Up^GateRig.Facing)*FMath::Sign(GateHome.Y);
                 const double GateGauge=FMath::Clamp(.81*GateHome.Z,.054,.143)*GateReachR;
                 const double GateLimit=GateRig.PadSpeedLimit()*GateDt*GateReachR/GateRig.Radius();
                 // The old ankle is 20 cm outside a 75 cm back, above
                 // the low tray. Its destination is 13 cm past the far face.
-                V GateHeel=GateStation+GateOut*108.;
+                // The long draw starts with the forearm taut against
+                // the outside face, as the shoulder starts to withdraw.
+                // The returning forearm pulls toward the end while its
+                // intended print is farther down the aisle, behind the case.
+                V GateHeel=GateRim?GateCore+112.*GateOut-92.*GateExit:GateStation+GateOut*(108.+StretchCm);
                 GateHeel.Z=DeckTop.Z+10.;
                 FPart GateRack;
                 GateRack.Kind=FPart::Prop;GateRack.Finish=TEXT("display");
                 GateRack.Size=V(75.,316.,138.);GateRack.Angle=GateOut.Rotation();
-                GateRack.Center=GateStation+GateOut*50.5;
+                GateRack.Center=GateStation+GateOut*(50.5+StretchCm);
+                // Start at the loaded face with 27 cm to clear the end.
+                if(GateRim) GateRack.Center=GateHeel-GateOut*(.5*GateRack.Size.X+GateGauge+.15)-
+                    GateExit*(.5*GateRack.Size.Y+GateGauge-27.);
                 GateRack.Center.Z=DeckTop.Z+69.;
                 FDisplay GateStock;
                 auto* GateBody=Add(GateRack,V::ZeroVector,V::ZeroVector,&GateStock);
-                const V GateStep=GateHeel-GateOut*GateLimit;
+                // Keep the same crossing witness at every rate. At 60
+                // and 120 Hz the affordable step ends before the case.
+                const V GateStep=GateHeel-GateOut*(GateRig.PadSpeedLimit()*(1.f/24.f)*GateReachR/GateRig.Radius());
+                // The loose case slides along the aisle. Both poses
+                // intercept the stroke, neither carries the ankle.
+                if(GateSlides) {
+                    const auto GatePrior=Trace(GateHeel,GateStep,GateGauge,GateRig.Body);
+                    const V GateShift=(Up^GateOut)*(.6*GateDt);
+                    Unbolt(GateBody,Parts.FindChecked(GateBody));
+                    GateBody->SetWorldLocation(GateBody->GetComponentLocation()+GateShift,false,nullptr,ETeleportType::TeleportPhysics);
+                    GateBody->SetPhysicsLinearVelocity(GateShift/GateDt);
+                    auto& GateMotion=RigidReceivers.FindChecked(GateBody);
+                    FPhysicsCommand::ExecuteRead(GateBody->BodyInstance.GetPhysicsActor(),[&](const FPhysicsActorHandle&) {
+                        GateMotion.ReadLocked(GateBody->BodyInstance,Frame);
+                    });
+                    Require(GatePrior.IsValidBlockingHit()&&GatePrior.GetComponent()==GateBody&&
+                        (GatePrior.ImpactNormal|GateOut)>.99&&GateBody->IsSimulatingPhysics()&&GateMotion.Continuous&&GateMotion.Step==Frame&&
+                        (GateMotion.End.GetLocation()-GateMotion.Start.GetLocation()).Equals(GateShift,.001)&&
+                        GateMotion.Start.GetRotation().Equals(GateMotion.End.GetRotation()),
+                        TEXT("The detached cabinet crosses the ankle stroke with purely tangential motion"));
+                }
                 const auto GateBlock=Trace(GateHeel,GateStep,GateGauge,GateRig.Body);
                 const auto GateRoad=Trace(GateStation+Up*24.,GateStation-Up*24.,2.,GateRig.Body);
                 const auto GateCuff=Trace(GateCore,GateCore+Flat(GateStep-GateCore),.118*GateReachR,GateRig.Body);
@@ -21869,7 +21904,26 @@ void FStreet::Verify(bool Write)
                     GateRoad.GetComponent()==BearingDeck&&GateRoad.ImpactPoint.Z<GateHeel.Z&&GateCuff.GetComponent()==GateBody&&
                     GateBlock.IsValidBlockingHit()&&GateBlock.GetComponent()==GateBody&&(GateBlock.ImpactNormal|GateOut)>.99&&
                     !Trace(GateCore,GateCore+Flat(GateStation-GateCore),.118*GateReachR,GateRig.Body).bBlockingHit,
-                    TEXT("The first ankle stroke hits the cabinet while the far deck and its shoulder approach are clear"));
+                    TEXT("The ankle path hits the cabinet while the far deck and its shoulder approach are clear"));
+                if(GateHz>24) {
+                    const V GateShort=GateHeel-GateOut*GateLimit;
+                    const V GateBend=GateHeel+Flat(GateStation-GateHeel);
+                    Require(!Trace(GateHeel,GateShort,GateGauge,GateRig.Body).bBlockingHit&&
+                        Trace(GateCore,GateShort,GateGauge,GateRig.Body).GetComponent()==GateBody&&
+                        Trace(GateBend,GateShort,GateGauge,GateRig.Body).GetComponent()==GateBody,
+                        TEXT("The short step is clear from the ankle though the case blocks both routes from the chest"));
+                }
+                auto* GateStop=GateMode==EGateEnd::Blocked?PrepareShape(TEXT("Cube"),TEXT("iron"),
+                    GateHeel+GateExit*(11.+GateGauge)+GateOut*15.+Up*59.,V(40.,6.,138.),GateOut.Rotation()):nullptr;
+                if(GateStop) Solid(GateStop,false);
+                if(GateRim) {
+                    const V GateLip=GateHeel+GateExit*27.3;
+                    const auto GateRun=Trace(GateHeel,GateLip,GateGauge,GateRig.Body);
+                    Require((GateStop?GateRun.GetComponent()==GateStop&&FMath::Abs(GateRun.Distance-8.)<.1:
+                        !GateRun.bBlockingHit&&!Trace(GateLip,GateLip-20.*GateOut,GateGauge,GateRig.Body).bBlockingHit)&&
+                        ((GateStation-GateHeel)|GateExit)<-35.&&V::Dist2D(GateStation,GateCore)<V::Dist2D(GateHeel,GateCore),
+                        TEXT("The open end has a clear turn while the second upright stops the same slide at eight cm"));
+                }
                 GateRig.Feet[GateFoot]=GateHeel;
                 auto& GateJoint=GateRig.Pads[GateLeg].Joint;
                 GateJoint.SetTranslation(GateRig.Hide->GetComponentTransform().InverseTransformPosition(GateHeel)-
@@ -21881,12 +21935,36 @@ void FStreet::Verify(bool Write)
                 const V GateEnd=GateRig.Feet[GateFoot];
                 const auto GatePath=Trace(GateHeel,GateEnd,GateGauge,GateRig.Body);
                 const bool GateHeld=GateRig.Pads[GateLeg^1].Support.Get()==BearingDeck&&GateRig.Feet[GateBrace].Equals(GatePivot,.1);
-                UE_LOG(LogTemp,Display,TEXT("Cabinet return %d entry %.4f draw %.3f of %.3f cm room %.3f hit %s pivot %d"),
+                UE_LOG(LogTemp,Display,TEXT("Cabinet return %d entry %.4f draw %.3f of %.3f cm room %.3f hit %s pivot %d slides %d Hz %d drawOut %.1f"),
                     GateLeg,GateBlock.Time,V::Dist2D(GateHeel,GateEnd),GateLimit,(GateEnd-GateBlock.Location)|GateOut,
-                    *GetNameSafe(GatePath.GetComponent()),int(GateHeld));
+                    *GetNameSafe(GatePath.GetComponent()),int(GateHeld),int(GateSlides),GateHz,StretchCm);
                 Require(GateHeld&&GateRig.Pos().Equals(GateCore,.01)&&V::Dist2D(GateHeel,GateEnd)<=GateLimit+.1&&
                     ((GateEnd-GateBlock.Location)|GateOut)>=-.1&&(!GatePath.bBlockingHit||V::Distance(GatePath.Location,GateEnd)<=.1),
-                    TEXT("A lower landing beyond a stationary case cannot skip the departing ankle sweep or pay a second stroke"));
+                    TEXT("A lower landing beyond a case cannot skip the departing ankle sweep or pay a second stroke"));
+                if(GateRim) {
+                    const double GateFirst=(GateEnd-GateHeel)|GateExit;
+                    Require(GateStop?GateFirst<=8.1:GateFirst>.25*GateLimit,
+                        TEXT("The loaded heel spends its free stroke toward the open end and respects a second upright"));
+                    TGuardValue<float> GateTime(Time,Time);
+                    V GateAt=GateEnd;
+                    bool GateTurned=false;
+                    for(int TickGate=1;!GateStop&&!GateTurned&&TickGate<4;++TickGate) {
+                        ++Frame;Time+=GateDt;
+                        Animate(GateRig,GateDt);
+                        const V GateNext=GateRig.Feet[GateFoot];
+                        const auto GateArc=Trace(GateAt,GateNext,GateGauge,GateRig.Body);
+                        Require(V::Dist2D(GateAt,GateNext)<=GateLimit+.1&&GateRig.Pos().Equals(GateCore,.01)&&
+                            (!GateArc.bBlockingHit||V::Distance(GateArc.Location,GateNext)<=.1),
+                            TEXT("Each step around the case fits the free stroke and clears the whole ankle"));
+                        GateAt=GateNext;
+                        GateTurned=((GateAt-GateHeel)|GateExit)>=26.9&&((GateHeel-GateAt)|GateOut)>GateGauge+.25;
+                    }
+                    UE_LOG(LogTemp,Display,TEXT("Cabinet end leg %d blocked %d first %.3f along %.3f inward %.3f cm"),
+                        GateLeg,int(GateStop!=nullptr),GateFirst,(GateAt-GateHeel)|GateExit,(GateHeel-GateAt)|GateOut);
+                    Require(GateStop||GateTurned,TEXT("The ankle rounds the open end and starts back toward the chest"));
+                    if(GateStop) GateStop->DestroyComponent();
+                }
+                RigidReceivers.Remove(GateBody);
                 Remove(GateBody);
                 for(auto* Member:{GateRig.Hide,GateRig.Legs,GateRig.Ribbons,GateRig.Tendon,GateRig.Fibres})
                     Member->DestroyComponent();
@@ -39458,6 +39536,52 @@ void FStreet::Verify(bool Write)
             Cover->SetWorldLocation(Roof.Center+Up*416.,false,nullptr,ETeleportType::TeleportPhysics);
             const auto Open=FindPassage(Player,V::ForwardVector,V::ZeroVector);
             Require(Open.RoomHere,TEXT("Removing the overhead load makes space to stand"));
+            // A central slit reaches daylight on the broad search. A pass
+            // that costs another few millimetres can require a real bend.
+            {
+                auto* SlitRoof=Add(Ceiling);
+                const V SlitRoot=Player.Pos();
+                const V ForwardExit=SlitRoot+V::ForwardVector*(5.25*Slim);
+                const double CoreSweep=Slim-.12;
+                auto CheckSlit=[&](double HalfGap,bool Boxed) {
+                    TArray<UPrimitiveComponent*,TInlineAllocator<4>> Rails;
+                    for(double Side:{-1.,1.}) {
+                        FPart Wing=LanePier;
+                        Wing.Size.Y=(2.1-HalfGap)*Slim;
+                        Wing.Center.Y+=Side*.5*(2.1+HalfGap)*Slim;
+                        Rails.Add(Add(Wing));
+                        if(Boxed) {
+                            // Stop both sidesteps without changing the
+                            // opening or the standing pocket beyond it.
+                            Wing.Size=V(8.,.5,7.)*Slim;
+                            Wing.Center=SlitRoot+V(-2.2,Side*2.35,0.)*Slim;
+                            Rails.Add(Add(Wing));
+                        }
+                    }
+                    const bool Broad=!Trace(SlitRoot,ForwardExit,.95*Slim,Player.Body).bBlockingHit;
+                    const bool Straight=!Trace(SlitRoot,ForwardExit,CoreSweep,Player.Body).bBlockingHit;
+                    const auto Lane=FindPassage(Player,V::ForwardVector,V::ZeroVector);
+                    FString Reason;
+                    const auto Mark=Lane.CrawlPoint(*this,&Reason);
+                    const bool Direct=Lane.Heading.X>.99&&Lane.CrawlTurn.IsZero()&&
+                        !Lane.StandStep.IsZero()&&Lane.Waypoint().Equals(ForwardExit,.1);
+                    const bool Bend=FMath::Abs(Lane.Heading.Y)>.9&&Lane.CrawlTurn.X>Slim&&
+                        Lane.StandStep.IsZero()&&Mark.IsSet()&&Mark->Equals(Lane.Waypoint(),.1)&&
+                        !Trace(SlitRoot,*Mark,CoreSweep,Player.Body).bBlockingHit&&
+                        !Trace(*Mark,*Mark+Lane.CrawlTurn,CoreSweep,Player.Body).bBlockingHit;
+                    UE_LOG(LogTemp,Display,TEXT("Crawl slit %.2f boxed %d broad %d straight %d ahead %d direct %d bend %d mark %d %s"),
+                        HalfGap,int(Boxed),int(Broad),int(Straight),int(Lane.RoomAhead),int(Direct),int(Bend),int(Mark.IsSet()),*Reason);
+                    for(auto* Rail:Rails) Remove(Rail);
+                    if(!Broad||Straight!=(HalfGap>=1.)||Lane.RoomHere||!Lane.RoomAhead) return false;
+                    if(Straight) return Direct&&Mark.IsSet()&&Mark->Equals(ForwardExit,.1);
+                    if(Boxed) return Direct&&!Mark.IsSet()&&!Reason.IsEmpty();
+                    return Bend;
+                };
+                Require(CheckSlit(1.,false),TEXT("A full-width slot keeps its direct standing step"));
+                Require(CheckSlit(.97,false),TEXT("A slit that only fits the search probe cannot hide a clear turn"));
+                Require(CheckSlit(.97,true),TEXT("A boxed slit retains the headroom estimate without a false crawl marker"));
+                Remove(SlitRoof);
+            }
             // The core can remain still while a lifted slab clears a shoulder
             // and drops back on it before the next passage scan.
             {
@@ -63585,6 +63709,9 @@ void FStreet::Verify(bool Write)
                 extern bool CheckSeamTrack(FStreet&,V);
                 Require(CheckSeamTrack(*FanRig,TestBase+Up*2300.),
                     TEXT("A severed sole leaves with its leg while a surviving sole still stops at the panel"));
+                extern bool CheckEndPrint(FStreet&,V);
+                Require(CheckEndPrint(*FanRig,TestBase+Up*2300.),
+                    TEXT("The supported sole takes one recovery stroke through the gap between two uprights"));
                 extern bool CheckGrateFinish(FStreet&,V);
                 Require(CheckGrateFinish(*FanRig,TestBase+Up*2300.),
                     TEXT("The printed heel clears the loose steel through the final skin solve and releases past its end"));
