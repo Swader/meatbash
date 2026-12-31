@@ -152,6 +152,50 @@ A [separate run without rendering](Evidence/Living2561/WindowAudit.log) shows wh
 
 [Testing the same points after the change](Evidence/Living2566/Read.log) gives zero separation on both faces at all six joints. When the centre jamb comes out, four joints stay flush and the exposed edge has up to 5.61 cm of material missing. The number of collision prisms still drops from five to four.
 
+### When shop glass carries the floor
+
+In the [first pressure test](Evidence/Living2567/Read.log), pinching a free 312 × 286 cm window between its edges broke a corner off. One remaining piece still bridged both edges. [Repeating the test](Evidence/Living2568/Read.log) at the same rotation and 17 kN now leaves a maximum span of 156 cm across the width or 143 cm up the height. The pieces carry the solved translation and rotation with no added kick.
+
+[Contact collection](Source/Meatbash/Contacts.cpp) adds the normal impulses at opposite edges within a single solver step. The smaller of the two totals divided by the step length estimates the force. It includes the solver's position correction. A pin-ended strip of the same area, span and glass thickness gives an approximate buckling load. At 70 GPa the example above reaches its vertical limit at 16.01 kN. The horizontal limit is lower. The check rejects alternating blows, shear, contact on one side and an open gap. It does not model cracks travelling through a laminate or the stiffness of a frame still bolted to a wall.
+
+### Testing the proposed causes of early breakage
+
+A five-piece wall weighing 10,010 kg stood on a 24 cm support shifted 10 cm through its thickness and 55 cm along its base. Its centre of mass lay 2 cm inside the edge. In five seconds at [30](Evidence/Living2568/Rest30.log), [60](Evidence/Living2568/Rest60.log) and [120 Hz](Evidence/Living2568/Rest120.log), all six joints stayed intact and maximum wear read zero to nine decimal places. The largest initial closing speed was 0.02841 cm/s. The support impulse reached 81,803 kg cm/s. The test did not reproduce a closing speed of gravity times the step. The wall settled within a second. A moving or persistently disturbed pile still needs a separate check.
+
+A contact summary prints only the first matching point. In [run 2561](Evidence/Living2561/WindowAudit.log), the 1,313,737 kg cm/s impulse at frame 126 belongs to report 108. Report 115 opened the first joint at 31.198 cm/s with 4,373 N s transferred. In the [new pressure run](Evidence/Living2568/WindowAudit.log), all 473 contact groups on the surround before that split entered the existing impulse clamp. At frame 125 another 44 cm section hit the lintel from above. Its closing speed was 133.47 cm/s. The first split at frame 126 spent 463 of 603 J. The wall's centre had dropped about 1.31 m with just 0.81° of rotation. Vertical drop alone cannot establish the one-sided toppling result.
+
+### Rotation after the last support moves
+
+The wall in the rest test started 3.30 m above a catch floor. Moving the 24 cm support to either side put the centre of mass 5 cm past the edge. At the loose-brick sleep time of 16 solver steps it stopped at [0.123°](Evidence/Living2569/Tip17x30.log) or [0.137°](Evidence/Living2569/Tip-17x30.log). With 90 steps it accelerated past the 6.5 cm/s sleep limit in 0.27 s. At [30](Evidence/Living2570/Tip17x30.log), [60](Evidence/Living2570/Tip17x60.log) and [120 Hz](Evidence/Living2570/Tip17x120.log), the section passed through horizontal on the way down and reached the catch floor in 2.60–2.67 s. It stayed together until contact. Both directions started at rest. The [supported control](Evidence/Living2570/Tip-10x60.log) stayed within 0.04° of vertical.
+
+A separate [13,154 kg slab test](Evidence/Living2569/Write.log) measured 40.96 cm/s at what should have been a stationary pivot. A pier on the opposite side of the hole gave the slab 10.62 kJ despite having no contact. On cut slabs the thickness runs along local X. The old calculation used the panel length. [Using the underside and the centroid of the actual contact patch](Evidence/Living2570/Read.log) gives zero speed at the pivot, zero energy from the remote pier and 5.00 kJ when the support is present and bearing slip is set to 9 cm. This setting estimates energy from an assumed drop. It does not measure work done at a joint.
+
+### When a cut sill peels away from the floor
+
+A [3,703 kg window surround](Evidence/Living2570/Read.log) stayed fixed with just two 15 cm ties to a punched slab. The old check considered its weight along the wall. Through the wall, the same weight acts 22 cm out from the slab edge and needs 7,984 N m of resistance. Even if both strips can pull with the full 44 cm wall depth and a 23 cm lever arm, they supply at most 4,552 N m. The new check releases that surround. The bound is generous and can retain marginal cases. The narrower estimate in the log uses the actual 23 cm slab edge under uniform tension.
+
+With the 24 cm brick transom below, the weight acts 2 cm inside its outer edge and the same surround stays up. [Hitting that transom](Evidence/Living2571/Read.log) with 50.6 kJ opened gaps of 20.49 cm and 19.13 cm on the left and right. All 3,703 kg then moved. The missing header, neighbouring windows and ceiling tie make this a test of the lower support in isolation.
+
+### Checking rotation, impact and surviving mass
+
+The [48-step trial](Evidence/Living2571/Tip17x30.log) stopped accelerating at 0.84° even though the centre of mass had reached 10.64 cm/s. The physics solver measures linear motion at the first brick. With the sill almost stationary, the top can travel much faster. The joined wall now needs 48 quiet steps below 0.02 rad/s. That corresponds to 6.27 cm/s at the top of a 313 cm wall pivoting on its bottom edge. Separate brick pieces keep their 16-step timer.
+
+With those settings the offset wall rotated as one section at [30](Evidence/Living2572/Tip17x30.log), [60](Evidence/Living2572/Tip17x60.log) and [120 Hz](Evidence/Living2572/Tip17x120.log) in both directions. The original fixture let an unsupported concrete plate break under the wall. Its 42 blocks and all the brickwork fell below the counting plane. [Following the brick mass](Evidence/Living2573/Tip-17x60.log) found 10,010.36966 kg of the original 10,010.36914 kg. Counting only pieces above a fixed altitude incorrectly reported zero.
+
+In the [asphalt trial](Evidence/Living2573/RoadLeft.mp4#t=1.2) the five members stayed together through frame 64. Contact opened the first joints on the next step. By frame 120 there were eight independently moving brick bodies including a remaining group. The bricks retained 10,010.36963 kg. Asphalt fragments contributed another 1,392.49 kg above the plane. The adjacent [control](Evidence/Living2573/RoadStill.mp4) stayed intact. The section landed nearly flat. The outer rectangle is still easy to recognize.
+
+In the [second trial](Evidence/Living2575/RoadCorner.mp4#t=2.3) a 128 cm brick return intercepts one corner. A longer member turns independently while the rest descends. Compare with the [open landing](Evidence/Living2575/RoadLeft.mp4#t=2.3). Neither run imparts an initial velocity. These five-second rigs have isolated supports and a fixed camera. They do not measure multiple storeys working together or persistent street rubble.
+
+### Testing both sides of a two-storey corner
+
+The closest-point calculation used a bed endpoint as its query and the pier as an endpoint. [Two mirrored releases](Evidence/Living2572/Read.log) drove the upper frames into their supporting headers at 39.62 and 11.43 cm/s. The corrected calculation projects the pier onto the bed. The launch also checks the normal speed at both ends and both depth limits of any surviving brick contact. If the pivot would drive the wall into fixed masonry, the body starts at rest. [Both touching windows](Evidence/Living2573/Read.log) now start at 0 cm/s. With a 10 cm physical gap both start at 20.756 cm/s downward. The signed angular momentum divided by mass matches the predicted 11,639.91 cm²/s.
+
+### When a hand breaks an iron girder
+
+A 2.74 kJ hand strike used to launch the two halves of a ground-floor iron girder with 21.95 kJ and lose 22 kg of iron. The girder now counts as an attached span. The bearing takes its share of the work first. The release uses the compliance of the intact beam at the struck point and the work left over. Both halves carry the same rigid motion. In the Write check a centre strike moves all 1,113.715 kg with 56.50 J. Strikes 70 cm to either side give 58.84 J and equal and opposite spin. A rolling arrest gives 12.35 J of a 289 J budget.
+
+A glancing hit was charged as if it struck head-on. A hit with 0.274 J of normal energy could break the beam. Now only the normal part of the stroke counts. Speeds of 0, 15.1 and 755 cm/s into the steel wear it by exactly 0, 0.000114 and 0.285, and it stays standing. A grazing or receding hand leaves it untouched. Without this change both regression suites fail.
+
 ## What changes first
 
 1. **Find the last support.** In [CheckBearingResume](Source/Meatbash/Checkpoint.cpp) compare one upper bay resting on three lower bays with the identical bay and all three seats moved to the opposite wall. Leave out the slab, header and returns. The first bay stays. The second must begin falling within 0.5 s. Preserve the existing case where a slab can span opposite walls. Test an adjacent unsupported bay beside a supported one at the same height.
@@ -190,3 +234,23 @@ Run alternating packaged trials under the compute lease. Capture an unrestricted
 Start with stable resting groups and fewer redundant collision pairs. Preserve reactive contact with feet, the tether, weapons, cover and injured bodies. A light object relative to a giant can still stop a hatchling. Keep persistent mass and collision on playable rubble while batching settled appearance. Transfer the exact pose before retiring a proxy. Verify a sleeper wakes without popping, teleporting or getting a fresh impulse. Existing instanced grit has its own update path and airborne budget.
 
 The initial performance targets are 25 ms mean game time and 45 ms worst during collapse, with 55 FPS on the street. The stretch test is a 1080p Epic collapse at 60 FPS mean and p99 at most 22 ms across repeated runs. Report cold starts, worst frames and resolution separately. Show the real-time change of support, fall, impact, settled pile and reload to an independent reviewer. A faster fall that loses collision, material identity or cover fails.
+
+## Handoff, 31 December 2026
+
+The previous agent stopped at 12:04 when its usage ran out. The work it left uncommitted is now in three commits after `8fbe05f`. The editor build passes, as do `Tools/Run.ps1 Write` and `Tools/Run.ps1 Read`. No Windows package, film or Trial run was made for them.
+
+**Finished**
+
+* Shop glass buckles when it is squeezed between opposite edges. Use **Pane stiffness**. Joined brickwork has its own rest settings, **Joined wall spin** and **Joined wall rest steps**. A **Facade tie** limit lets a cut sill peel away from the floor. Sills and supports at slightly different heights count as one support level. Cut decks pivot on the patch where they actually touch the pier. A launch that would drive a released bay into a fixed header starts at rest instead. Rendered mortar beds stay closed until their joints open. The girder strike is paid from the stroke.
+* The airborne heel keeps descending under sideways recoil. A torn weld is balanced along its release chord. A fixed column no longer pays for the heel stroke. Added the late-pull and forked-return skin checks.
+* A glancing girder strike pays only for its normal stroke. That covers the 0.274 J tangential case from the review.
+
+**Kept out of the commits.** The probes and witness rigs remain in `Saved/Handoff2576Probes.patch`. That patch applies to this tree. It holds the `-StreetBearingHz`, `-StreetEdgeCm`, `-StreetBedRoad`, `-StreetLowReturn` and `-StreetTipFilm` rigs. The 2568–2576 rest, tip and road logs and films above were recorded with them. It also holds the fixed exterior camera with the sill resolved at frame 49. That witness changes the ordinary `Collapse` route. The window chain, seat, route and payment logs are in the patch too, along with `HockFold2561Probe` and `PrintPath2568Probe`. Reapply it to repeat those recordings. Some of the other staged patches in `Saved`, numbered 2555 to 2576, went into these commits in revised form. The rest remain unapplied and were not checked individually.
+
+**Open**
+
+* A second hit on a released girder half can deliver 128,012 kg cm/s while the wrist pays 34,743. No test covers it yet.
+* Generated limestone window frames still bypass the brick support check. This predates the girder work.
+* Exterior collapse against the reference: the outer vertical seams still darken before the joints separate. The window surround lands almost as one rigid frame. The next proposed test would let first ground contact break a loaded corner or jamb while the rest keeps turning. RoadCorner still needs its opposite camera.
+* Creature: at frame 297 of [Living2568](Evidence/Living2568/WindowDrop.mp4#t=12.3) a skin edge stretched from 10.94 to 86.41 cm between the slab and a cabinet. The rear legs fold into the torso during the window leap.
+* Performance: the stress run averaged 17.4 FPS, with 27.0 ms physics and 12.2 ms skin. The suggested next step is timing the residual skin stages on frames 229–360 in both orders. `MantleCost2566Probe` and `SweepHint2569Probe` are staged and have not been run.

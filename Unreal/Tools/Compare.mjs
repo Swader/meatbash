@@ -4,6 +4,8 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Editor 2568 • The central pier","Living2560/WindowDrop",3.9,"Living2568/WindowDrop",3.9,5.75,"Follow the brick pier between the windows through the start of the fall. The central joint stays closed on the right. The vertical seams still show too early."],
+["Editor 2568 • Escape under the slab","Living2560/WindowDrop",11.88,"Living2568/WindowDrop",11.88,4.52,"The falls differ. On the right a strip of tissue stretches across the concrete at 12.38 s. The torso flattens under the next slab at 15 s. Both shots are diagnostic."],
 ["Editor 2561 • The rising strike","Windows2553/LostShoulder",5.86,"Living2561/Masonry",5.86,3.04,"The leap on the right reaches the window at 7.67 s. Follow the rear legs during the catch on the sill and the descent past the coach. These are separate runs."],
 ["Editor 2560 • The weight above the shop","Niel2137926399197376645",26.3,"Living2560/WindowDrop",3.9,5.3,"The right camera is fixed outside a controlled break. The dark outlines at 4.12 s appear before the masonry separates. Compare the turn, falling units and dust against the surviving wall on the left."],
 ["Windows 2553 • The jump falls short","Living2538/Masonry",5.86,"Windows2553/LostShoulder",5.86,3.04,"The feet leave the ground at 6.21 s on the right. The player runs into the fascia and never reaches the window that breaks on the left."],
