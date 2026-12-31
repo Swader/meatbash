@@ -916,6 +916,31 @@ bool CheckBearingResume(FStreet& Source)
         // carry the deck on their own. Its third reaction must come from
         // one intact surround at C, regardless of which cell is slot zero.
         TGuardValue<FString> Facade(Tower.Top,C.Finish);
+        // A lone jamb still brackets the load in plan. Without the
+        // sill and lintel it cannot reach either end of the course.
+        const auto* Jamb=FrameCells.FindByPredicate([&](const FPart& Cell) {
+            return Cell.Center.Y>C.Center.Y&&FMath::IsNearlyEqual(Cell.Size.Z,Sash.Size.Z,.01);
+        });
+        if(!Jamb) return false;
+        FPart Post=*Jamb;
+        Post.Kind=FPart::Hanging;
+        auto* Single=Rig->Add(Post);
+        Rig->Failing.Add(0);
+        Rig->FailureFront();
+        if(!Rig->Parts.Contains(Single)) return false;
+        const auto& Released=Rig->Parts.FindChecked(Single);
+        const FBox Extent=Single->Bounds.GetBox();
+        const double FootGap=Extent.Min.Z-(Deck.Center.Z-Rise+.5*Deck.Size.Z);
+        const double HeadGap=Deck.Center.Z-.5*Deck.Size.Z-Extent.Max.Z;
+        const double Share=(Deck.Center.Y-.5*(A.Center.Y+B.Center.Y))/(Post.Center.Y-A.Center.Y);
+        Valid&=Rig->Parts.Num()==3&&Rig->BrickJoints.IsEmpty()&&Single->IsSimulatingPhysics()&&
+            Released.Kind==FPart::FallingSpan&&Released.Finish==TEXT("brick")&&!Released.Glazing()&&
+            Share>0.&&Share<.5&&V::Dist2D(A.Center*(.5-Share)+B.Center*.5+Post.Center*Share,Deck.Center)<.001;
+        const bool JambHeld=StaysUp(Deck);
+        UE_LOG(LogTemp,Display,TEXT("Single jamb height %.2f gaps %.2f %.2f share %.4f held %d"),
+            Post.Size.Z,FootGap,HeadGap,Share,int(JambHeld));
+        Valid&=FootGap>42.&&HeadGap>42.&&!JambHeld;
+        Rig->Remove(Single);
         auto JoinedSupport=[&](double Drop) {
             ON_SCOPE_EXIT {
                 TArray<UPrimitiveComponent*> ClearFrame;
@@ -974,6 +999,104 @@ bool CheckBearingResume(FStreet& Source)
         };
         Valid&=JoinedSupport(0.);
         Valid&=JoinedSupport(43.);
+        if(Ring) {
+            // With a punched deck the next sill bears on the actual
+            // head below. Resolving the upper window leaves that bed intact.
+            for(auto Cell:FrameCells) {
+                Cell.Kind=FPart::Hanging;
+                Rig->Add(Cell);
+            }
+            Rig->Failing.Add(0);
+            Rig->FailureFront();
+            if(Rig->BrickJoints.Num()!=1||Rig->Parts.Num()!=3) return false;
+            auto* Support=Rig->BrickJoints.CreateConstIterator().Key();
+            FPart Next=C;
+            Next.Center.Z+=Rise;
+            Next.UV.A-=Next.UV.G;
+            TArray<FPart> UpperPanes;
+            const auto UpperFrame=Next.WindowFrame(&UpperPanes);
+            const auto* Sill=UpperFrame.FindByPredicate([&](const FPart& Cell) {
+                return FMath::IsNearlyEqual(Cell.Center.Z-.5*Cell.Size.Z,Deck.Center.Z,.001);
+            });
+            const auto* SideOnly=UpperFrame.FindByPredicate([&](const FPart& Cell) {
+                return Cell.Center.Y>Next.Center.Y&&FMath::IsNearlyEqual(Cell.Size.Z,Sash.Size.Z,.01);
+            });
+            if(!Sill||!SideOnly) return false;
+            const double Air=SideOnly->Center.Z-.5*SideOnly->Size.Z-Deck.Center.Z-.5*Deck.Size.Z;
+            double Span=0.;
+            for(const auto& Cell:FrameCells) {
+                V At=Sill->Center;
+                Span+=FPart::SharedCut(Cell,*Sill,0.,At);
+            }
+            TArray<UPrimitiveComponent*> RimBodies;
+            for(int i=1;i<Cut.Num();++i) {
+                auto* Slab=Rig->Add(Cut[i]);
+                Rig->Parts.FindChecked(Slab).Kind=FPart::Hanging;
+                RimBodies.Add(Slab);
+            }
+            auto Seated=[&](FPart Piece) {
+                Piece.Kind=FPart::Hanging;
+                auto* Body=Rig->Add(Piece);
+                Rig->Failing.Add(0);
+                Rig->FailureFront();
+                const auto State=Rig->Parts.FindChecked(Body).Kind;
+                const bool Held=State==FPart::Hanging;
+                Valid&=(Held||State==FPart::FallingSpan)&&Body->IsSimulatingPhysics()!=Held&&
+                    Rig->BrickJoints.Contains(Support);
+                for(auto* Slab:RimBodies)
+                    Valid&=Rig->Parts.FindChecked(Slab).Kind==FPart::Hanging&&!Slab->IsSimulatingPhysics();
+                Rig->Remove(Body);
+                return Held;
+            };
+            const bool BayHeld=Seated(Next),SillHeld=Seated(*Sill),GapHeld=Seated(*SideOnly);
+            UE_LOG(LogTemp,Display,TEXT("Upper seat bed %.2f gap %.2f bay %d sill %d jamb %d"),
+                Span,Air,int(BayHeld),int(SillHeld),int(GapHeld));
+            Valid&=FMath::IsNearlyEqual(Span,C.Size.Y,.01)&&Air>42.&&BayHeld&&SillHeld&&!GapHeld;
+            // The pane rests on the sill and touches the lintel. Only a
+            // surviving masonry jamb can carry that lintel back to the sill.
+            const auto* Lintel=UpperFrame.FindByPredicate([&](const FPart& Cell) {
+                return FMath::IsNearlyEqual(Cell.Center.Z+.5*Cell.Size.Z,Next.Center.Z+.5*Rise,.001);
+            });
+            if(!Lintel||UpperPanes.Num()!=1||!UpperPanes[0].Glazing()) return false;
+            auto Touch=[](const FPart& One,const FPart& Two) {
+                V At=One.Center;
+                return FPart::SharedCut(One,Two,0.,At);
+            };
+            const auto& Sheet=UpperPanes[0];
+            Valid&=Touch(*Sill,*Lintel)==0.&&Touch(*Sill,Sheet)>90.&&Touch(Sheet,*Lintel)>90.&&
+                   Touch(*Sill,*SideOnly)>90.&&Touch(*SideOnly,*Lintel)>90.;
+            for(bool WithJamb:{false,true}) {
+                auto Raise=[&](FPart Piece) {
+                    Piece.Kind=FPart::Hanging;
+                    Piece.GlazedBays=0;
+                    return Rig->Add(Piece);
+                };
+                auto* Bottom=Raise(*Sill);
+                auto* Top=Raise(*Lintel);
+                auto* PaneBody=Raise(Sheet);
+                auto* Side=WithJamb?Raise(*SideOnly):nullptr;
+                Rig->Failing.Add(0);
+                Rig->FailureFront();
+                auto Held=[&](UPrimitiveComponent* Body) {
+                    const auto* Part=Rig->Parts.Find(Body);
+                    return Part&&Part->Kind==FPart::Hanging&&!Body->IsSimulatingPhysics();
+                };
+                const auto* Cap=Rig->Parts.Find(Top);
+                const bool Fell=Cap&&Cap->Kind==FPart::FallingSpan&&Top->IsSimulatingPhysics();
+                UE_LOG(LogTemp,Display,TEXT("Sash bridge jamb %d sill %d pane %d lintel %d fell %d"),
+                    int(WithJamb),int(Held(Bottom)),int(Held(PaneBody)),int(Held(Top)),int(Fell));
+                Valid&=Held(Bottom)&&Held(PaneBody)&&(WithJamb?(Held(Side)&&Held(Top)):Fell);
+                Valid&=Rig->BrickJoints.Contains(Support);
+                for(auto* Slab:RimBodies) Valid&=Held(Slab);
+                TArray<UPrimitiveComponent*> Sweep;
+                Rig->Parts.GenerateKeyArray(Sweep);
+                for(auto* Body:Sweep) if(Body!=First&&Body!=Second&&Body!=Support&&!RimBodies.Contains(Body))
+                    Rig->Remove(Body);
+            }
+            for(auto* Slab:RimBodies) Rig->Remove(Slab);
+            Rig->Remove(Support);
+            Rig->FailureFront();
+        }
         Rig->Remove(Second);Rig->Remove(First);
         Valid&=Rig->Parts.IsEmpty()&&Rig->Failing.IsEmpty();
     }

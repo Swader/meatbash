@@ -57,6 +57,10 @@ A sweep can resolve a window into glass, a sill, two jambs and a head before any
 
 A [192 cm pane](Evidence/Living2546/Read.log) could act as a third bearing under a floor even with 49 cm of air above it. In the [load and reload test](Evidence/Living2549/Read.log), two opposing walls and the pane cannot carry the floor. Adding the third brick surround holds it up. Dropping that surround 43 cm releases it. The joint's original transform survives a reload. This checks one storey and a whole slab.
 
+[The next test](Evidence/Living2554/Read.log) found two errors in directions that matter for partial collapse. An isolated 192 cm brick jamb held up an entire floor despite 49 cm gaps above and below it. A resolved sill fell even with 278 cm of bearing under it. A single piece now has to reach both beds in its original and current positions. Different pieces can supply the two ends only while joined. Without a continuous floor, a resolved sill needs a shared edge with the head below.
+
+[Removing both jambs](Evidence/Living2555/Read.log) exposed a third error. The glass held up the lintel. In the [repeated test](Evidence/Living2556/Read.log), the glass stays attached to the sill but carries no load to the lintel. The lintel falls when both jambs are gone and stays up with one surviving jamb.
+
 ### When all bearings sit on one side
 
 The [diagonal test](Evidence/Living2550/Read.log) leaves three bays standing. Their combined bounding box contains the centre of the floor, but the nearest corner of any individual bearing is still 87.1 cm behind a diagonal through that centre. The floor stayed up. [The next run](Evidence/Living2551/Read.log) releases it. Moving a single bay restores balance. The same three bearings can then carry the load in shares of 30%, 50% and 20%.

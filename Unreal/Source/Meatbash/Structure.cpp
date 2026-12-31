@@ -332,6 +332,8 @@ void FollowCuts(const FStreet& Street,FWallMembers& Reached,FWallMembers& Remain
 {
     for(int i=0;i<Reached.Num()&&!Remaining.IsEmpty();++i) {
         const FPart& At=Street.Parts.FindChecked(Reached[i]);
+        // A sill can retain its pane. The pane cannot carry the lintel.
+        if(At.Glazing()) continue;
         for(int j=Remaining.Num()-1;j>=0;--j) {
             const FPart& Next=Street.Parts.FindChecked(Remaining[j]);
             V Joint=Next.Center;
@@ -886,10 +888,15 @@ static bool BedsOverlap(const FPart& Upper,const FPart& Lower)
                 const auto D=Shift+Edge(Lower,Point);
                 const double Start=FMath::Max(A.X,D.X),End=FMath::Min(B.X,C.X);
                 if(C.X-D.X>FMath::Abs(C.Y-D.Y)&&End-Start>.001) {
-                    const double At=.5*(Start+End);
-                    const double Sill=FMath::Lerp(A.Y,B.Y,(At-A.X)/(B.X-A.X));
-                    const double Head=FMath::Lerp(D.Y,C.Y,(At-D.X)/(C.X-D.X));
-                    if(FMath::Abs(Sill-Head)<42.) return true;
+                    auto Gap=[&](double At) {
+                        const double Sill=FMath::Lerp(A.Y,B.Y,(At-A.X)/(B.X-A.X));
+                        const double Head=FMath::Lerp(D.Y,C.Y,(At-D.X)/(C.X-D.X));
+                        return FMath::Abs(Sill-Head);
+                    };
+                    // A resolved sill needs a real shared bed in the original
+                    // seat. Two sloping cuts can meet at just their midpoint.
+                    if(Upper.HasWindows()?Gap(.5*(Start+End))<42.:
+                       Gap(Start)<=.001&&Gap(End)<=.001) return true;
                 }
                 C=D;
             }
@@ -899,22 +906,23 @@ static bool BedsOverlap(const FPart& Upper,const FPart& Lower)
     return false;
 }
 
-// A surrounding frame can still transmit load while its masonry
-// starts to fall. Count the body once, even if its head has several
-// pieces. Use the original seat to check movement across reloads.
-static bool WindowBearing(const FPart& First,const FStreet::FBrickJoint& Frame,
-    const FTransform& Pose,double Below,double Above,TArray<FPart>* Heads)
+// A resolved body must reach both beds. Only members of the same
+// bonded frame can supply different ends of that load path.
+static bool WindowBearing(const FPart& First,const FStreet::FBrickJoint* Frame,
+    const FTransform& Pose,double Below,double Above,TArray<FPart>* Heads=nullptr)
 {
+    const FTransform Seat=Frame?Frame->Seat:FTransform(First.Angle,First.Center);
+    const int Count=Frame?Frame->Links.Num()+1:1;
     bool Sill=false,Head=false;
     const int Start=Heads?Heads->Num():0;
-    for(int i=0;i<=Frame.Links.Num();++i) {
-        const FPart& Cell=Frame.Cell(First,i);
+    for(int i=0;i<Count;++i) {
+        const FPart& Cell=Frame?Frame->Cell(First,i):First;
         if(Cell.Wear>=.24) continue;
-        const FVector2D Offset=i?Frame.Links[i-1].Offset:FVector2D::ZeroVector;
+        const FVector2D Offset=Frame&&i?Frame->Links[i-1].Offset:FVector2D::ZeroVector;
         const V Local(0.,Offset.X,Offset.Y);
         const V Toe=Local-Up*(.5*Cell.Size.Z),Crown=Local+Up*(.5*Cell.Size.Z);
         auto Touches=[&](V Point,double Height) {
-            const V Rest=Frame.Seat.TransformPosition(Point);
+            const V Rest=Seat.TransformPosition(Point);
             const V Current=Pose.TransformPosition(Point);
             const V Gap=Rest-Current;
             return FMath::Abs(Rest.Z-Height)<42.&&FMath::Abs(Current.Z-Height)<42.&&
@@ -925,8 +933,8 @@ static bool WindowBearing(const FPart& First,const FStreet::FBrickJoint& Frame,
         Head=true;
         if(Heads) {
             auto& Strip=Heads->Add_GetRef(Cell);
-            Strip.Center=Frame.Seat.TransformPosition(Local);
-            Strip.Angle=Frame.Seat.Rotator();
+            Strip.Center=Seat.TransformPosition(Local);
+            Strip.Angle=Seat.Rotator();
         }
     }
     if(Heads&&!Sill) Heads->SetNum(Start,EAllowShrinking::No);
@@ -983,11 +991,14 @@ void FStreet::FailureFront()
         // Fractured pieces no longer carry load. Unbroken pieces must slip
         // or rotate before the next level can follow them down.
         TArray<const FPart*,TInlineAllocator<24>> Bearings;
+        const double Above=Base.Z+410.+Lowest*(940./3.),Below=Above-940./3.;
         for(auto* M:Transferring) {
             const FPart& Piece=Parts[M];
             if(!Piece.BearingKnown||Storey(Piece)!=Lowest-1||Piece.Size.Z<80||Piece.Deck()||Piece.Glazing()) continue;
             const V Gap=Piece.Center-M->GetComponentLocation();
             if(Gap.Z<42&&Gap.Size2D()<55&&M->GetPhysicsLinearVelocity().Z>-190&&Piece.Wear<.24) {
+                if(!Piece.Facing.IsEmpty()&&!Piece.Outline.IsEmpty()&&
+                   !WindowBearing(Piece,nullptr,M->GetComponentTransform(),Below,Above)) continue;
                 Bearing(M);
                 Bearings.Add(&Piece);
             }
@@ -998,8 +1009,7 @@ void FStreet::FailureFront()
             const FPart& Piece=Parts.FindChecked(M);
             if(Piece.Site!=SiteId||Piece.Facing.IsEmpty()||Storey(Piece)!=Lowest-1||
                M->GetPhysicsLinearVelocity().Z<=-190.) continue;
-            const double Above=Base.Z+410.+Lowest*(940./3.);
-            if(!WindowBearing(Piece,Surround,M->GetComponentTransform(),Above-940./3.,Above,
+            if(!WindowBearing(Piece,&Surround,M->GetComponentTransform(),Below,Above,
                 LowestDeck==Lowest?nullptr:&Heads)) continue;
             ++Reactions;
             Bearing(M);
@@ -1021,7 +1031,8 @@ void FStreet::FailureFront()
                     const auto& Upper=Parts[M];
                     if(Storey(Upper)!=Lowest) continue;
                     if(Upper.Deck()) {Plates.Add(M);continue;}
-                    const bool Seated=Upper.HasWindows()&&Bearings.ContainsByPredicate([&](const FPart* Lower) {
+                    const bool Resolved=!Upper.Facing.IsEmpty()&&!Upper.Outline.IsEmpty()&&Upper.Masonry();
+                    const bool Seated=(Upper.HasWindows()||Resolved)&&Bearings.ContainsByPredicate([&](const FPart* Lower) {
                         return (Lower->HasWindows()||Lower->Kind==FPart::Loose)&&
                             SameCourse(Upper,*Lower)&&BedsOverlap(Upper,*Lower);
                     });
