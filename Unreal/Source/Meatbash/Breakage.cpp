@@ -1874,7 +1874,7 @@ static bool CheckSpanImpulse(FStreet& Main)
     constexpr double Izz=Kg*(24.*24.+200.*200.)/12.;
     const V Out=V::ForwardVector;
     auto Trial=[&](FPart::EKind Kind,int Side,float Power,double Run=0.,double Away=0.,double Spin=0.,
-                   bool Solved=false,bool WallFirst=false) {
+                   bool Solved=false,bool WallFirst=false,double NormalShare=1.) {
         auto Room=MakeUnique<FStreet>(Main.Pawn);
         Room->Tune=Main.Tune;
         Room->Tune.Strike=Room->Tune.ConcreteBend=1.f;
@@ -1936,7 +1936,8 @@ static bool CheckSpanImpulse(FStreet& Main)
         }
         Room->Dirty=false;
         if(Solved) {
-            Room->Contacts.Add({Driver.Body,H,Out*Paid,Arrest+Exit});
+            // A trapped core can deliver more pressure than its incoming speed.
+            Room->Contacts.Add({Driver.Body,H,Out*Paid,Arrest*NormalShare+Exit});
             if(Moving) {
                 H.Component=Driver.Body;
                 H.Normal=H.ImpactNormal=-Out;
@@ -1944,10 +1945,31 @@ static bool CheckSpanImpulse(FStreet& Main)
                 if(WallFirst) Room->Contacts.Swap(0,1);
             }
             Room->ProcessContacts(1.f/24);
-        } else Room->MeetStroke(Driver,Room->Player,H,Width,V::ZeroVector);
+        } else {
+            if(NormalShare!=1.) {
+                // Keep the sphere at the same measured contact, changing
+                // only the incoming direction in the horizontal plane.
+                const V N=H.ImpactNormal.GetSafeNormal();
+                Driver.Strike=Driver.Facing=-N*NormalShare+(Up^N)*(Side*FMath::Sqrt(1.-NormalShare*NormalShare));
+                Room->Impact(H,-Out*1510.,0.f,24.);
+                Room->Impact(H,-Out*1510.,-.1f,24.);
+                if(Room->Dirty||!Room->Parts.Contains(Slab)||Room->Parts.FindChecked(Slab).Wear!=0.f) return false;
+            }
+            Room->MeetStroke(Driver,Room->Player,H,Width,V::ZeroVector);
+        }
 
         const auto* Left=Room->Parts.Find(Slab);
         if(Girder) {
+            if(NormalShare!=1.) {
+                const double Speed=FMath::Max(0.,NormalShare)*(Solved?Arrest:1510.);
+                const double Wear=Solved?.69+.00005*50.*Speed*Speed/15000.:1.14*FMath::Square(Speed/1510.);
+                const V Recoil=Driver.ImpulseLeft*Driver.PhysicalMass();
+                UE_LOG(LogTemp,Display,TEXT("Girder glance side %d solved %d speed %.2f wear %.7f of %.7f recoil %.3f"),
+                    Side,int(Solved),Speed,Left?Left->Wear:-1.,Wear,Recoil|Out);
+                return Left&&Room->Parts.Num()==1&&!Slab->IsSimulatingPhysics()&&
+                    FMath::Abs(Left->Wear-Wear)<.000001&&
+                    (Solved||(Driver.Connected==(Speed>0.)&&Recoil.Equals(Out*(24.*Speed),.01)));
+            }
             if(!Solved&&!Driver.Connected) return false;
             if(Power<1.f) return Left&&Room->Parts.Num()==1&&!Slab->IsSimulatingPhysics()&&
                 FMath::Abs(Left->Wear-(.22+.92*Power))<.0001;
@@ -2041,6 +2063,9 @@ static bool CheckSpanImpulse(FStreet& Main)
     for(int Side:{-1,1}) {
         Valid&=Trial(FPart::Floor,Side,1.f);
         Valid&=Trial(FPart::Floor,Side,1.f,0.,0.,0.,true);
+        for(double Share:{-.25,0.,.01,.5})
+            Valid&=Trial(FPart::Floor,Side,1.f,0.,0.,0.,false,false,Share);
+        Valid&=Trial(FPart::Floor,Side,1.f,0.,0.,0.,true,false,.5);
     }
     Valid&=Trial(FPart::Retained,-1,.1525f);
     for(int Side:{-1,1}) Valid&=Trial(FPart::Hanging,Side,1.f);
@@ -8612,7 +8637,11 @@ void FStreet::ProcessContacts(float Dt)
                 if(StrikerKg<=0.) return;
                 const double Lost=FMath::Min(Approach,FMath::Abs(J|H.ImpactNormal)/StrikerKg);
                 if(Lost<=0.) return;
-                Arrival=-H.ImpactNormal*FMath::Min(Lost,Arrival.Size());
+                const double Offered=Arrival.Size();
+                // A sustained load can add impulse after approach stops.
+                // Keep only the work of the arrest that reached this beam.
+                if(Receiver->GroundGirder()&&Lost<Offered) Damage*=FMath::Square(Lost/Offered);
+                Arrival=-H.ImpactNormal*FMath::Min(Lost,Offered);
             }
             Impact(H,Arrival,Damage,StrikerKg,Striker);
         };

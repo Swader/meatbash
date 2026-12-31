@@ -11580,7 +11580,12 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
         const TCHAR* BuriedFace=&G==&Player&&BurialClip>0.&&G.Squeeze>.05f&&
             LooseFace&&Wall&&Wall->Kind==FPart::Loose&&(Wall->Masonry()||Displays.Contains(Face))?
             StreetLens::PartLabel(*Wall):nullptr;
-        if(!PointHit||!Transfer.IsZero()) Impact(H,Transfer,(.22+.92*G.Power+Momentum*.00044)*Tune.Strike,
+        double Effort=(.22+.92*G.Power+Momentum*.00044)*Tune.Strike;
+        // Transfer already contains only the normal stroke. Charge the
+        // bearing the same fraction of work that reached the steel.
+        if(Wall&&Wall->GroundGirder()&&Transfer.SizeSquared()<Kick.SizeSquared())
+            Effort*=Transfer.SizeSquared()/Kick.SizeSquared();
+        if(!PointHit||!Transfer.IsZero()) Impact(H,Transfer,Effort,
             Fastened||Prey||Chassis||PointHit||Attached||(WallHit&&Wall->Glazing())?Hand:G.PhysicalMass(),Prey||BracedPlate||JointHit?G.Body:nullptr);
         if(Blocked) {
             if(!Held&&GripLoss==EGripLoss::Split) GripLoss=EGripLoss::ShieldBroken;
