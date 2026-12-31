@@ -2409,6 +2409,10 @@ void FStreet::Verify(bool Write)
             TEXT("The restored rival starts its first stride at its own position and velocity"));
         if(Scout.Body) Require(ReloadMotion(Scout,TEXT("scout")),
             TEXT("The moving scout resumes at its existing speed without a false torso impact"));
+        // Older fixtures of the same version have no coat extension.
+        if(Player.Fouled) Require(Player.SkinFilm.Num()==LoadScan(Player.Anatomy)[0].P.Num()&&
+            Player.SkinFilm[0]==FVector2D(0.,1.)&&Player.SkinFilm.Last()==FVector2D(0.,-1.),
+            TEXT("Dried mortar and blood return to the same skin vertices without the wet sheen"));
         const bool GrowingFixture=FixtureVersion>=0x4D420031u||Stage==Feeding;
         UE_LOG(LogTemp,Display,TEXT("Meal checkpoint %08x stage %d fold %.5f curl %.5f radius %.5f open %.5f cm"),
             FixtureVersion,int(Stage),Player.HatchFold,Player.Curl,Player.Radius(),Player.OpenRadius());
@@ -65943,6 +65947,12 @@ void FStreet::Verify(bool Write)
         TGuardValue<float> MealCurl(Player.Curl,MealFold);
         const float StandingRadius=Player.Body->GetUnscaledSphereRadius();
         Player.Body->SetSphereRadius(MealFit*Player.OpenRadius());
+        // Use the existing save pair to check both signs of the dry
+        // deposit. Water must drain, even when saved mid-splash.
+        Player.SkinFilm.Init(FVector2D::ZeroVector,LoadScan(Player.Anatomy)[0].P.Num());
+        Player.SkinFilm[0]=FVector2D(.82,1.);
+        Player.SkinFilm.Last()=FVector2D(.67,-1.);
+        Player.Fouled=true;
         Require(Save(),TEXT("Save the street during first-meal expansion"));
         Player.Body->SetSphereRadius(StandingRadius);
     }

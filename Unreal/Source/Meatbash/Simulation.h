@@ -748,7 +748,12 @@ struct FCreature
     void Deform(const FScan& D,FStreet& Street,float Dt,const FTransform* PriorFrame=nullptr,
                 TConstArrayView<FSoftTread> Pressed={},TConstArrayView<FTransform> PriorJoints={});
     void SlideHide(FStreet& Street,const FScan& D,const FTransform& Before);
+    // UV2.x drains. UV2.y stays on the sculpt, positive for dirt and
+    // mineral dust, negative for blood. Fresh fluid covers either.
     TArray<FVector2D> SkinFilm;
+    static constexpr float RunoffSeconds=.86f;
+    bool Fouled=false;
+    bool CoatHide(V Centre,double Span,double Dose,double Aspect=1.,double Limit=1.);
     float FilmLife=0.f;
     void WetHide(TConstArrayView<FFlood> Pools,float Dt);
     void PublishSkin(const FScan& D);

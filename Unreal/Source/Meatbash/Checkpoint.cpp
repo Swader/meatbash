@@ -25,6 +25,7 @@ bool FStreet::ArchiveSlot() const
 namespace
 {
 constexpr uint32 CheckpointVersion=0x4D42003A;
+constexpr uint32 HideCoatV1=0x48494401;
 struct FBodyState
 {
     V P,Velocity,Spin;
@@ -1634,6 +1635,21 @@ bool FStreet::Save()
         FBodyState Body(Scout.Body);
         Ar<<Body<<Scout.Mass<<Scout.Energy<<Scout.Wounds<<Scout.Facing<<Scout.TendonCuts<<Scout.Squeeze;
     }
+    // Older readers stop after the scout. Keep the optional deposit
+    // inside the same CRC and atomic save, one signed byte per vertex.
+    if(Player.Fouled||Rival.Fouled||(Loan>0&&Scout.Fouled)) {
+        uint32 Tag=HideCoatV1;
+        Ar<<Tag;
+        for(auto* G:{&Player,&Rival,&Scout}) {
+            if(G==&Scout&&Loan<=0) break;
+            int32 Size=G->Fouled?G->SkinFilm.Num():0;
+            Ar<<Size;
+            TArray<int8> Coat;
+            Coat.Reserve(Size);
+            for(int i=0;i<Size;++i) Coat.Add(int8(FMath::RoundToInt(127.*G->SkinFilm[i].Y)));
+            if(Size) Ar.Serialize(Coat.GetData(),Size);
+        }
+    }
     uint32 CRC=FCrc::MemCrc32(Bytes.GetData(),Bytes.Num());
     Ar<<CRC;
     FString Path=SavePath(),Temp=Path+TEXT(".tmp");
@@ -2000,6 +2016,32 @@ void FStreet::Load()
             ScoutAge=Age;
             Scout.Facing=Heading;
             Body.Apply(Scout.Body);
+        }
+    }
+    const int64 PayloadEnd=Bytes.Num()-sizeof(uint32);
+    if(Magic>=0x4D42003A&&Ar.Tell()<PayloadEnd) {
+        uint32 Tag=0;
+        Ar<<Tag;
+        if(Tag==HideCoatV1) {
+            // FormBody resets the film on a change of sculpt. Bind the
+            // restored form first and skip deposits for replaced scans.
+            Rival.Form=Invasion.Population[Invasion.Active].Form;
+            for(auto* G:{&Player,&Rival,&Scout}) {
+                if(G==&Scout&&Loan<=0) break;
+                int32 Size=0;
+                Ar<<Size;
+                if(Ar.IsError()||Size<0||Size>PayloadEnd-Ar.Tell()) {Reject();return;}
+                if(!Size) continue;
+                FormBody(*G);
+                if(LoadScan(G->Anatomy)[0].P.Num()!=Size) {Ar.Seek(Ar.Tell()+Size);continue;}
+                const auto* Coat=reinterpret_cast<const int8*>(Bytes.GetData()+Ar.Tell());
+                G->SkinFilm.SetNumUninitialized(Size);
+                for(int i=0;i<Size;++i)
+                    G->SkinFilm[i]=FVector2D(0.,FMath::Max(-1.,Coat[i]/127.));
+                Ar.Seek(Ar.Tell()+Size);
+                G->Fouled=true;
+            }
+            if(Ar.IsError()||Ar.Tell()!=PayloadEnd) {Reject();return;}
         }
     }
     TSet<int> Standing;

@@ -64,7 +64,7 @@ void FCreature::ResetPose()
     RecoveryRate.Reset();
     YieldOffset.Reset();
     Swell.Reset();
-    SkinFilm.Reset();FilmLife=0.f;
+    SkinFilm.Reset();FilmLife=0.f;Fouled=false;
     LastIndentRadius=0.;
     ResidualPressure=0;
     Resistance=WaterImpulse=V::ZeroVector;PadSlip=HindLoad=0.;

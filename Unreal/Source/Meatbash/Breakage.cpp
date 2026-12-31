@@ -8593,10 +8593,21 @@ void FStreet::DustStep(float Dt)
     }
     const V Wind=WindAtStreet();
     AirDrift+=(Wind*.51+Up*77.)*Dt;
-    struct FCoreFlow { V Centre,Velocity; double Radius; };
+    struct FCoreFlow {
+        V Centre,Velocity;
+        double Radius;
+        FCreature* Owner;
+        // Keep one deposit per side. Several clouds can reach opposite
+        // sides at once, but a cloud behind the body cannot paint its front.
+        struct FDeposit {
+            V Hub=V::ZeroVector;
+            double Span=0.,Aspect=1.,Peak=0.,Dose=0.;
+        };
+        FDeposit Sides[6]{};
+    };
     TArray<FCoreFlow,TInlineAllocator<3>> Cores;
-    for(const auto* G:{&Player,&Rival,&Scout}) if(G->Body&&G->Body->IsPhysicsCollisionEnabled())
-        Cores.Add({G->Pos(),G->Body->GetPhysicsLinearVelocity(),G->Radius()});
+    for(auto* G:{&Player,&Rival,&Scout}) if(G->Body&&G->Body->IsPhysicsCollisionEnabled())
+        Cores.Add({G->Pos(),G->Body->GetPhysicsLinearVelocity(),G->Radius(),G});
     struct FDustLeg { float LifeRatio; double Front,Crest,Turnover,Rise; };
     auto FlyDust=[&](FPlume& Cloud) -> FDustLeg {
         bool Seated=false;
@@ -8792,10 +8803,37 @@ void FStreet::DustStep(float Dt)
                 }
             }
         }
+        // Sum the optical depth of overlapping jets. The strongest
+        // jet on each side supplies the shape of the contact patch.
+        for(auto& Core:Cores) {
+            V Offset=Core.Centre-Hub;
+            Offset.Z/=Stretch;
+            // The jet deflects around the collision sphere. Integrate
+            // the part of its column that reaches the near surface, then
+            // project the cross-section there onto the moving hide.
+            const double Gap=FMath::Max(.0,Offset.Size()-Core.Radius);
+            if(Gap>=Radius) continue;
+            const double ContactWidth=FMath::Sqrt(Radius*Radius-Gap*Gap);
+            const double Exposure=Density*.01*(Radius-Gap);
+            const auto Width=Offset.GetAbs();
+            int Side=Width.X>Width.Y?0:1;
+            if(Width.Z>Width[Side]) Side=2;
+            auto& Patch=Core.Sides[2*Side+int(Offset[Side]>0.)];
+            Patch.Dose+=Exposure;
+            const double Intercepted=Exposure*FMath::Square(FMath::Min(Core.Radius,ContactWidth));
+            if(Intercepted<=Patch.Peak) continue;
+            Patch.Peak=Intercepted;
+            const V Radial=(Hub-Core.Centre).GetClampedToMaxSize(Core.Radius);
+            Patch.Hub=Core.Centre+Radial;
+            Patch.Span=ContactWidth;
+            Patch.Aspect=Stretch;
+        }
         DepositAir(Hub,Radius,Density,
             Cloud.Age,Cloud.Roll,Stretch,Cloud.Albedo,FLinearColor::Black,
             Flat(Cloud.Velocity-Wind*.36)*Front,Cloud.ArcTravel*Front);
     }
+    for(const auto& Core:Cores) for(const auto& Patch:Core.Sides) if(Patch.Dose>0.)
+        Dirty|=Core.Owner->CoatHide(Patch.Hub,Patch.Span,Patch.Dose*Dt*Tune.DustPickup,Patch.Aspect);
     DrawFires(Dt);
     for(const auto& Stream:Bursts) Stream.SprayCloud(*this);
     for(int k=LitVolumes;k<Previous;k++) Air[k].Bounds->SetVisibility(false);
@@ -8809,6 +8847,11 @@ void FStreet::Splatter(V P,V Velocity,double SourceSpan)
     // keeping the ballistic paths and random draws independent of size.
     constexpr float PoolWidth=61.f;
     const float Fraction=float(FMath::Min(1.,SourceSpan/(PoolWidth*1.6)));
+    // The wound stays inside the splash, even on a fast glancing hit.
+    const double Spread=PoolWidth*Fraction;
+    const V SprayCentre=P+(Velocity*.06).GetClampedToMaxSize(Spread*.5);
+    for(auto* G:{&Player,&Rival,&Scout})
+        Dirty|=G->CoatHide(SprayCentre,Spread,-Tune.BloodPickup);
     for(int i=0;i<30&&Spray.Num()<164;++i) {
         V D=Velocity*.36+Random.VRand()*Random.FRandRange(85,490)+Up*175;
         float R=Random.FRandRange(1.2,6)*Fraction;
@@ -8999,6 +9042,9 @@ void FStreet::ProcessContacts(float Dt)
         V Centre=V::ZeroVector,Reaction=V::ZeroVector,Incoming=V::ZeroVector;
         double Weight=0.;
         bool Struck=false;
+        V Scuff=V::ZeroVector;
+        double ScuffSpeed=0.;
+        bool Mortar=false;
     };
     FSidePress Flanks[]={{&Player},{&Rival},{&Scout}};
     auto LoadFlank=[](FCreature& G,V Contact,V Normal,double Lost,bool Broken) {
@@ -9277,6 +9323,12 @@ void FStreet::ProcessContacts(float Dt)
             const bool CoreStop=Landed->UsesPads()&&!Landed->Curl&&!Landed->Squeeze&&
                 !(Landed==&Rival&&Counter.Turning())&&J.SizeSquared()>FMath::Square(M->GetMass()*FCreature::CoreStopSpeed(FreeFall||HeldFraction>0.));
             if(CoreStop) {
+                auto& Rub=Flanks[Landed==&Player?0:Landed==&Rival?1:2];
+                if(Approach>Rub.ScuffSpeed&&(IsPavement(H.GetComponent())||Buildings.Contains(H.GetComponent())||Fixture)) {
+                    Rub.Scuff=H.ImpactPoint;
+                    Rub.ScuffSpeed=Approach;
+                    Rub.Mortar=Fixture&&Fixture->Kind==FPart::Loose&&Fixture->Masonry();
+                }
                 // Use the impulse remaining after a fastener or branch
                 // yields. The core has already changed linear velocity.
                 // A planted hand can move the centre of pressure well
@@ -9881,6 +9933,14 @@ void FStreet::ProcessContacts(float Dt)
     for(const auto& [Bay,StrikePoint]:TornBays)
         if(IsValid(Bay)&&Parts.Contains(Bay)) RipCanvas(Bay,StrikePoint,V::ZeroVector);
     for(const auto& Flank:Flanks) {
+        if(Flank.ScuffSpeed>0.) {
+            // A fresh fracture transfers powder even if the airborne
+            // plume has passed. Intact surfaces only leave street dirt.
+            const double Width=Flank.AnimalBody->Radius();
+            // Use one radius of contact travel as exposure time.
+            const double Dose=Flank.Mortar?Tune.DustPickup*Width/Flank.ScuffSpeed:Tune.GrimePickup;
+            Dirty|=Flank.AnimalBody->CoatHide(Flank.Scuff,Width,Dose,1.,Flank.Mortar?1.:.32);
+        }
         if(Flank.Struck||Flank.Weight<=0.||Flank.Reaction.IsNearlyZero()) continue;
         auto& G=*Flank.AnimalBody;
         if(!G.Hide||!G.Body) continue;

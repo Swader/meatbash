@@ -316,6 +316,33 @@ return lerp(textile,float3(.016,.004,.005),saturate(Opening*1.35));
         film_uv=node('TextureCoordinate',-1050,8710,coordinate_index=2)
         film=link(film_uv,node('ComponentMask',-832,8700,r=True,g=False,b=False,a=False))
         film=link(film,node('Saturate',-638,8700))
+        # The signed residue travels with the skin. Break up the edge
+        # along its moving fibres and let the wound bed show through.
+        pins=[]
+        for key in ('Deposit','Muscle','StriaeMask','Fascia','Intact'):
+            pin=u.CustomInput()
+            pin.set_editor_property('input_name',key)
+            pins.append(pin)
+        crust=node('Custom',492,8022,inputs=pins,output_type=u.CustomMaterialOutputType.CMOT_FLOAT4,
+            description='Dried blood, street grime and mortar',code="""
+            float grain=saturate(.38*Muscle+.86*StriaeMask+.48*Fascia);
+            float broken=saturate(.22+1.23*grain);
+            float amount=abs(Deposit.y);
+            float coverage=smoothstep(.02,.31,amount*broken)*(.52+.47*Intact);
+            float dust=smoothstep(.32,.51,amount+.15*(grain-.5));
+            float3 powder=lerp(float3(.061,.039,.022),float3(.51,.498,.48),dust);
+            float3 clot=float3(.059,.004,.002)*(.35+grain);
+            return float4(Deposit.y<0. ? clot : powder*(.58+.76*grain),coverage);
+        """)
+        link(film_uv,crust,'Deposit')
+        link(detail,crust,'Muscle')
+        link(coarse,crust,'StriaeMask')
+        link(band,crust,'Fascia')
+        link(wound,crust,'Intact','R')
+        residue=link(crust,node('ComponentMask',792,7941,r=True,g=True,b=True,a=False))
+        coverage=link(crust,node('ComponentMask',792,8195,r=False,g=False,b=False,a=True))
+        color=op('LinearInterpolate',color,residue,1079,7861)
+        link(coverage,color,'Alpha')
         # Separate the tissue's reflection from the light transmitted
         # through it. The thin film already narrows its own highlight.
         shine=scalar('SkinSpecular',.31,-540,8490)
@@ -325,7 +352,11 @@ return lerp(textile,float3(.016,.004,.005),saturate(Opening*1.35));
         soaked=op('Multiply',color,scalar('FilmTransmission',.84,766,4646),990,4480)
         color=op('LinearInterpolate',color,soaked,1181,4240)
         link(film,color,'Alpha')
-        prop(op('Multiply',color,vector('Scatter',(.78,.28,.18,1),-70,1670),170,1500),'SUBSURFACE_COLOR')
+        # A mineral deposit sits above the tissue and blocks its red
+        # transmission. A clean patch still uses the original scattering.
+        uncoated=link(coverage,node('OneMinus',1459,8180))
+        tissue=op('Multiply',color,vector('Scatter',(.78,.28,.18,1),-70,1670),170,1500)
+        prop(op('Multiply',tissue,uncoated,441,1500),'SUBSURFACE_COLOR')
         prop(scalar('Density',.78,260,1750),'OPACITY')
         t = op('Multiply',node('Time',-900,2170),scalar('Beat',.86,-900,2340),-660,2100)
         phase = link(uv,node('ComponentMask',-700,2490,r=False,g=True,b=False,a=False))
@@ -561,9 +592,15 @@ return lerp(textile,float3(.016,.004,.005),saturate(Opening*1.35));
         n=op('Add',n,op('Multiply',fibres,slope,-622,5534),-578,5020)
         pores=link(fine_uv,node('TextureSample',-1111,8185,texture=assets.load_asset(root+'muscle_n'),sampler_type=u.MaterialSamplerType.SAMPLERTYPE_NORMAL),'UVs')
         n=op('Add',n,op('Multiply',pores,vector('TissueRelief',(.53,.53,0.,1),-1097,8500),-870,8025),-448,5132)
+        # Tight cross-fibres keep a large flank from turning into one
+        # broad highlight. Reuse the muscle normal in its own frame.
+        micro_uv=op('Multiply',grain_uv,node('Constant2Vector',-1772,10700,r=8.7,g=5.1),-1543,10700)
+        micro=link(micro_uv,node('TextureSample',-1273,10700,texture=assets.load_asset(root+'muscle_n'),sampler_type=u.MaterialSamplerType.SAMPLERTYPE_NORMAL),'UVs')
+        scale_n=op('Multiply',micro,vector('MicroRelief',(.62,.62,0.,1.),-1290,11020),-990,10700)
+        n=op('Add',n,scale_n,-660,10700)
         layer=op('LinearInterpolate',relief,n,-300,3240)
         link(wound,layer,'Alpha','R')
-        # Both muscle octaves and the cut use the same anatomical axes.
+        # All muscle octaves and the cut use the same anatomical axes.
         # Recover dP/du at constant v, in the actual scan tangent plane.
         # Its sign and the handedness both survive a reversed screen axis.
         pins=[]
@@ -668,6 +705,8 @@ return lerp(textile,float3(.016,.004,.005),saturate(Opening*1.35));
         skin=op('Multiply',skin,link(polish,node('OneMinus',-678,10153)),-426,10153)
         rough=op('LinearInterpolate',scalar('FreshCut',.24,-230,3900),skin,0,3780)
         link(wound,rough,'Alpha','R')
+        rough=op('LinearInterpolate',rough,scalar('CrustRoughness',.87,1172,8560),1440,8470)
+        link(coverage,rough,'Alpha')
         # The water fills small pores. Preserve the underlying normals,
         # the grain in the highlight and already glossy fresh cuts.
         veil=op('Add',scalar('FilmRoughness',.128,-527,9000),

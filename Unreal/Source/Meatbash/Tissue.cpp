@@ -3927,11 +3927,53 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
     PublishSkin(D);
 }
 
+// Touch the deformed surface once. The vertex then carries the deposit
+// through every fold, without a world projection or a history of hits.
+bool FCreature::CoatHide(V Centre,double Span,double Dose,double Aspect,double Limit)
+{
+    if(!Hide||Pose.IsEmpty()||Mass<=0.f||Span<=0.||Aspect<=0.||Dose==0.) return false;
+    const auto& Frame=Hide->GetComponentTransform();
+    const double Range=Span*FMath::Max(1.,Aspect)+Hide->Bounds.SphereRadius;
+    if(V::DistSquared(Centre,Hide->Bounds.Origin)>Range*Range) return false;
+    if(SkinFilm.Num()!=Pose.Num()) SkinFilm.Init(FVector2D::ZeroVector,Pose.Num());
+    // Work in the skin frame. Stretch the powder along world up.
+    const V Origin=Frame.InverseTransformPosition(Centre);
+    const V Scale=Frame.GetScale3D()/Span;
+    const V Vertical=Frame.InverseTransformVectorNoScale(Up);
+    const double Flatten=1./(Aspect*Aspect)-1.;
+    bool Changed=false;
+    for(int i=0;i<Pose.Num();++i) {
+        const V D=(Pose[i]-Origin)*Scale;
+        const double Falloff=1.-D.SizeSquared()-Flatten*FMath::Square(D|Vertical);
+        if(Falloff<=0.) continue;
+        auto& Film=SkinFilm[i];
+        const double Before=Film.Y;
+        if(Dose<0.) {
+            // A fresh splash displaces loose dust. The sheen drains
+            // with the water film, leaving the dark clot in place.
+            const double Cover=FMath::Min(1.,-Dose*Falloff);
+            if(Cover<.5/127.) continue;
+            Film.Y=FMath::Lerp(FMath::Min(.0,Before),-1.,Cover);
+            Film.X=FMath::Max(Film.X,Cover);
+            FilmLife=RunoffSeconds;
+        } else if(Before<Limit) {
+            // A wet clot stays visible. Dust can cover the dry, thin
+            // edge once its deposit exceeds the blood left there.
+            const double Settle=FMath::Min(1.,Dose*Falloff);
+            if(Before>=0.) Film.Y=FMath::Lerp(Before,Limit,Settle);
+            else if(Limit==1.&&Film.X<=0.) Film.Y+=Settle*(1.+Before);
+        }
+        Changed|=Before!=Film.Y;
+    }
+    Fouled|=Changed;
+    return Changed;
+}
+
 // Sample the rendered waterline once per patch, then carry its film on
-// the moving vertices. UV2 was empty. Wounds and both fibre UVs stay put.
+// the moving vertices. Leave the dried deposit in the second channel.
 void FCreature::WetHide(TConstArrayView<FFlood> Pools,float Dt)
 {
-    if(Pose.IsEmpty()||(Pools.IsEmpty()&&SkinFilm.IsEmpty())) return;
+    if(Pose.IsEmpty()||(Pools.IsEmpty()&&FilmLife<=0.f)) return;
     constexpr int Steps=16,Row=Steps+1;
     FVector2D Surface[Row*Row];
     const FTransform ToWorld=Hide->GetComponentTransform();
@@ -3952,9 +3994,9 @@ void FCreature::WetHide(TConstArrayView<FFlood> Pools,float Dt)
             Reached=true;
         }
     }
-    if(!Reached&&SkinFilm.IsEmpty()) return;
+    if(!Reached&&FilmLife<=0.f) return;
     if(SkinFilm.Num()!=Pose.Num()) SkinFilm.Init(FVector2D::ZeroVector,Pose.Num());
-    constexpr float Seconds=.86f;
+    constexpr float Seconds=RunoffSeconds;
     FilmLife=Reached?Seconds:FMath::Max(0.f,FilmLife-Dt);
     ParallelFor(TEXT("SkinRunoff"),Pose.Num(),2048,[&](int i) {
         auto& Film=SkinFilm[i];
@@ -4094,7 +4136,7 @@ void FCreature::PublishSkin(const FScan& D)
     SeamSources.Empty();
     // An empty update preserves the old UVs. Publish the last dry
     // frame once before returning to the ordinary empty input.
-    if(FilmLife<=0.f) SkinFilm.Reset();
+    if(!Fouled&&FilmLife<=0.f) SkinFilm.Reset();
 }
 
 // A cut keeps a collision hull for momentum and a local elastic field for
