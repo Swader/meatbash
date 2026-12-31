@@ -1313,6 +1313,57 @@ struct FLimbMotion
         return true;
     }
 
+    // A swept stop around the far end of this receiver still owes
+    // every previously loaded plane.
+    template<class Convex,class CheckSeat>
+    bool ArrestSupported(const Convex& Hull,const FBox& Bounds,const V (&Old)[3],V (&Pose)[3],int Corner,
+                         V Trial,V Normal,const FTransform& Frame,V& Paid,V Stroke,double Travel2,
+                         double Draw,const FSkinPlanes* Supports,FKnots* Knots,CheckSeat&& CanReturn) const
+    {
+        const V Live=Pose[Corner],Seat=Frame.InverseTransformPosition(Paid);
+        V Held=Seat;
+        if(!ArrestPatch(Hull,Bounds,Old,Pose,Corner,Trial,Normal,Held,Stroke,Travel2,Draw,Knots)) return false;
+        auto Backed=[&](V At) {
+            return !Supports||!Supports->ContainsByPredicate([&](const FSkinPlane& Face) {
+                return (At|Face.Normal)<Face.Height-.0001;
+            });
+        };
+        const V Pressed=Frame.TransformPosition(Held);
+        if(Backed(Pressed)) { Paid=Pressed; return true; }
+
+        // The roll crosses the backing. If the paid slide is wholly
+        // beyond this hull, try shortening it on its own segment.
+        const V Slide=Seat-Live;
+        if(Slide.SizeSquared()<=Draw*Draw||Stroke.SizeSquared()>=Travel2||
+           Bounds.ExpandBy(FSkinPlane::Clearance).Intersect(FBox(Live.ComponentMin(Seat),Live.ComponentMax(Seat)))) return true;
+        V Face[3]={Pose[0],Pose[1],Pose[2]};
+        FSkinPlane Proof;
+        Face[Corner]=Live;
+        if(Hold(Hull,Bounds,Old,Face,Proof,{},{},0.,Knots)) return true;
+        const V Before=Frame.InverseTransformPosition(Paid-Stroke);
+        const V Near=FMath::ClosestPointOnSegment(Before,Live,Seat);
+        const V Along=Slide.GetSafeNormal();
+        // Another corner can still owe the clearance at Near. Test
+        // the two edges of that same allowance, never a new direction.
+        for(int Side:{0,-1,1}) {
+            const V At=Near+Along*(Side*FSkinPlane::Clearance);
+            if(((At-Live)|Slide)<=0.||((At-Seat)|Slide)>=0.||
+               V::DistSquared(At,Before)>=FMath::Min(V::DistSquared(Live,Before),Stroke.SizeSquared())||
+               V::DistSquared(At,Trial)>=V::DistSquared(Seat,Trial)) continue;
+            const int Left=(Corner+1)%3,Right=(Corner+2)%3;
+            if(V::DistSquared(At,Face[Left])>V::DistSquared(Seat,Face[Left])||
+               V::DistSquared(At,Face[Right])>V::DistSquared(Seat,Face[Right])) continue;
+            const V Point=Frame.TransformPosition(At);
+            if(!Backed(Point)) continue;
+            Face[Corner]=At;
+            if(Hold(Hull,Bounds,Old,Face,Proof,{},{},FSkinPlane::Clearance,Knots)||
+               Hold(Hull,Bounds,Old,Face,Proof,{},{},0.,Knots)||!CanReturn(At)) continue;
+            Paid=Point;
+            break;
+        }
+        return true;
+    }
+
     // A straight return towards the relaxed pose can miss a nearby
     // pair of taut strands. Find the closest position they can both
     // reach, either on one sphere or on their common circle.
@@ -1483,24 +1534,28 @@ struct FLimbMotion
         const V Size=Bounds.GetSize();
         const double Thickness=Size.GetMin();
         if(Trial.Equals(Pulled,.001)) return Trial;
+        // Locate a sample within the finite bounds. Only the cooked
+        // hull can prove penetration, especially at a bevel.
+        auto InteriorTime=[&](V From,V Delta) {
+            double Enter=0.,Exit=1.;
+            for(int k=0;k<3&&Enter<Exit;++k) {
+                if(FMath::Abs(Delta[k])<1.e-10) {
+                    if(From[k]<=Bounds.Min[k]||From[k]>=Bounds.Max[k]) Exit=0.;
+                    continue;
+                }
+                const double A=(Bounds.Min[k]-From[k])/Delta[k],B=(Bounds.Max[k]-From[k])/Delta[k];
+                Enter=FMath::Max(Enter,FMath::Min(A,B));
+                Exit=FMath::Min(Exit,FMath::Max(A,B));
+            }
+            return Enter<Exit?.5*(Enter+Exit):-1.;
+        };
         auto CrossesRim=[&]() {
             for(int j=0;j<3;++j) {
                 if(j==Corner||V::DistSquared(Pulled,Aim[j])>=V::DistSquared(Trial,Aim[j])) continue;
-                // Sample inside the segment's overlap with the bounds.
-                // Only a negative distance to the cooked hull counts.
                 const V Delta=Aim[j]-Trial;
-                double Enter=0.,Exit=1.;
-                for(int k=0;k<3&&Enter<Exit;++k) {
-                    if(FMath::Abs(Delta[k])<1.e-10) {
-                        if(Trial[k]<=Bounds.Min[k]||Trial[k]>=Bounds.Max[k]) Exit=0.;
-                        continue;
-                    }
-                    const double A=(Bounds.Min[k]-Trial[k])/Delta[k],B=(Bounds.Max[k]-Trial[k])/Delta[k];
-                    Enter=FMath::Max(Enter,FMath::Min(A,B));
-                    Exit=FMath::Min(Exit,FMath::Max(A,B));
-                }
+                const double T=InteriorTime(Trial,Delta);
                 Chaos::FVec3 Gauge;
-                if(Enter<Exit&&Hull.PhiWithNormal(Trial+Delta*(.5*(Enter+Exit)),Gauge)<-.001) return true;
+                if(T>=0.&&Hull.PhiWithNormal(Trial+Delta*T,Gauge)<-.001) return true;
             }
             return false;
         };
@@ -1863,10 +1918,29 @@ struct FLimbMotion
                         const double NearSide=Prior[Index]-Middle,FarSide=Trial[Index]-Middle;
                         if(NearSide*FarSide>=0.||FMath::Abs(NearSide)<Half||
                            (Pulled[Index]-Middle)*FMath::Sign(NearSide)<Half) return false;
-                        const double T=NearSide/(NearSide-FarSide);
-                        const V World=FMath::Lerp(Start.TransformPosition(Prior),End.TransformPosition(Trial),T);
-                        const V Inside=At(T).InverseTransformPosition(World);
-                        if(!Bounds.IsInside(Inside)||Hull.PhiWithNormal(Inside,Axis)>=-.001) return false;
+                        auto InsideAt=[&](V From,V To,double T) {
+                            if(T<0.) return false;
+                            const V World=FMath::Lerp(Start.TransformPosition(From),End.TransformPosition(To),T);
+                            const V Inside=At(T).InverseTransformPosition(World);
+                            return Bounds.IsInside(Inside)&&Hull.PhiWithNormal(Inside,Axis)<-.001;
+                        };
+                        if(!InsideAt(Prior,Trial,NearSide/(NearSide-FarSide))) {
+                            // A fold can run out past the rim before reaching
+                            // the middle of the rail. Test actual material on
+                            // the moving hull during the clipped interval.
+                            bool Crossed=InsideAt(Prior,Trial,InteriorTime(Prior,Trial-Prior));
+                            // The trailing point can remain on the face while
+                            // both leaders clear the end. A stretched edge can
+                            // still cut the lip even though its endpoints miss.
+                            for(int j=0;j<3&&!Crossed;++j) if(j!=Corner&&
+                               FMath::Abs(Pulled[Index]-Aim[j][Index])<=FSkinPlane::Clearance&&
+                               V::DistSquared(Pulled,Aim[j])<V::DistSquared(Trial,Aim[j])&&
+                               V::DistSquared(Pulled,Prior)<V::DistSquared(Trial,Prior)) {
+                                const V From=(Prior+Old[j])*.5,To=(Trial+Aim[j])*.5;
+                                Crossed=InsideAt(From,To,InteriorTime(From,To-From));
+                            }
+                            if(!Crossed) return false;
+                        }
                         Axis=V::ZeroVector;
                         Axis[Index]=FMath::Sign(NearSide);
                         return true;

@@ -59,6 +59,7 @@ STREET_SETTING("Masonry", BrickBreak, 0.21, 0.04, 4, 0.01, "Brick fracture", "Im
 STREET_SETTING("Masonry", BrickChip, 0.12, 0.01, 2, 0.01, "Brick chip threshold", "Minimum local strike that sheds grit from brick.")
 STREET_SETTING("Masonry", BrickBonds, 0.023, 0.005, 0.12, 0.001, "Brick bond strength", "Work per volume. Stronger mortar leaves a smaller hole.")
 STREET_SETTING("Masonry", BrickBend, 1, 0.25, 4, 0.05, "Brick bending strength", "Resistance to later fracture of detached masonry and lintels.")
+STREET_SETTING("Masonry", BedTension, 0.15, 0, 1, 0.01, "Mortar tension  MPa", "Strength of a level brick joint under an overhang. Zero allows tipping past the last foot.")
 STREET_SETTING("Masonry", JointCrush, 0.63, 0, 1.8, 0.05, "Crushed joint  cm", "Depth compressed along a detached masonry edge. A tighter joint can hold a broken piece in the wall.")
 STREET_SETTING("Masonry", JointFatigue, 0.72, 0, 1, 0.01, "Mortar fatigue", "Fraction of a failed hit that weakens nearby mortar for the next blow.")
 STREET_SETTING("Masonry", FacingRelease, 540, 100, 2400, 20, "Brick facing release  cm/s", "Impact speed lost before the fired outer layer separates from its backing.")

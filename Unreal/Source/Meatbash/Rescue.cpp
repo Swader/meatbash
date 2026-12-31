@@ -1813,7 +1813,9 @@ bool FStreet::BurialView(float Dt)
     }
     int ViewWidth=0,ViewHeight=0;
     const bool LooseFlank=Pinch>0.&&Player.Severed&&Threat==0.;
-    if(Threat>0.||LooseFlank) if(auto* PC=World->GetFirstPlayerController()) PC->GetViewportSize(ViewWidth,ViewHeight);
+    const bool KeepWalls=Orbit()&&!Wide&&Pinch==0.&&Threat==0.&&!Held&&!UnderLoad&&
+        !Player.DrivingStroke()&&Player.Charge<=0.f;
+    if(Threat>0.||LooseFlank||KeepWalls) if(auto* PC=World->GetFirstPlayerController()) PC->GetViewportSize(ViewWidth,ViewHeight);
     const double ViewRatio=ViewWidth>0&&ViewHeight>0?double(ViewWidth)/ViewHeight:16./9.;
     // Under load the kick is vertical in the image. Include every eye
     // position up to the permitted rise before deciding what can show.
@@ -2446,6 +2448,46 @@ bool FStreet::BurialView(float Dt)
     BurialClip=FMath::Max(2.,((Camera-Target)|Towards)-Space);
     BurialRise=Pedestal(Towards,Camera,ScreenUp,BurialClip,Margin);
     Camera+=ScreenUp*BurialRise;
+    // A roof over a standing player can start the section with a clear
+    // chase arm. Keep a fixed wall at the edge of that open view.
+    if(KeepWalls) {
+        const V GateSide=Lens.RotateVector(V::RightVector)*(HalfY*ViewRatio);
+        const double GateDrop=Towards.Z+HalfY*FMath::Abs(ScreenUp.Z)+FMath::Abs(GateSide.Z);
+        const double GateDepth=FMath::Min(double(BurialClip),
+            (Camera.Z-Target.Z+FloorClearance+Kick)/FMath::Max(.001,GateDrop));
+        double WallClip=GateDepth;
+        if(GateDepth>2.) for(double Sign:{-1.,1.}) {
+            const V Edge=Camera+(GateSide*Sign-Towards)*GateDepth;
+            auto Rim=Trace(Camera,Edge,0.,Player.Body,Held);
+            const auto* SideWall=Parts.Find(Rim.GetComponent());
+            // The first hit can be the floor the eye is already cutting
+            // through. Look past it once for the wall. The core tests
+            // below still include the floor and every moving load.
+            if(SideWall&&SideWall->Kind==FPart::Floor) {
+                Rim=Trace(Camera,Edge,0.,Player.Body,Rim.GetComponent());
+                SideWall=Parts.Find(Rim.GetComponent());
+            }
+            if(Rim.IsValidBlockingHit()&&SideWall&&SideWall->Kind==FPart::Wall)
+                WallClip=FMath::Min(WallClip,FMath::Max(2.,Rim.Time*GateDepth-2.));
+        }
+        // Test only the slice restored by the nearer plane. A slab on
+        // the far side of both planes does not need a deeper section.
+        if(WallClip<GateDepth) {
+            for(V Offset:{V::ZeroVector,V(0.,.43,0.),V(0.,-.43,0.),Up*.43,-Up*.43}) {
+                const V ToPoint=P+Lens.RotateVector(Offset)*Core-Camera;
+                const V PerDepth=ToPoint/FMath::Max(1.,-(ToPoint|Towards));
+                const V OldStart=Camera+PerDepth*GateDepth;
+                const auto Restored=Trace(Camera+PerDepth*WallClip,OldStart,0.,Player.Body,Held);
+                if(!Restored.bBlockingHit) continue;
+                const auto PriorHit=Trace(OldStart,Camera+ToPoint,0.,Player.Body,Held);
+                if(!PriorHit.bBlockingHit||PriorHit.GetComponent()!=Restored.GetComponent()||PriorHit.Item!=Restored.Item) {
+                    WallClip=GateDepth;
+                    break;
+                }
+            }
+            if(WallClip<GateDepth) BurialClip=WallClip;
+        }
+    }
     if(Review&&Demolition) UE_LOG(LogTemp,Display,TEXT("Buried rise %.2f actual %.2f margin %.2f"),Time,BurialRise,Margin);
     // Place the warm bounce on the open side of the nearest stone.
     const double FillGap=Obstacle.bBlockingHit?Obstacle.Distance:Core*1.84;

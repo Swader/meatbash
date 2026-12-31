@@ -3553,25 +3553,33 @@ static FCrestPress EntryPress(const FFlood::FBreaker& Lip,const FCrestEntry& Hit
     return {Depth,Column,Radius,Speed,Sigma,Rate,Lift,Wave};
 }
 
+static void EntryWaves(TArray<FFlood::FBow>& Bows,const FCrestEntry& Hit,const FCrestPress& Press,float Dt)
+{
+    const auto& [Run,At,Entry,Water,Close,Age,Down,Carried,Bank]=Hit;
+    const auto& [Depth,Column,Radius,Speed,Sigma,Rate,Lift,Wave]=Press;
+    const double Clock=WakeClock(Speed,Radius);
+    const double Load=.5*Lift*(Sigma/Radius)*FMath::Exp(-WakeEnergyLoss*Age*Clock);
+    for(double Sign:{-1.,1.}) {
+        const V Axis=Dir(Run)*Sign;
+        const FFlood::FBow Wavefront{At+(Water.Current+Axis*Wave.Group)*Age,Axis,Radius,Load,Age,0.,0.,PI*.5+Wave.Slip*Age};
+        if(!JoinWake(Bows,Bows.Num(),Wavefront,Clock,Dt)) Bows.Add(Wavefront);
+    }
+}
+
 int FFlood::CrestWash(FBreaker& Lip,V Tip,int Cell,float Dt)
 {
     const auto Hit=CrestEntry(*this,Lip,Tip,Cell,Dt);
     if(!Hit.IsSet()) return INDEX_NONE;
     const auto& [Run,At,Entry,Water,Close,Age,Down,Carried,Bank]=*Hit;
-    const auto [Depth,Column,Radius,Speed,Sigma,Rate,Lift,Wave]=EntryPress(Lip,*Hit,Gravity);
+    const auto Press=EntryPress(Lip,*Hit,Gravity);
+    const auto& [Depth,Column,Radius,Speed,Sigma,Rate,Lift,Wave]=Press;
     if(!Bank) {
         Lip.FirstWet=float(Age);
         Lip.PrintAt=FVector2f(float(Entry.X),float(Entry.Y));
         Lip.PrintAir=FMath::Max(0.f,Lip.ReturnedAir(Carried)-Froth[Carried]);
         Lip.PrintSpeed=float(Rate*Lift);
     }
-    const double Clock=WakeClock(Speed,Radius);
-    const double Load=.5*Lift*(Sigma/Radius)*FMath::Exp(-WakeEnergyLoss*Age*Clock);
-    for(double Sign:{-1.,1.}) {
-        const V Axis=Dir(Run)*Sign;
-        const FBow Wavefront{At+(Water.Current+Axis*Wave.Group)*Age,Axis,Radius,Load,Age,0.,0.,PI*.5+Wave.Slip*Age};
-        if(!JoinWake(Bows,Bows.Num(),Wavefront,Clock,Dt)) Bows.Add(Wavefront);
-    }
+    EntryWaves(Bows,*Hit,Press,Dt);
     if(Bank) return Carried;
     // Invert the impulse balance above. Only a limited wave can leave
     // normal momentum in the strip. A receding surface further limits
@@ -4380,6 +4388,17 @@ float FFlood::Push(UPrimitiveComponent* C,float Density,float Dt,bool Timber,FCr
     return float(Coating/AreaWeight);
 }
 
+static FIntPoint SurfaceSquare(const FFlood& Pool,V Point,int Cell)
+{
+    auto Lower=[](const FFlood::FMeshAxis& Axis,double Coordinate,int Lane) {
+        const int Base=FMath::Clamp(Lane-(Coordinate<Channel.Position[Lane]),0,FFlood::N-2);
+        const double Fraction=(Coordinate-Channel.Position[Base])/
+            (Channel.Position[Base+1]-Channel.Position[Base]);
+        return Axis.Sample[Base]+FMath::FloorToInt(Fraction*(Axis.Sample[Base+1]-Axis.Sample[Base]));
+    };
+    return FIntPoint(Lower(Pool.MeshX,Point.X,Cell%FFlood::N),Lower(Pool.MeshY,Point.Y,Cell/FFlood::N))-Pool.MeshBounds.Min;
+}
+
 // The depth solver stores one level per 91 cm cell. A tip can cross
 // several much smaller triangles in that cell as the wave rolls back.
 // Project onto the same displaced triangles, including their alternating
@@ -4388,15 +4407,8 @@ double FFlood::SurfaceZ(V LocalPoint,int Cell) const
 {
     const double Level=Bed[Cell]+H[Cell];
     if(P.IsEmpty()||H[Cell]<.04f) return Level;
-    auto Lower=[](const FMeshAxis& Axis,double Coordinate,int Lane) {
-        const int Base=FMath::Clamp(Lane-(Coordinate<Channel.Position[Lane]),0,N-2);
-        const double Fraction=(Coordinate-Channel.Position[Base])/
-            (Channel.Position[Base+1]-Channel.Position[Base]);
-        return Axis.Sample[Base]+FMath::FloorToInt(Fraction*(Axis.Sample[Base+1]-Axis.Sample[Base]));
-    };
     const int Row=MeshBounds.Width();
-    const int X=Lower(MeshX,LocalPoint.X,Cell%N)-MeshBounds.Min.X;
-    const int Y=Lower(MeshY,LocalPoint.Y,Cell/N)-MeshBounds.Min.Y;
+    const auto Square=SurfaceSquare(*this,LocalPoint,Cell);
     auto Sample=[&](int a,int b,int c,double& Result) {
         if(!Colors[a].A||!Colors[b].A||!Colors[c].A) return false;
         const V AB=P[b]-P[a],AC=P[c]-P[a],AP=LocalPoint-P[a];
@@ -4411,7 +4423,7 @@ double FFlood::SurfaceZ(V LocalPoint,int Cell) const
     // unshifted square first.
     for(const FIntPoint& Shift:{FIntPoint(0,0),FIntPoint(0,-1),FIntPoint(0,1),FIntPoint(-1,0),
         FIntPoint(1,0),FIntPoint(-1,-1),FIntPoint(-1,1),FIntPoint(1,-1),FIntPoint(1,1)}) {
-        const int x=X+Shift.X,y=Y+Shift.Y;
+        const int x=Square.X+Shift.X,y=Square.Y+Shift.Y;
         if(x<0||y<0||x+1>=Row||y+1>=MeshBounds.Height()) continue;
         const int a=y*Row+x,b=a+1,c=a+Row,d=c+1;
         double Height;
@@ -4544,9 +4556,9 @@ void FFlood::PrintCrests(bool Breached)
     if(Froth.Num()!=Cells||(Breakers.IsEmpty()&&FallingFilm.IsEmpty()&&SurfacePrints.IsEmpty())) return;
     struct FStrip {const FBreaker* Lip;V Centre;float Credit,PrintSpeed;double Elapsed;};
     TMap<int,FStrip,TInlineSetAllocator<8>> Strips;
-    TMap<int,FVector4f,TInlineSetAllocator<16>> Extra;
-    for(auto& Lip:Breakers) {
-        Lip.PendingDepth=-1.f;
+    // The projected dose already took part in the liquid pass.
+    // Only its local redistribution and the aerated cap remain.
+    for(auto& Lip:Breakers) if(Lip.PendingDepth>0.f) {
         V Tip;
         const int i=CoveredTip(Lip,Tip);
         if(i<0) continue;
@@ -4560,38 +4572,6 @@ void FFlood::PrintCrests(bool Breached)
                 const auto Press=EntryPress(Lip,*Hit,Gravity);
                 Strips.Add(Seat,FStrip{&Lip,Hit->Entry,Gain,float(Press.Rate*Press.Lift),Hit->Age});
             }
-        }
-        // Only the four quads sharing this knot can change. Overlapping
-        // landings on one knot take the same maximum as EndBreaker.
-        for(int j=0;j<4;++j) {
-            const int x=Seat%N-j%2,y=Seat/N-j/2;
-            if(x<0||y<0||x>=N-1||y>=N-1) continue;
-            auto& Add=Extra.FindOrAdd(y*N+x,FVector4f(0.f,0.f,0.f,0.f));
-            Add[j]=FMath::Max(Add[j],Gain);
-        }
-    }
-    for(const auto& [Base,Add]:Extra) {
-        const int a=Base%N,b=Base/N;
-        const int EndX=FMath::Min(MeshBounds.Max.X,MeshX.Sample[a+1]+int(a==N-2));
-        const int EndY=FMath::Min(MeshBounds.Max.Y,MeshY.Sample[b+1]+int(b==N-2));
-        for(int y=FMath::Max(MeshBounds.Min.Y,MeshY.Sample[b]);y<EndY;++y)
-        for(int x=FMath::Max(MeshBounds.Min.X,MeshX.Sample[a]);x<EndX;++x) {
-            const int i=(y-MeshBounds.Min.Y)*MeshBounds.Width()+x-MeshBounds.Min.X;
-            auto& Ink=Colors[i];
-            if(!Ink.A||Ink.R==255) continue;
-            const auto& X=MeshX.Detail[x];
-            const auto& Y=MeshY.Detail[y];
-            const bool Limit=Breached&&Gravity>0.f&&FMath::Max(FMath::Abs(X.Position),FMath::Abs(Y.Position))<8.f*Width;
-            auto Patch=[&](int j) {
-                const int k=Base+j%2+N*(j/2);
-                const FVector2f Pair(Froth[k],Add[j]);
-                return Limit&&H[k]>=.04f?Pair*FoamReach(*this,k,float(P[i].Z)):Pair;
-            };
-            const auto Dose=FMath::BiLerp(Patch(0),Patch(1),Patch(2),Patch(3),X.Fraction,Y.Fraction);
-            // The old dose already occupies part of R. Replace just
-            // the fraction of previously clear water taken by the gain.
-            if(Dose.X<1.f&&Dose.Y>0.f)
-                Ink.R+=uint8((255-Ink.R)*FMath::Min(1.f,Dose.Y/(1.f-Dose.X)));
         }
     }
     // A one-cell dose is a tent centred on a solver knot. Re-form only
@@ -4945,8 +4925,9 @@ void FFlood::Draw(FStreet& S)
         if(Cached==DBL_MAX) Cached=WaterSpin(*this,j);
         return Cached;
     };
-    for(int k=0;k<Bows.Num();k++) {
-        const auto& Bow=Bows[k];
+    const FBow* WaterBows=Bows.GetData();
+    auto IndexWake=[&](int k) {
+        const auto& Bow=WaterBows[k];
         if(Bow.Age>0.) {
             // The centre already follows the local current. Widen
             // the crest as it disperses, with a matching loss in height.
@@ -4956,7 +4937,7 @@ void FFlood::Draw(FStreet& S)
             const double Sigma=.47*R+.18*Span+PitchCm;
             const V Side=Bow.Axis,Along=Side^Up;
             const int Cell=CellAt(Origin+Bow.Point);
-            if(Cell<0||H[Cell]<2.f) continue;
+            if(Cell<0||H[Cell]<2.f) return;
             const auto [Base,DX,DY,U,W]=FWaterQuad(Cell,Bow.Point);
             const double Rate=FMath::Lerp(FMath::Lerp(Spin(Base),Spin(Base+1),U),
                 FMath::Lerp(Spin(Base+N),Spin(Base+N+1),U),W);
@@ -5006,7 +4987,7 @@ void FFlood::Draw(FStreet& S)
             };
             for(int y=Y0/Tile;y<=Y1/Tile;++y) for(int x=X0/Tile;x<=X1/Tile;++x)
                 Patches[y*Across+x].Wakes.Add({Id,LaneMask(X0,X1,x)|(LaneMask(Y0,Y1,y)<<Tile)});
-            continue;
+            return;
         }
         const V From=Bow.Point-Bow.Axis*Bow.Radius*3.6;
         const double Margin=Bow.Radius*2.39;
@@ -5014,7 +4995,8 @@ void FFlood::Draw(FStreet& S)
         const int Y0=BinY(FMath::Min(From.Y,Bow.Point.Y)-Margin),Y1=BinY(FMath::Max(From.Y,Bow.Point.Y)+Margin);
         for(int y=Y0;y<=Y1;++y) for(int x=X0;x<=X1;++x)
             Patches[y*Across+x].Hulls.Add(k);
-    }
+    };
+    for(int k=0;k<Bows.Num();++k) IndexWake(k);
     const double Indexed=S.SurgeRun&&!S.ProfileRun?FPlatformTime::Seconds():.0;
     if(S.SurgeRun&&S.Frame%6==0&&Tracks.Num()) {
         double MaxTurn=0.,Sum=0.;
@@ -5041,7 +5023,6 @@ void FFlood::Draw(FStreet& S)
     // through the existing surface scratch. The derivatives affect light
     // only, never the positions used for contact or the foam budget.
     TArray<FVector3f> WakeLift;
-    if(!Bows.IsEmpty()||!Rings.IsEmpty()) WakeLift.SetNumZeroed(Count);
     // A uniform translation carries ripples but has no energy to
     // overturn a long wave. At each wet interface take the kinetic
     // energy in the frame of the two columns' common drift. Share it
@@ -5119,7 +5100,8 @@ void FFlood::Draw(FStreet& S)
     };
     static constexpr double BareSheet=-3.;
     static constexpr float FilmCode=.127f;
-    ParallelFor(TEXT("Waterline"),Count,512,[this,Row,Across,&Wall,&Patches,&Tracks,&ContactLoads,&WakeLift,&RippleCeiling,&SwellEnergy,SwellK,Omega,ClockSin,ClockCos,Breached,FilledHead,Absorption=S.Tune.BloodAbsorption](int i) {
+    const float* WaterAir=Froth.GetData();
+    auto Waterline=[this,Row,Across,&WaterBows,&WaterAir,&Wall,&Patches,&Tracks,&ContactLoads,&WakeLift,&RippleCeiling,&SwellEnergy,SwellK,Omega,ClockSin,ClockCos,Breached,FilledHead,Absorption=S.Tune.BloodAbsorption](int i) {
         const auto& X=MeshX.Detail[MeshBounds.Min.X+i%Row];
         const auto& Y=MeshY.Detail[MeshBounds.Min.Y+i/Row];
         if(FilledHead>0.) {
@@ -5295,7 +5277,7 @@ void FFlood::Draw(FStreet& S)
         // face. Above one cell, only the receiver's velocity head can
         // carry it higher. Keep the two knots and the advected field.
         const float Air=Froth.IsEmpty()?0:Mix([&](int k) {
-            const float Fraction=Froth[k];
+            const float Fraction=WaterAir[k];
             if(!Breached||Range>=8.f*Width||Gravity<=0.f||Fraction<=0.f||H[k]<.04f) return Fraction;
             return Fraction*FoamReach(*this,k,AirLevel);
         });
@@ -5435,7 +5417,7 @@ void FFlood::Draw(FStreet& S)
         if(SmoothWater>Pigment[i].Y&&Excursion>0.)
             Pigment[i].Y=FMath::Max(Pigment[i].Y,SmoothWater*(FMath::Abs(Head)/Excursion));
         for(int k:Patches[Patch].Hulls) {
-            const auto& Bow=Bows[k];
+            const auto& Bow=WaterBows[k];
             const V D=(At-Bow.Point)/Bow.Radius;
             const double Run=D|Bow.Axis;
             if(Run>1.8||Run<-3.6) continue;
@@ -5719,7 +5701,56 @@ void FFlood::Draw(FStreet& S)
         FoamTravel[i]=(FVector2D(SwellTravel)+SwellOffset*Share+BowShift*BowShare)*.0026;
         Colors[i]=FColor(FMath::Clamp(Foam,0.,1.)*255,Flow(float(U+OrbitX*Share)),Flow(float(W+OrbitY*Share)),Coverage*255);
         if(!WakeLift.IsEmpty()&&Colors[i].A) WakeLift[i]=FVector3f(float(CombinedLift),float(MissingX),float(MissingY));
-    });
+    };
+    // Freeze every descending tip against the unpressed surface. SurfaceZ
+    // tests the central square and its eight neighbours, at most 16 vertices.
+    // Preview the same entries in CatchCrests order without changing the pool.
+    TArray<float> LandingAir;
+    TArray<FBow> LandingBows;
+    int Added=0;
+    if(Froth.Num()==Cells) for(int k=Breakers.Num()-1;k>=0;--k) {
+        auto& Lip=Breakers[k];
+        Lip.PendingDepth=-1.f;
+        if(Lip.FallDt<=0.f||Lip.StartGap<0.) continue;
+        V Tip=Lip.TipAt(Lip.Age,Gravity);
+        const int Cell=CellAt(Tip);
+        if(RunoutFraction(Cell)<=0.f) continue;
+        const auto Square=SurfaceSquare(*this,Tip-Origin,Cell);
+        for(int y=FMath::Max(0,Square.Y-1);y<=Square.Y+2&&y<MeshBounds.Height();++y)
+        for(int x=FMath::Max(0,Square.X-1);x<=Square.X+2&&x<Row;++x) Waterline(y*Row+x);
+        if(CoveredTip(Lip,Tip)<0) continue;
+        const auto Hit=CrestEntry(*this,Lip,Tip,Cell,Lip.FallDt);
+        const int Seat=Hit.IsSet()?Hit->Seat:Cell;
+        const float Fraction=Lip.ReturnedAir(Seat);
+        if(Fraction>Froth[Seat]) {
+            if(LandingAir.IsEmpty()) LandingAir=Froth;
+            LandingAir[Seat]=FMath::Max(LandingAir[Seat],Fraction);
+        }
+        if(Hit.IsSet()) {
+            if(LandingBows.IsEmpty()) {
+                LandingBows.Reserve(Bows.Num()+2*Breakers.Num());
+                LandingBows.Append(Bows);
+            }
+            EntryWaves(LandingBows,*Hit,EntryPress(Lip,*Hit,Gravity),Lip.FallDt);
+            Added+=2;
+        }
+    }
+    if(!LandingAir.IsEmpty()) WaterAir=LandingAir.GetData();
+    if(!LandingBows.IsEmpty()) {
+        WaterBows=LandingBows.GetData();
+        if(SpinCache.IsEmpty()) SpinCache.Init(DBL_MAX,Cells);
+        int From=Bows.Num();
+        // A join can move a previously indexed front. Replace its old
+        // footprint as well, so no tile sees both versions of the wave.
+        if(LandingBows.Num()!=From+Added) {
+            for(auto& Patch:Patches) {Patch.Hulls.Reset();Patch.Wakes.Reset();}
+            Tracks.Reset();
+            From=0;
+        }
+        for(int k=From;k<LandingBows.Num();++k) IndexWake(k);
+    }
+    if(!Bows.IsEmpty()||!LandingBows.IsEmpty()||!Rings.IsEmpty()) WakeLift.SetNumZeroed(Count);
+    ParallelFor(TEXT("Waterline"),Count,512,Waterline);
     PrintCrests(Breached);
     // Planar coordinates stretch a metre of bubbles over the entire
     // exposed face of a tall breach. Unroll steep segments from the
@@ -5851,8 +5882,8 @@ void FFlood::Draw(FStreet& S)
                 // A convex lip sheds its film when the downward turn
                 // would need more normal acceleration than gravity.
                 // Compare u^2 * curvature to g.n along the falling face.
-                // Project the two actual mesh spans onto that heading.
-                // Their half spans and the velocity share its scale.
+                // Measure the turn along the falling face. A convex
+                // cross-section alone cannot separate the film.
                 // Use the hydraulic grade to decide which way a lip
                 // spills. A short ripple crossing a ledge may turn the
                 // shading normal without moving water over the edge.
@@ -5871,10 +5902,27 @@ void FFlood::Draw(FStreet& S)
                 const V Downface=Slope.IsNearlyZero()?V(Normal.X,Normal.Y,0.):Slope;
                 const double DownRate=(Colors[i].G-128)*Downface.X+(Colors[i].B-128)*Downface.Y;
                 if(DownRate>0.) {
-                    const double Turn=((4.*P[i]-East-West-High-Low)|Normal);
+                    // Resolve the grade in the two displaced grid spans.
+                    // Keep the determinant and grade length on the gravity
+                    // side so even a nearly vertical sheet needs no divide.
+                    const double AlongX=Downface.X*Y.Y-Downface.Y*Y.X;
+                    const double AlongY=Downface.Y*X.X-Downface.X*X.Y;
+                    const double AcrossXY=AlongX*AlongY;
+                    const double TurnX=((2.*P[i]-East-West)|Normal);
+                    const double TurnY=((2.*P[i]-High-Low)|Normal);
+                    double Turn=FMath::Square(AlongX)*TurnX+FMath::Square(AlongY)*TurnY;
+                    if(AcrossXY!=0.&&WestIndex!=i&&EastIndex!=i&&SouthIndex!=i&&NorthIndex!=i&&
+                       Colors[WestIndex].A&&Colors[EastIndex].A&&Colors[SouthIndex].A&&Colors[NorthIndex].A) {
+                        // One wet diagonal supplies the mixed derivative.
+                        const int Diagonal=AcrossXY>0.?Row+1:Row-1;
+                        if(Colors[i-Diagonal].A&&Colors[i+Diagonal].A) {
+                            const double Joint=((2.*P[i]-P[i-Diagonal]-P[i+Diagonal])|Normal);
+                            Turn+=FMath::Abs(AcrossXY)*(Joint-TurnX-TurnY);
+                        }
+                    }
                     const double Demand=4.*FMath::Square(DownRate)*Turn;
-                    const double Weight=FMath::Max(.0,Gravity*Normal.Z)*FMath::Square(double(FilmCode))*
-                        (FMath::Square(X|Downface)+FMath::Square(Y|Downface));
+                    const double Weight=FMath::Max(.0,Gravity*Normal.Z)*
+                        FMath::Square(FilmCode*(X.X*Y.Y-X.Y*Y.X)*Downface.SizeSquared2D());
                     if(Demand>Weight) {
                         // This last crest shares the film with the air
                         // carried from upstream and the returning wake.

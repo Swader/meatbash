@@ -218,6 +218,8 @@ struct FScan
         float Fraction,Influence;
     };
     TArray<FFibre> Calves[4];
+    struct FAnkleBind {int32 Vertex,Leg; double Carry;};
+    TArray<FAnkleBind> AnkleBind;
     void SettleCalf(TArray<V>& Surface,TArray<V>& Prior,int Leg,double Limit2,bool Open,
                     TFunctionRef<V(int,V)> Constrain) const;
     TArray<int32> LimbFaces[4];
@@ -675,6 +677,8 @@ struct FCreature
     bool ReadWounds(FArchive& Ar,uint32 Version);
     TArray<V> Rest,Pose;
     int SkinStep=INDEX_NONE;
+    uint8 SkinCuts=0;
+    TArray<FIntPoint> SeamSources; // New wound vertices and their surviving rim origins, for one skin submission.
     FVector4 SkinIntake{0.,0.,0.,0.}; // Local throat and progress of that submitted skin.
     TArray<FColor> Pigment;
     int32 ScarCount=-1;
@@ -1013,6 +1017,7 @@ struct FPedestrian
     bool Down=false;
 };
 enum class ESpall : uint8 { Concrete, Brick, Glass };
+struct FReleaseArm;
 struct FPart
 {
     FString Finish;
@@ -1047,6 +1052,7 @@ struct FPart
     double SupportDamage(V Velocity,V Normal,double Mass,const FStreetTuning& Settings) const;
     TArray<FVector2D> Outline;
     double Area() const;
+    bool AttachedSpan() const {return Kind==Hanging||Kind==Retained;}
     bool Deck() const {
         return Finish==TEXT("cement")&&((Size.Z<30&&Size.X>1600.)||
             (Size.X<30&&!Outline.IsEmpty()&&FMath::Abs(Angle.Vector().Z)>.997));
@@ -1175,7 +1181,7 @@ struct FPart
     static constexpr double SoffitStock=.00074; // kg per square cm
     bool Soffit() const {return Finish==TEXT("soffit");}
     bool CabinetSkin() const {return Kind==Loose&&BulkDensity>0.&&Outline.Num()>=3&&Finish==TEXT("enamel");}
-    static double SharedCut(const FPart& A,const FPart& B,double Crush,V& Contact);
+    static double SharedCut(const FPart& A,const FPart& B,double Crush,V& Contact,TPair<V,V>* Edge=nullptr);
     bool MountedRail() const {return Kind==Wall&&Finish==TEXT("wroughtIron");}
     bool ShopSign() const {return Finish==TEXT("shopSign");}
     bool CanopyFitting() const {return IsAwning()||CanopyRail()||Soffit();}
@@ -1188,8 +1194,11 @@ struct FPart
     struct FRelease { V Velocity=V::ZeroVector,Spin=V::ZeroVector; };
     V MassCenter() const;
     V Moment(V Omega,bool Inverse=false) const;
+    // Unscaled response at the centre of one side of the opening.
+    // Members that break off it later inherit the same rigid field.
+    struct FRecoil { V Pivot,Velocity,Spin; };
     static TArray<FRelease> Release(const TArray<FPart>& Pieces,V Hit,V Normal,double Lost,V Travel,V Turn,double Crush=0.,
-        V Drive=V::ZeroVector);
+        V Drive=V::ZeroVector,TConstArrayView<FReleaseArm> Arms={},TConstArrayView<FRecoil> Recoil={});
 };
 
 // Principal integrals in the prism's local axes. Several prisms in
@@ -1202,6 +1211,7 @@ struct FFragmentMass {
     static V Solve(V First,V Second,V Third,V Torque);
     V Transform(const Rot& Angle,V World,bool Inverse) const;
 };
+struct FReleaseArm { int Head,Count; FFragmentMass Mass; };
 struct FSite
 {
     V Center,Size;
@@ -2118,7 +2128,8 @@ struct FStreet
     // A full grit pool must not change the next load-bearing crack.
     FRandomStream GritNoise{7429};
     void Eject(V At,V Impulse,int Count,ESpall Material=ESpall::Concrete,V HalfSheet=V::ZeroVector,double GlassArea=DBL_MAX);
-    void ShedBed(V Joint,FQuat BedFrame,V Flow,double Separation,int Beds);
+    void ShedBed(V Joint,FQuat BedFrame,V Flow,double Separation,int Beds,
+        double Span=DBL_MAX,V Spin=V::ZeroVector);
     void RegisterChip(int32 Id);
     void ScatterStep(float Dt);
     void BrushPast(FCreature& G);
@@ -2438,7 +2449,7 @@ struct FStreet
     void ExposeSubgrade(int Tile);
     TArray<FTransform> StripSurface(V At,double Extent);
     void ImpactFront(V At,double Momentum,double Down,double Mass,double DriverArea);
-    void DustFront(V At,double Momentum,double Mass,double DriverArea=DBL_MAX);
+    void DustFront(V At,double Momentum,double Mass,double DriverArea=DBL_MAX,UPrimitiveComponent* Course=nullptr);
     void BuildCity();
     void StockShops();
     // Each packed product retains its pose on the fixture until its
@@ -2528,11 +2539,12 @@ struct FStreet
     void Remove(UPrimitiveComponent* Object);
     // Joined ranges within the release list each represent one body.
     struct FBondedRange {int Start,Count; UPrimitiveComponent* Body;};
-    void ReleasePieces(UPrimitiveComponent* M,const FPart& Slab,const FHitResult& H,const TArray<FPart>& Pieces,
+    // Returns the number of grains already shed from opening joints.
+    int ReleasePieces(UPrimitiveComponent* M,const FPart& Slab,const FHitResult& H,const TArray<FPart>& Pieces,
         V Travel,V Turn,double Speed,TConstArrayView<FPart> Panes,V Drive=V::ZeroVector,
-        TConstArrayView<FBondedRange> Groups={});
+        TConstArrayView<FBondedRange> Groups={},TConstArrayView<FPart::FRecoil> Recoil={});
     bool BreakLoose(UPrimitiveComponent* M,const FHitResult& Contact,double Speed,V Delta,double Approach=0.,double StrikeJ=0.,
-        TOptional<V> PaidTurn={},TConstArrayView<int> Partition={});
+        TOptional<V> PaidTurn={},TConstArrayView<int> Partition={},TConstArrayView<FPart::FRecoil> Response={});
     void Unbolt(UPrimitiveComponent* Object,FPart& Part);
     bool LoadCanopy(UPrimitiveComponent* Object,V Foot,double Force);
     bool ResolveTrim(FHitResult& Hit);
@@ -2550,7 +2562,12 @@ struct FStreet
     void FailureFront();
     void Collapse(int Index);
     void RipCanvas(UPrimitiveComponent* Body,V At,V Delta);
-    void Shatter(UPrimitiveComponent* Body,V Velocity,double Arrest=0.,const FHitResult* Hit=nullptr,double Approach=0.);
+    void Shatter(UPrimitiveComponent* Body,V Velocity,double Arrest=0.,const FHitResult* Hit=nullptr,double Approach=0.,
+                 const V* ReleaseTurn=nullptr);
+    double BendSpan(UPrimitiveComponent* Shell,FPart& Piece,const FHitResult& Strike,double DV,double Approach);
+    void ShedCourses(UPrimitiveComponent* Shell,const FPart& Piece,const FHitResult& Strike,double Shock,int PriorBeds);
+    bool ShedPanes(UPrimitiveComponent* Shell,FPart& Piece,const FHitResult& Strike,double Shock);
+    UPrimitiveComponent* ReplacePanes(UPrimitiveComponent* Shell,const FPart& FramePart,V Travel,V Turn);
     void UnseatRoof(int Index,V Velocity,V Spin,const FPart* Struck=nullptr,double StrikerKg=0.,UPrimitiveComponent* Striker=nullptr);
     void Splatter(V P,V Velocity,double SourceSpan=UE_DOUBLE_BIG_NUMBER);
     void ProcessContacts(float Dt);

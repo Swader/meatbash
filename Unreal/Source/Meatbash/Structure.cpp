@@ -328,6 +328,147 @@ void FollowCuts(const FStreet& Street,FWallMembers& Reached,FWallMembers& Remain
     }
 }
 
+double JointDepth(const FPart& A,const FPart& B)
+{
+    const double Offset=FMath::Abs((A.Center-B.Center)|A.Angle.Vector());
+    return FMath::Min(FMath::Min(A.Size.X,B.Size.X),.5*(A.Size.X+B.Size.X)-Offset);
+}
+
+// The same level bed can fail between courses or under the lowest
+// course. The resisting moment uses only the actual strips of mortar.
+struct FLevelBed {
+    double Low=DBL_MAX,High=-DBL_MAX,Area=0.,FirstMoment=0.;
+    void Add(double A,double B,double Face) {
+        Low=FMath::Min(Low,FMath::Min(A,B));
+        High=FMath::Max(High,FMath::Max(A,B));
+        Area+=Face;
+        FirstMoment+=.5*(A+B)*Face;
+    }
+    bool Holds(double Mass,double Moment,double Gravity,double Pull) const {
+        if(Area<=0.) return false;
+        const double Line=Moment/Mass;
+        if(Line>=Low&&Line<=High) return true;
+        const double Toe=Line<Low?Low:High;
+        return FMath::Abs(Moment-Mass*Toe)*Gravity<=Pull*FMath::Abs(FirstMoment-Area*Toe);
+    }
+};
+
+// First check the whole section about its remaining feet. If those
+// hold, a narrow return can still be carrying an entire side by itself.
+// Leave the failed branch in Upper and check the rest again without it.
+bool HoldsBrickwork(const FStreet& Street,const FWallMembers& Footings,FWallMembers& Upper,FWallMembers& Pending,double Pull)
+{
+    if(Footings.IsEmpty()) return false;
+    const auto& First=Street.Parts.FindChecked(Upper[0]);
+    const V Across=Up^First.Angle.Vector();
+    auto Along=[&](V P){return (P-First.Center)|Across;};
+    struct FLoad {
+        int Parent=-1,Begin=-1,Low=MAX_int32,Next=0;
+        double Kg=0.,Moment=0.;
+        TPair<V,V> Edge;
+    };
+    TArray<FLoad,TInlineAllocator<16>> Nodes;
+    Nodes.SetNum(Upper.Num());
+    // The signed normal load can shift half the span before mortar
+    // on the far edge must take tension. A hanging joint has to
+    // carry that normal load in tension even with no bending.
+    auto Stress=[&](const FPart& Cell,const FPart& Base,const TPair<V,V>& Edge,double Kg,double FirstKg) {
+        const V Mid=(Edge.Key+Edge.Value)*.5;
+        const V Seam=Edge.Value-Edge.Key;
+        const double Length=Seam.Size();
+        V Normal=(Cell.Angle.Vector()^Seam)/Length;
+        if(((Cell.MassCenter()-Mid)|Normal)<0.) Normal=-Normal;
+        const double Torque=FMath::Abs(FirstKg-Kg*Along(Mid))*Street.Tune.Gravity;
+        const double Force=Kg*Street.Tune.Gravity*Normal.Z;
+        return (2.*Torque/Length-Force)/(Length*JointDepth(Cell,Base));
+    };
+    int Root=-1,Seats=0;
+    const FPart* Support=nullptr;
+    TPair<V,V> Seat;
+    bool Level=true;
+    double Mass=0.,Moment=0.;
+    FLevelBed Bed;
+    for(int i=0;i<Upper.Num();++i) {
+        const auto& Cell=Street.Parts.FindChecked(Upper[i]);
+        const V Centre=Cell.MassCenter();
+        auto& Node=Nodes[i];
+        Node.Kg=Cell.Kilograms();
+        Node.Moment=Node.Kg*Along(Centre);
+        Mass+=Node.Kg;
+        Moment+=Node.Moment;
+        for(auto* Base:Footings) {
+            const auto& Pier=Street.Parts.FindChecked(Base);
+            if(!SameCourse(Pier,Cell)) continue;
+            TPair<V,V> Edge;
+            V At=Cell.Center;
+            const double Width=FPart::SharedCut(Pier,Cell,0.,At,&Edge);
+            if(Width<=0.) continue;
+            Root=i;
+            ++Seats;
+            Seat=Edge;
+            Support=&Pier;
+            Node.Low=-1; // Independent route into a footing.
+            Level&=FMath::Abs(Edge.Key.Z-Edge.Value.Z)<=.001&&At.Z<Centre.Z&&At.Z>Pier.MassCenter().Z;
+            Bed.Add(Along(Edge.Key),Along(Edge.Value),Width*JointDepth(Pier,Cell));
+        }
+    }
+    if(Root<0) return false;
+    if(Seats==1) {
+        if(Stress(Street.Parts.FindChecked(Upper[Root]),*Support,Seat,Mass,Moment)>Pull) return false;
+    } else if(Level&&!Bed.Holds(Mass,Moment,Street.Tune.Gravity,Pull)) return false;
+    if(Upper.Num()==1) return true;
+
+    // Depth-first order makes each branch contiguous. Low is the
+    // earliest visit reachable without going back over its parent
+    // joint. Only a bridge with no other footing carries the full load.
+    TArray<int,TInlineAllocator<16>> Order;
+    Nodes[Root].Begin=Order.Add(Root);
+    int Begin=-1,End=-1;
+    double Worst=Pull;
+    for(int i=Root;i>=0;) {
+        auto& Node=Nodes[i];
+        const auto& Cell=Street.Parts.FindChecked(Upper[i]);
+        if(Node.Next<Upper.Num()) {
+            const int j=Node.Next++;
+            auto& Next=Nodes[j];
+            if(j==i||j==Node.Parent||Next.Begin>Node.Begin) continue;
+            const auto& Other=Street.Parts.FindChecked(Upper[j]);
+            V At=Cell.Center;
+            TPair<V,V> Edge;
+            if(!SameCourse(Cell,Other)||FPart::SharedCut(Cell,Other,0.,At,&Edge)<=0.) continue;
+            if(Next.Begin>=0) {
+                Node.Low=FMath::Min(Node.Low,Next.Begin);
+                continue;
+            }
+            Next.Parent=i;
+            Next.Begin=Order.Add(j);
+            Next.Edge=Edge;
+            i=j;
+            continue;
+        }
+        i=Node.Parent;
+        if(i<0) break;
+        auto& Parent=Nodes[i];
+        Parent.Kg+=Node.Kg;
+        Parent.Moment+=Node.Moment;
+        Parent.Low=FMath::Min(Parent.Low,Node.Low);
+        if(Node.Low<=Parent.Begin) continue;
+
+        const double Required=Stress(Cell,Street.Parts.FindChecked(Upper[i]),Node.Edge,Node.Kg,Node.Moment);
+        if(Required>Worst) {
+            Worst=Required;
+            Begin=Node.Begin;
+            End=Order.Num();
+        }
+    }
+    if(Begin<0) return true;
+    FWallMembers Broken;
+    for(int i=0;i<Order.Num();++i)
+        (i>=Begin&&i<End?Broken:Pending).Add(Upper[Order[i]]);
+    Upper=MoveTemp(Broken);
+    return false;
+}
+
 // Test a floor remnant against the actual lengths of the surviving
 // perimeter seats. The authored slab stops 2 cm inside the masonry.
 // Only a matching outer edge can bear there, never the rim of a hole.
@@ -372,7 +513,11 @@ void FStreet::CheckWallSupport(const FPart& Cut)
            Piece.Masonry()&&!Piece.Outline.IsEmpty()&&SameCourse(Cut,Piece)) Candidates.Add(Body);
     }
     if(Candidates.IsEmpty()) return;
-    auto Grounded=[&](const FPart& Piece) {
+    const V Across=Up^Cut.Angle.Vector();
+    auto Along=[&](V P){return (P-Cut.Center)|Across;};
+    // At the foundation, measure the pavement joint instead of assuming
+    // it holds. A separate intact floor still supplies its own support.
+    auto Grounded=[&](const FPart& Piece,FLevelBed* Foundation=nullptr) {
         auto Bed=[&](FVector2D Corner) {
             return Piece.Center+Piece.Angle.RotateVector(V(0.,Corner.X-.5,Corner.Y-.5)*Piece.Size);
         };
@@ -380,8 +525,10 @@ void FStreet::CheckWallSupport(const FPart& Cut)
         for(auto Corner:Piece.Outline) {
             const V B=Bed(Corner);
             if(FMath::Abs(A.Z-B.Z)<.001&&((B-A)|(Up^Piece.Angle.Vector()))>.001) {
-                if(Site.Open&&FMath::Abs(A.Z-Site.Center.Z)<.01) return true;
-                for(auto* Member:Footings) {
+                if(Site.Open&&FMath::Abs(A.Z-Site.Center.Z)<.01) {
+                    if(!Foundation) return true;
+                    Foundation->Add(Along(A),Along(B),V::Dist(A,B)*Piece.Size.X);
+                } else for(auto* Member:Footings) {
                     const auto& Base=Parts[Member];
                     if(FMath::Abs(A.Z-Base.Center.Z-.5*Base.Size.Z)>.01) continue;
                     const V Mid=Base.Angle.UnrotateVector(.5*(A+B)-Base.Center);
@@ -406,18 +553,42 @@ void FStreet::CheckWallSupport(const FPart& Cut)
     FWallMembers Seated,Free;
     for(auto* Member:Affected) (Grounded(Parts[Member])?Seated:Free).Add(Member);
     if(Seated.IsEmpty()&&!Grounded(Cut)) return;
-    FollowCuts(*this,Seated,Free);
     if(Cut.Finish!=TEXT("brick")) {
+        FollowCuts(*this,Seated,Free);
         for(auto* Member:Free) ReleaseMember(Member,Parts[Member]);
         return;
     }
+    // 1 MPa = 10,000 kg/(cm s^2). Check the ground joint only after
+    // weaker branches have shed their weight from the surviving wall.
+    const double Pull=10000.*Tune.BedTension*Tune.BendScale(Cut);
+    auto HoldsBase=[&](const FWallMembers& Group) {
+        FLevelBed Foundation;
+        double Mass=0.,Moment=0.;
+        for(auto* Member:Group) {
+            const auto& Cell=Parts.FindChecked(Member);
+            if(Grounded(Cell,&Foundation)) return true;
+            const double Kg=Cell.Kilograms();
+            Mass+=Kg;
+            Moment+=Kg*Along(Cell.MassCenter());
+        }
+        return Foundation.Holds(Mass,Moment,Tune.Gravity,Pull);
+    };
+    FWallMembers Standing=Seated;
     // Discover the whole connected piece before replacing either of
     // its faces. Two isolated islands on the same footing must never
     // pick up a new connection just because they fell together.
-    while(!Free.IsEmpty()) {
+    while(!Free.IsEmpty()||!Standing.IsEmpty()) {
+        const bool Base=Free.IsEmpty();
+        auto& Remaining=Base?Standing:Free;
         FWallMembers Island;
-        Island.Add(Free.Pop(EAllowShrinking::No));
-        FollowCuts(*this,Island,Free);
+        Island.Add(Remaining.Pop(EAllowShrinking::No));
+        FollowCuts(*this,Island,Remaining);
+        if(Base) {
+            if(HoldsBase(Island)) continue;
+        } else if(HoldsBrickwork(*this,Seated,Island,Free,Pull)) {
+            Standing.Append(Island);
+            continue;
+        }
         if(Island.Num()>=2&&Island.Num()<=255) {
             FPart First=Parts.FindChecked(Island[0]);
             First.Kind=FPart::Loose;

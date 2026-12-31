@@ -1000,6 +1000,22 @@ const TArray<FScan>& FStreet::LoadScan(const FString& Id)
             for(int i=0;i<Count;i++) S.Grain[i]=FVector2D(S.P[i].Y,S.P[i].Z);
         }
         if(Id==TEXT("brute")||Id==TEXT("ochre")||Id==TEXT("saffron")||Id==TEXT("boulder")) {
+            // The shin's share is fixed by the sculpt. Keep scan order,
+            // including the end of the blend where the carry is zero.
+            for(int i=0;i<Count;++i) {
+                const auto& J=S.Bones[i];
+                const auto& W=S.Weights[i];
+                const double Z=S.P[i].Z;
+                if(!J.R||J.R>12||Z>=.45) continue;
+                const int Leg=(J.R-1)/3;
+                double Carry=(1.-W.A/255.)*(1.-FMath::SmoothStep(.13,.45,Z));
+                if(Z>.18) {
+                    const int Shin=Leg*3+2;
+                    const int Share=J.R==Shin?W.R:J.G==Shin?W.G:J.B==Shin?W.B:J.A==Shin?W.A:0;
+                    Carry*=1.-(Share/255.)*FMath::SmoothStep(.18,.236,Z);
+                }
+                S.AnkleBind.Add({i,Leg,Carry});
+            }
             for(int j=0;j<4;j++) {
                 V Contact=V::ZeroVector;
                 double Sum=0;

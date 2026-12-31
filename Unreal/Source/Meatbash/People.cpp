@@ -1236,7 +1236,9 @@ void FStreet::StepOnCrowd(FCreature& G,const FScan& D,const FTransform& Before,
         double Speed=0.;
         V Hit=V::ZeroVector,Normal=V::ZeroVector;
         int Leg=INDEX_NONE;
-        for(int i=0;i<4;i++) for(int Id:D.Soles[i]) {
+        // The detached paw now carries its own mass and contacts.
+        // Its old sole indices on the live mesh are wound tissue.
+        for(int i=0;i<4;i++) if(!(G.Severed&(1<<i))) for(int Id:D.Soles[i]) {
             const V A=Before.TransformPosition(Last.ProcVertexBuffer[Id].Position)+H.WalkStep-Centre;
             const V B=Now.TransformPosition(G.Pose[Id])-Centre;
             // Keep the vertex and capsule in the same moving frame.

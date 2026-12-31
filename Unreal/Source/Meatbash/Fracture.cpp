@@ -798,7 +798,7 @@ double FPart::MortarContact(const FPart& Outer,const FPart& Inner,V& Contact)
 // Only a common cut can transmit a separating impulse between two
 // cells in the same layer. Project the pressure point onto the overlap
 // of their edges. Crushed joints transmit through the compressed gap.
-double FPart::SharedCut(const FPart& A,const FPart& B,double Crush,V& Contact)
+double FPart::SharedCut(const FPart& A,const FPart& B,double Crush,V& Contact,TPair<V,V>* Edge)
 {
     const V Gap=A.Angle.UnrotateVector(B.Center-A.Center);
     const double Tol=.001+Crush*((A.Finish==TEXT("brick"))+(B.Finish==TEXT("brick")));
@@ -825,33 +825,51 @@ double FPart::SharedCut(const FPart& A,const FPart& B,double Crush,V& Contact)
             const double Lo=FMath::Max(0.,FMath::Min(P|Along,Q|Along));
             const double Hi=FMath::Min(Length,FMath::Max(P|Along,Q|Along));
             if(Hi-Lo<.001) continue;
-            const Point Seat=Start+Along*FMath::Clamp((Load-Start)|Along,Lo,Hi)+
-                Point(-Along.Y,Along.X)*(.5*GapP);
-            Contact=A.Center+A.Angle.RotateVector(V(0.,Seat.X,Seat.Y));
+            const Point Lift=Point(-Along.Y,Along.X)*(.5*GapP);
+            auto ToWorld=[&](double Distance) {
+                const Point Seat=Start+Along*Distance+Lift;
+                return A.Center+A.Angle.RotateVector(V(0.,Seat.X,Seat.Y));
+            };
+            Contact=ToWorld(FMath::Clamp((Load-Start)|Along,Lo,Hi));
+            if(Edge) *Edge=TPair<V,V>(ToWorld(Lo),ToWorld(Hi));
             return Hi-Lo;
         }
     }
     return 0.;
 }
 
-TArray<FPart::FRelease> FPart::Release(const TArray<FPart>& Pieces,V Hit,V Normal,double Lost,V Travel,V Turn,double Crush,V Drive)
+TArray<FPart::FRelease> FPart::Release(const TArray<FPart>& Pieces,V Hit,V Normal,double Lost,V Travel,V Turn,double Crush,V Drive,
+    TConstArrayView<FReleaseArm> Arms,TConstArrayView<FRecoil> Recoil)
 {
     // At breakup, exchange impulses at the SAME point on each side.
     // The pair is balanced in both linear and angular momentum. A local
     // normal impulse at one edge makes the near piece turn over first.
+    TArray<FReleaseArm,TInlineAllocator<24>> Single;
+    if(Arms.IsEmpty()) {
+        for(int i=0;i<Pieces.Num();++i) Single.Add({i,1,FFragmentMass(Pieces[i])});
+        Arms=Single;
+    }
     TArray<FRelease> Flight;
-    Flight.SetNum(Pieces.Num());
+    Flight.SetNum(Arms.Num());
+    if(!Recoil.IsEmpty()) {
+        // The contacted end has already received its share of the
+        // rigid motion. Only the difference is available for bending.
+        // Keep angular momentum until all opening impulses are in.
+        check(Recoil.Num()==Arms.Num());
+        for(int i=0;i<Arms.Num();++i) {
+            const auto& Kick=Recoil[i];
+            const auto& Body=Arms[i];
+            Flight[i].Velocity=Kick.Velocity+(Kick.Spin^(Body.Mass.Pivot-Kick.Pivot));
+            Flight[i].Spin=Body.Mass.Transform(Pieces[Body.Head].Angle,Kick.Spin,false);
+        }
+    }
     double Mass=0.;
     V Centre=V::ZeroVector;
-    TArray<double,TInlineAllocator<24>> Weights;
-    TArray<FFragmentMass,TInlineAllocator<24>> Bodies;
     bool HasFacing=false;
-    for(const auto& P:Pieces) {
-        HasFacing|=!P.Facing.IsEmpty();
-        const double Kg=P.Kilograms();
-        Weights.Add(Kg);
-        Centre+=Bodies.Emplace_GetRef(P).Pivot*Kg;
-        Mass+=Kg;
+    for(const auto& Body:Arms) {
+        HasFacing|=!Pieces[Body.Head].Facing.IsEmpty();
+        Centre+=Body.Mass.Pivot*Body.Mass.Kg;
+        Mass+=Body.Mass.Kg;
     }
     if(Mass<=0.) return Flight;
     Centre/=Mass;
@@ -861,11 +879,11 @@ TArray<FPart::FRelease> FPart::Release(const TArray<FPart>& Pieces,V Hit,V Norma
         // at the actual patch against all the separated solids, including
         // each centre's orbit. A crushed joint can change these offsets.
         V Column[3]{V::ZeroVector,V::ZeroVector,V::ZeroVector};
-        for(int i=0;i<Pieces.Num();++i) {
-            const V Arm=Bodies[i].Pivot-Centre;
+        for(int i=0;i<Arms.Num();++i) {
+            const V Arm=Arms[i].Mass.Pivot-Centre;
             for(int j=0;j<3;++j) {
                 const V Axis=j==0?V::ForwardVector:j==1?V::RightVector:Up;
-                Column[j]+=Bodies[i].Transform(Pieces[i].Angle,Axis,false)+(Arm^(Axis^Arm))*Weights[i];
+                Column[j]+=Arms[i].Mass.Transform(Pieces[Arms[i].Head].Angle,Axis,false)+(Arm^(Axis^Arm))*Arms[i].Mass.Kg;
             }
         }
         const V MomentAtHit=(Hit-Centre)^(Drive*Mass);
@@ -885,28 +903,39 @@ TArray<FPart::FRelease> FPart::Release(const TArray<FPart>& Pieces,V Hit,V Norma
         }
     }
     const V LoadAxis=Driven?Drive.GetSafeNormal():Normal;
-    for(int i=0;i<Pieces.Num();i++) for(int j=i+1;j<Pieces.Num();j++) {
-        const auto& A=Pieces[i];const auto& B=Pieces[j];
-        const V First=Bodies[i].Pivot,Second=Bodies[j].Pivot;
+    for(int i=0;i<Arms.Num();i++) for(int j=i+1;j<Arms.Num();j++) {
+        const auto& A=Pieces[Arms[i].Head];const auto& B=Pieces[Arms[j].Head];
+        const V First=Arms[i].Mass.Pivot,Second=Arms[j].Mass.Pivot;
         const V Span=First-Second;
         const double Length=FMath::Max(1.,Span.Size());
         const V Mid=(First+Second)*.5;
         V Seam=Mid+(Hit-Mid).GetClampedToMaxSize(.29*Length);
         const double Nearer=(V::Dist(Second,Hit)-V::Dist(First,Hit))/Length;
         if(!A.Outline.IsEmpty()&&!B.Outline.IsEmpty()&&A.Angle.Equals(B.Angle,.0001)&&
-           FMath::Abs((A.Center-B.Center)|A.Angle.Vector())<.001&&
-           SharedCut(A,B,Crush,Seam)<=0.) continue;
+           FMath::Abs((A.Center-B.Center)|A.Angle.Vector())<.001) {
+            // Exchange one impulse per rigid pair. Subdividing a still
+            // bonded end cannot make it lighter or add extra impulses.
+            const V Aim=Seam;
+            double Best=DBL_MAX;
+            for(int a=0;a<Arms[i].Count;++a) for(int b=0;b<Arms[j].Count;++b) {
+                V At=Aim;
+                if(SharedCut(Pieces[Arms[i].Head+a],Pieces[Arms[j].Head+b],Crush,At)<=0.) continue;
+                const double Gap=V::DistSquared(Aim,At);
+                if(Gap<Best) {Best=Gap;Seam=At;}
+            }
+            if(Best==DBL_MAX) continue;
+        }
         const V Split=Span/Length;
         // A direct strike carries the near piece into the obstruction.
         // A passive collision instead opens it along the support normal.
-        const V Bend=V::VectorPlaneProject(LoadAxis,Split)*Nearer;
+        const V Bend=Recoil.IsEmpty()?V::VectorPlaneProject(LoadAxis,Split)*Nearer:V::ZeroVector;
         // The punch drives the stone nearest the load into the room.
         // Its neighbours lag while they still bear on the jamb. A
         // radial burst here instead wedges the middle in the aperture.
         const bool CorePair=HasFacing&&A.Facing.IsEmpty()&&B.Facing.IsEmpty()&&
             A.Finish==TEXT("brick")&&B.Finish==A.Finish;
         V Opening=CorePair?Split*.063+Bend*(Driven?.48:-.48):Split*.315+Bend*.36;
-        double CoupledMass=Weights[i]*Weights[j]/Mass;
+        double CoupledMass=Arms[i].Mass.Kg*Arms[j].Mass.Kg/Mass;
         if(A.Facing.IsEmpty()!=B.Facing.IsEmpty()&&A.Finish==B.Finish&&
            FMath::Abs(FMath::Abs(Span|A.Angle.Vector())-(A.Size.X+B.Size.X)*.5)<.001) {
             // Equal and opposite impulses across the separating mortar
@@ -921,24 +950,24 @@ TArray<FPart::FRelease> FPart::Release(const TArray<FPart>& Pieces,V Hit,V Norma
             Opening=(Out*(.79*Pressure)+Radial.GetSafeNormal()*.22)*(A.Facing.IsEmpty()?-1.:1.);
         }
         const V Impulse=Opening*(Lost*CoupledMass);
-        Flight[i].Velocity+=Impulse/Weights[i];
-        Flight[j].Velocity-=Impulse/Weights[j];
+        Flight[i].Velocity+=Impulse/Arms[i].Mass.Kg;
+        Flight[j].Velocity-=Impulse/Arms[j].Mass.Kg;
         Flight[i].Spin+=(Seam-First)^Impulse;
         Flight[j].Spin-=(Seam-Second)^Impulse;
     }
     // Long moment arms can otherwise create more kinetic energy than
     // was available in the contact. Leave most of the loss in fracture.
     double Work=0.;
-    for(int i=0;i<Pieces.Num();i++) {
+    for(int i=0;i<Arms.Num();i++) {
         auto& F=Flight[i];
         const V AngularMomentum=F.Spin;
-        F.Spin=Bodies[i].Transform(Pieces[i].Angle,AngularMomentum,true);
-        Work+=F.Velocity.SizeSquared()*Weights[i]+(F.Spin|AngularMomentum);
+        F.Spin=Arms[i].Mass.Transform(Pieces[Arms[i].Head].Angle,AngularMomentum,true);
+        Work+=F.Velocity.SizeSquared()*Arms[i].Mass.Kg+(F.Spin|AngularMomentum);
     }
     const double Share=FMath::Min(1.,FMath::Sqrt(.121*Mass*Lost*Lost/FMath::Max(.001,Work)));
-    for(int i=0;i<Pieces.Num();i++) {
+    for(int i=0;i<Arms.Num();i++) {
         auto& F=Flight[i];
-        F.Velocity=Travel+(Turn^(Bodies[i].Pivot-Centre))+F.Velocity*Share;
+        F.Velocity=Travel+(Turn^(Arms[i].Mass.Pivot-Centre))+F.Velocity*Share;
         F.Spin=Turn+F.Spin*Share;
     }
     return Flight;

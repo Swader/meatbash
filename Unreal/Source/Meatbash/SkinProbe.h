@@ -188,36 +188,56 @@ using FSkinPlanes=TArray<FSkinPlane,TInlineAllocator<4>>;
 inline void FitSkinPlanes(const FSkinPlanes& Planes,V Prior,V& Point)
 {
     const V Wanted=Point;
+    const FSkinPlane* Seated=nullptr;
+    const FSkinPlane* Stop=nullptr;
     for(int pass=0;pass<8;++pass) {
         double Worst=0.;
         for(const auto& P:Planes) {
             const double Push=P.Height-(Point|P.Normal);
             if(Push<=.0001) continue;
+            if(Planes.Num()>1&&!Seated&&FMath::Abs((Prior|P.Normal)-P.Height)<=.0001) Seated=&P;
             Point+=P.Normal*Push;
             Worst=FMath::Max(Worst,Push);
         }
-        if(Worst<.001||Planes.Num()==1) return;
+        if(Worst<.001||Planes.Num()==1) {
+            // A second push can leave the first seated face slack.
+            // Check the crease even when the last pass has no intrusion.
+            if(!Seated||(Point|Seated->Normal)<=Seated->Height+.001) return;
+            Stop=Seated;
+            break;
+        }
     }
     // Clip to the last feasible stroke first. A tight wedge can
     // exhaust this fraction while leaving all motion along the
     // crease unconstrained. Recover that motion on the active pair.
+    const bool Relaxing=Stop!=nullptr;
     double Part=1.;
-    const FSkinPlane* Stop=nullptr;
     for(const auto& P:Planes) {
         const double Gap=P.Height-(Point|P.Normal);
+        if(Relaxing) {
+            if(Gap>.001||(Prior|P.Normal)<P.Height-.0001) return;
+            continue;
+        }
         if(Gap<=.001) continue;
         const double Room=FMath::Max(.0,(Prior|P.Normal)-P.Height);
         const double Span=Room/(Room+Gap);
         if(Span<Part) { Part=Span; Stop=&P; }
     }
     if(!Stop) return;
-    Point=FMath::Lerp(Prior,Point,Part);
+    if(!Relaxing) Point=FMath::Lerp(Prior,Point,Part);
     const V A=Stop->Normal;
     const double Reach2=V::DistSquared(Prior,Wanted);
     for(const auto& Other:Planes) {
         const V B=Other.Normal,Line=A^B;
         const double Square=Line.SizeSquared();
         if(Square<1.e-10) continue;
+        if(Relaxing) {
+            // Both old seats must actually be loaded. The two normal
+            // reactions share the same positive divisor |A x B| squared.
+            if(FMath::Abs((Prior|B)-Other.Height)>.0001) continue;
+            const double GapA=Stop->Height-(A|Wanted),GapB=Other.Height-(B|Wanted),Cos=A|B;
+            if(GapA<=Cos*GapB||GapB<=Cos*GapA) continue;
+        }
         // Nearest point on the intersection of the two infinite
         // planes, then the interval allowed by every other contact.
         const V Base=Wanted+((B^Line)*(Stop->Height-(A|Wanted))+

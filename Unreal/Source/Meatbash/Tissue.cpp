@@ -760,6 +760,12 @@ struct FMantleWire : FShaftSweep {
         :FShaftSweep(FLimbMotion(Wire.Start.GetRelativeTransform(Frame),Wire.End.GetRelativeTransform(Frame)),
                      FBox(Wire.Local.Min/Scale,Wire.Local.Max/Scale)),Segment(Lead),Cm(Scale) {}
 
+    static void ReadSkin(TArray<V>& Earlier,const FCreature& G,const FProcMeshSection& Last,const FTransform& PreviousSkin) {
+        Earlier.Reserve(G.Pose.Num());
+        for(const auto& Pt:Last.ProcVertexBuffer) Earlier.Add(PreviousSkin.TransformPosition(Pt.Position));
+        for(const auto& Seam:G.SeamSources) Earlier[Seam.X]=Earlier[Seam.Y];
+    }
+
     bool Press(const V (&From)[3],const V (&To)[3],const V& Core,V& Out,double& Gap,bool Incoming) {
         V LeadPoint=V::ZeroVector,Travel=V::ZeroVector;
         if(!MeetFace(From,To,Incoming,LeadPoint,Travel)) return false;
@@ -792,6 +798,69 @@ struct FMantleWire : FShaftSweep {
             Report,*Touch.ToCompactString(),Closing,Impulse.Size()*.01);
     }
 };
+}
+
+// Same submitted paw and fresh wound as CheckSeamTrack. A runner
+// brushes the outside of the paw while a moving lead sweeps its heel.
+bool CheckSeamLoads(FStreet& Street,const FScan& D,const FTransform& Frame)
+{
+    auto& G=Street.Player;
+    const auto& Last=*G.Hide->GetProcMeshSection(0);
+    const bool Attached=!(G.Severed&2);
+    const V Core=Frame.InverseTransformPosition(G.Pos());
+    const double Cm=Frame.GetScale3D().X;
+    TArray<V> Earlier;
+    FMantleWire::ReadSkin(Earlier,G,Last,FTransform::Identity);
+    FStreet::FReceiverPose Track;
+    Track.Start=FTransform(Frame.TransformPosition(V(.72,.74,.12)));
+    Track.End=FTransform(Frame.TransformPosition(V(.73,.74,.12)));
+    Track.Local=FBox(V(-1.5,-1.5,-12.),V(1.5,1.5,12.));
+    FMantleWire Wire(nullptr,Track,Frame,Cm);
+    const V Mid=Wire.Path.End.GetLocation(),Arm=Up*Wire.Half;
+    int Raw=0,Held=0;
+    for(int t:D.LimbFaces[1]) {
+        V From[3],Material[3],To[3];
+        for(int j=0;j<3;++j) {
+            const int Id=D.Index[t+j];
+            From[j]=Last.ProcVertexBuffer[Id].Position;
+            Material[j]=Earlier[Id];
+            To[j]=G.Pose[Id];
+        }
+        const V Backing=JacketCore(G,D,D.Index.GetData()+t,Core,Mid-Arm,Mid+Arm,Wire.Radius);
+        V Out;
+        double Gap;
+        Raw+=int(Wire.Press(From,To,Backing,Out,Gap,true));
+        Held+=int(Wire.Press(Material,To,Backing,Out,Gap,true));
+    }
+    // Keep the witness away from the core and below knockdown speed.
+    auto& H=Street.Crowd.AddDefaulted_GetRef();
+    H.Heading=V::ForwardVector;
+    H.HasPose=true;
+    H.WalkStep=V(16.,5.,0.);
+    H.Last=Frame.GetLocation()+V(75.,104.,84.);
+    H.Body=Street.Component<UCapsuleComponent>();
+    H.Body->SetCapsuleSize(28,88);
+    H.Body->SetWorldLocation(H.Last);
+    const float Dt=1.f/24.f;
+    double Speed=0.;
+    for(int Leg=0;Leg<4;++Leg) for(int Id:D.Soles[Leg]) {
+        V Out;
+        double Time;
+        const V A=Frame.TransformPosition(Last.ProcVertexBuffer[Id].Position)+H.WalkStep-H.Last;
+        const V B=Frame.TransformPosition(G.Pose[Id])-H.Last;
+        Speed=FMath::Max(Speed,FPedestrian::Crossing(A,B,28.,60.,Out,Time)/Dt);
+    }
+    Speed*=G.PhysicalMass()/(G.PhysicalMass()+256.);
+    const bool Safe=Speed>91.&&Speed<Street.Tune.KnockdownSpeed&&
+        V::Dist2D(H.Last-H.WalkStep,G.Pos())>28.+G.Radius();
+    const FBox Path=Last.SectionLocalBox.TransformBy(Frame)+FBox(G.Pose.GetData(),G.Pose.Num()).TransformBy(Frame);
+    if(Safe) Street.StepOnCrowd(G,D,Frame,Last,Path,Dt);
+    const bool Stumbled=H.Stumble>0.;
+    UE_LOG(LogTemp,Display,TEXT("Seam loads attached %d wire raw %d held %d crowd raw %.2f cm/s stumble %d"),
+        int(Attached),Raw,Held,Speed,int(Stumbled));
+    H.Body->DestroyComponent();
+    Street.Crowd.Reset();
+    return Safe&&Stumbled==Attached&&Raw>0&&Held==(Attached?Raw:0);
 }
 
 // Only a live pad can guide a fold. The same bearing controls the
@@ -1127,26 +1196,12 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         // Carry the toes with the ankle through swing as well as stance.
         // Keep the small surface waves, but do not stretch the entire foot
         // with the ventral fold on a sudden transfer of body weight.
-        for(int i=0;i<Pose.Num();i++) {
-            const int Bone=D.Bones[i].R;
-            if(!Bone||Bone>12||D.P[i].Z>=.45) continue;
-            const int Leg=(Bone-1)/3;
+        for(const auto& Bind:D.AnkleBind) {
+            const int i=Bind.Vertex,Leg=Bind.Leg;
             if(Severed&(1<<Leg)) continue;
             const V Joint=Pads[Leg].Joint.TransformPositionNoScale(Rest[i]);
             const V Change=Pose[i]-Joint;
-            double Carry=(1.-D.Weights[i].A/255.)*(1.-FMath::SmoothStep(.13,.45,D.P[i].Z));
-            // All four calves turn above a bearing sole. The bone
-            // blend already carries the shin around the joint. Retain
-            // the full sole, then release the shin's solved share as
-            // the calf sleeve takes over.
-            if(D.P[i].Z>.18) {
-                const int Shin=Leg*3+2;
-                const auto& J=D.Bones[i];
-                const auto& W=D.Weights[i];
-                const int Share=J.R==Shin?W.R:J.G==Shin?W.G:J.B==Shin?W.B:J.A==Shin?W.A:0;
-                Carry*=1.-(Share/255.)*FMath::SmoothStep(.18,.236,D.P[i].Z);
-            }
-            Pose[i]=FMath::Lerp(Pose[i],Joint+Change.GetClampedToMaxSize(.019)*.32,Carry);
+            Pose[i]=FMath::Lerp(Pose[i],Joint+Change.GetClampedToMaxSize(.019)*.32,Bind.Carry);
         }
         for(int k=0;k<4;k++) if(!(Severed&(1<<k))) BendCalf(D,Pose,k,[](int,V Target){return Target;});
     }
@@ -1229,6 +1284,9 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         struct FClearHook {FBodyInstance* Body; int Member; int Leg;};
         TArray<FClearHook,TInlineAllocator<4>> ClearHooks;
         TArray<FBodyInstance*,TInlineAllocator<12>> FoldSupports;
+        auto MountedHull=[](const FPart* Receiver) {
+            return Receiver&&(Receiver->Kind==FPart::Prop||Receiver->Kind==FPart::Wall);
+        };
         struct FShaft {V A,B;FBox Box;double Radius;int Wire=INDEX_NONE;bool PadSide=false;};
         TArray<FShaft,TInlineAllocator<24>> Shafts;
         const bool Spreading=this==&Street.Player&&UsesPads()&&Street.Web.Opening>0.;
@@ -1508,7 +1566,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                     const auto* HookCarrier=Street.RigidReceivers.Find(Object);
                                     const bool Travelling=Part->Kind==FPart::Loose&&HookCarrier&&
                                         HookCarrier->Continuous&&HookCarrier->Step==Street.Frame;
-                                    const bool FixedHook=(Part->Kind==FPart::Prop||Part->Kind==FPart::Wall)&&
+                                    const bool FixedHook=MountedHull(Part)&&
                                         !HookCarrier&&!Rigid->IsInstanceSimulatingPhysics();
                                     if(Travelling||FixedHook) {
                                         const V HookBase=D.Pads[k]+Up*(.115-D.Pads[k].Z);
@@ -1562,7 +1620,13 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         // top. Keep full pressure across its cooked footprint
                         // and limit the spread to the loaded half-thickness.
                         int EdgeIndex=INDEX_NONE;
-                        if(Part&&Part->Kind==FPart::Loose&&SeparatePad) {
+                        // A returning free print can still be beyond the back
+                        // of a mounted lip. FarHeel needs the same finite
+                        // bounds here as it does after the fixture comes loose.
+                        if(Part&&SeparatePad&&(Part->Kind==FPart::Loose||
+                           (Crushed&&!Toe.Seated&&!Toe.Embedded&&Dt>0.&&PriorFrame&&
+                            SkinStep!=INDEX_NONE&&SkinStep+1==Street.Frame&&MountedHull(Part)&&
+                            !Rigid->IsInstanceSimulatingPhysics()&&!Street.RigidReceivers.Contains(Object)))) {
                             const double Lip=FMath::Min(FBearingPatch::Lip,(Box.GetExtent()|Out.GetAbs())/Scale);
                             const FQuat ToMember=BodyFrame.GetRotation().Inverse()*Frame.GetRotation();
                             EdgeIndex=HeelEdges.Add({FBox((Box.Min-Probe)/Scale,(Box.Max-Probe)/Scale),ToMember,Lip});
@@ -2976,6 +3040,11 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                     // from the first fold, before the ankle can tow a toe
                     // through to the opposite face.
                     const bool StillMember=Continuous&&!PriorFold.IsEmpty()&&Carrier->Start.Equals(Carrier->End);
+                    // A fixed fixture can catch the same free heel as a resting
+                    // plate. Only known mounts without a motion track qualify.
+                    const bool FixedMember=!Moving&&Common&&!PriorFold.IsEmpty()&&
+                        MountedHull(Street.Parts.Find(Rigid->OwnerComponent.Get()))&&
+                        !Street.RigidReceivers.Contains(Rigid->OwnerComponent.Get());
                     const bool Carried=StillMember||(Continuous&&Crushed);
                     const bool Slide=!Pass&&Common&&(!Moving||Carried);
                     int FoldMember=INDEX_NONE;
@@ -3232,7 +3301,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                         // triangle across a stationary lip after pass zero.
                                         // Before towing a free print to the ankle's side,
                                         // try its own incoming support at this new pose.
-                                        if(StillMember&&!FollowRim&&Face<Common) {
+                                        if((StillMember||FixedMember)&&!FollowRim&&Face<Common) {
                                             // The same plane will move every corner, even at
                                             // the top of the ankle's influence gradient.
                                             auto Overdraw=[&](FSkinPlane HardPlane) {
@@ -3330,8 +3399,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                 if(!Wires.IsEmpty()) {
                     Uncaught=Pose;
                     PriorCorners=Last->ProcIndexBuffer.Num();
-                    Earlier.Reserve(Pose.Num());
-                    for(const auto& Pt:Last->ProcVertexBuffer) Earlier.Add(PreviousSkin.TransformPosition(Pt.Position));
+                    FMantleWire::ReadSkin(Earlier,*this,*Last,PreviousSkin);
                 }
             }
         }
@@ -3775,6 +3843,8 @@ void FCreature::PublishSkin(const FScan& D)
         Hide->CreateMeshSection(0,Pose,Faces,Normals,D.UV,D.Grain,SkinFilm,SkinDraw,Pigment,Tangents,false);
         OpenShoulder=Open;
     } else Hide->UpdateMeshSection(0,Pose,Normals,{},{},SkinFilm,SkinDraw,Pigment,Tangents);
+    SkinCuts=Severed;
+    SeamSources.Empty();
     // An empty update preserves the old UVs. Publish the last dry
     // frame once before returning to the ordinary empty input.
     if(FilmLife<=0.f) SkinFilm.Reset();

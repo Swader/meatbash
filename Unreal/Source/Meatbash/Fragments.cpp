@@ -147,17 +147,20 @@ void FStreet::RegisterChip(int32 Id)
 // A cracked bed drops two fragments of the facing and some mortar.
 // Clear the moving face by each stone's actual depth. The rim carries
 // its spin into the fall. Only the local slip separates the pieces.
-void FStreet::ShedBed(V Joint,FQuat BedFrame,V Flow,double Separation,int Beds)
+void FStreet::ShedBed(V Joint,FQuat BedFrame,V Flow,double Separation,int Beds,double Span,V Spin)
 {
     const V Out=BedFrame.GetAxisX();
     for(int k=0;k<3*Beds&&Airborne.Num()<4200;++k) {
         FChip C;
         C.Kind=k%3==2?uint8(FChip::Mortar):uint8(4+k%3);
         C.Size=C.IsClay()?GritNoise.FRandRange(12.f,24.f):GritNoise.FRandRange(3.f,10.f);
+        // Keep both facing chips on the new bed, even for a short
+        // return. Each centre lies .52 widths from the midpoint.
+        C.Size=FMath::Min(C.Size,float(FMath::Min(24.,Span/2.5)));
         C.Turn=BedFrame*Rot(GritNoise.FRandRange(-24.,24.),GritNoise.FRandRange(-28.,28.),0.).Quaternion();
         const V Tangent=BedFrame.GetAxisY()*(k%3-1.)+BedFrame.GetAxisZ()*(k/3-.5*(Beds-1));
         C.P=Joint+Out*C.Depth(Out)+Tangent*(.52*C.Size);
-        C.Velocity=Flow+(Out*GritNoise.FRandRange(.18,.58)+Tangent*.3)*Separation;
+        C.Velocity=Flow+(Spin^(C.P-Joint))+(Out*GritNoise.FRandRange(.18,.58)+Tangent*.3)*Separation;
         RegisterChip(Chips.Add(C));
     }
 }

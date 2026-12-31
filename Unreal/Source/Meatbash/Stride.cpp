@@ -1368,6 +1368,74 @@ struct FSkinBlow {
 };
 }
 
+// A transfer is measured between the same two material points before
+// and after the stroke. Start with the requested taut point, then fit
+// the recipient against the planes it already carries.
+static V FitStitch(V Start,V Driver,V Old,V Other,V Free,V Goal,double Limit2,double Pull2,const FSkinPlanes* Stops)
+{
+    if(Stops) {
+        FitSkinPlanes(*Stops,Other,Goal);
+        if(V::DistSquared(Driver,Goal)>=V::DistSquared(Driver,Other)) return Other;
+    }
+    // Prior overextension is not motion supplied by the receiver this
+    // tick. Transfer only the separating stroke along the taut link.
+    const bool Owed=V::DistSquared(Start,Old)>Limit2;
+    const bool Lifted=Stops&&V::DistSquared(Goal,Free)>Pull2;
+    if(!Owed&&!Lifted) return Goal;
+    const V Step=Goal-Other;
+    const double Distance=Step.Size();
+    if(Distance<.0001) return Goal;
+    const V Axis=Step/Distance;
+    double Travel=Distance;
+    if(Owed) {
+        // At a corner the slide and the loaded edge need not be
+        // parallel. Recover the opening along the edge without
+        // gaining travel when the slide runs almost across it.
+        const V Gap=Driver-Other,Motion=(Driver-Start)-(Other-Old);
+        const double Closing=Gap|Axis;
+        if(Closing<=0.) return Other;
+        Travel=FMath::Clamp((Motion|Gap)/Closing,0.,FMath::Min(Distance,Motion.Size()));
+    }
+    // Fitting a second plane can add a transverse component. The
+    // earlier seat and the fitted point share every support, so only
+    // spend the part of that segment within the driver's actual draw.
+    if(Lifted) {
+        const V Taken=Other-Free;
+        Travel=FLimbMotion::RimTravel(Pull2-Taken.SizeSquared(),Taken|Axis,Travel);
+    }
+    return Travel<Distance?Other+Axis*Travel:Goal;
+}
+
+static bool CheckStitchStroke()
+{
+    bool Valid=true;
+    for(double Side:{-1.,1.}) {
+        // Six cm between free points, with six cm of material. The
+        // existing taut solve therefore asks for the entire common pull.
+        const V X=V::ForwardVector*Side,Free=V::RightVector*6.;
+        auto Tow=[&](double Prior,double Advance,double Drawback) {
+            const V End=X*(Prior+Advance);
+            const V Seat=FitStitch(X*Prior,End,Free+X*Drawback,Free,Free,
+                Free+End,36.,End.SizeSquared(),nullptr);
+            return (Seat-Free)|X;
+        };
+        const double Held=Tow(100.,0.,0.),Carry=Tow(88.,12.,0.);
+        const double Return=Tow(112.,-12.,0.),Back=Tow(88.,12.,20.),Clear=Tow(0.,100.,0.);
+        // At right angles, a 60 cm fixed stop cannot turn 80 cm of
+        // pull into 100 cm. The stop and the driver leave sqrt(2800).
+        FSkinPlanes Planes;
+        Planes.Add({Up,60.});
+        const V Foot=Free+Up*60.,Pull=X*80.;
+        const V Fitted=FitStitch(V::ZeroVector,Pull,Foot,Foot,Free,Free+Pull,36.,6400.,&Planes);
+        UE_LOG(LogTemp,Display,TEXT("Stitch stroke %.0f held %.4f carry %.4f return %.4f back %.4f clear %.4f seat %.4f pull %.4f"),
+            Side,Held,Carry,Return,Back,Clear,Fitted.Z,V::Dist(Fitted,Free));
+        Valid&=FMath::Abs(Held)<.001&&FMath::Abs(Carry-12.)<.001&&FMath::Abs(Return)<.001&&
+            FMath::Abs(Back-32.)<.001&&FMath::Abs(Clear-100.)<.001&&
+            Fitted.Equals(Foot+X*FMath::Sqrt(2800.),.001);
+    }
+    return Valid;
+}
+
 // The last pressure, wing or wire correction can put a different part
 // of the hide across a beam. Use the actual published skin on both
 // sides of the stroke. Work on small face batches so a shopfront near
@@ -1402,6 +1470,7 @@ bool CheckTurningChip(FStreet& Rig,V Base)
     Fold.BindFans({0,1,2});
     Fold.BindSweeps();
     bool Valid=Track.Continuous;
+    Valid&=CheckStitchStroke();
     double Raw=0.,Held=0.,Open=0.,KnownCut=0.,Longest=0.,Loaded=0.;
     for(double Above:{0.,54.}) {
         FProcMeshSection Prior;
@@ -1550,6 +1619,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
             Start[i]=SweepOld.TransformPosition(SweepPoints[i].Position);
             End[i]=SweepNow.TransformPosition(Pose[i]);
         });
+        for(const auto& Seam:SeamSources) Start[Seam.X]=Start[Seam.Y];
         Sweeps.SetNumUninitialized(Common/3);
         Strokes.SetNumUninitialized(Pose.Num());
         Tags.SetNumZeroed(Pose.Num());
@@ -2404,6 +2474,26 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                             SeatedFace[m]=Frame.InverseTransformPosition(Press);
                                     }
                                 }
+                                auto FanClear=[&](const auto& Receiver,V Candidate,bool Padded) {
+                                    // Check the proposed local seat on
+                                    // every adjoining face through the turn.
+                                    const FIntPoint Bank=D.Fan[Id];
+                                    for(int h=Bank.X;h<Bank.Y;++h) {
+                                        const int Face=D.Adjacent[h]*3;
+                                        if(Face==t) continue;
+                                        if(Face>=Common) return false;
+                                        V From[3],Seat[3];
+                                        for(int n=0;n<3;++n) {
+                                            const int Tip=Faces[Face+n];
+                                            From[n]=Prior.InverseTransformPosition(Start[Tip]);
+                                            Seat[n]=D.Fan[Tip]==Bank?Candidate:Frame.InverseTransformPosition(End[Tip]);
+                                        }
+                                        FSkinPlane Stop;
+                                        if(TravelPose->Hold(Receiver,Box,From,Seat,Stop,{},{},0.,&Knots)||
+                                           (Padded&&TravelPose->Hold(Receiver,Box,From,Seat,Stop,{},{},FSkinPlane::Clearance,&Knots))) return false;
+                                    }
+                                    return true;
+                                };
                                 auto RefitPatch=[&](const auto& Receiver) {
                                     return TravelPose->ReleasePatch(Receiver,Box,A,SeatedFace,j,
                                         Frame.InverseTransformPosition(Bed),Frame.InverseTransformPosition(Pulled),LimitCm,&Knots,Reach2,Loaded,
@@ -2415,25 +2505,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                                 const int Other=Link.Vertex;
                                                 Visit(Frame.InverseTransformPosition(End[Other]),FibreRadius2(Id,Link));
                                             }
-                                        },[&](V Candidate) {
-                                            // Check the proposed local seat on
-                                            // every adjoining face through the turn.
-                                            const FIntPoint Bank=D.Fan[Id];
-                                            for(int h=Bank.X;h<Bank.Y;++h) {
-                                                const int Face=D.Adjacent[h]*3;
-                                                if(Face==t) continue;
-                                                if(Face>=Common) return false;
-                                                V From[3],Seat[3];
-                                                for(int n=0;n<3;++n) {
-                                                    const int Tip=Faces[Face+n];
-                                                    From[n]=Prior.InverseTransformPosition(Start[Tip]);
-                                                    Seat[n]=D.Fan[Tip]==Bank?Candidate:Frame.InverseTransformPosition(End[Tip]);
-                                                }
-                                                FSkinPlane Stop;
-                                                if(TravelPose->Hold(Receiver,Box,From,Seat,Stop,{},{},0.,&Knots)) return false;
-                                            }
-                                            return true;
-                                        });
+                                        },[&](V Candidate) {return FanClear(Receiver,Candidate,false);});
                                 };
                                 V ReleasedPoint=Jacket.Faces.IsEmpty()?RefitPatch(Hull):RefitPatch(Jacket);
                                 // A shorter stride can still need more of the normal
@@ -2453,18 +2525,27 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                     !Supports->ContainsByPredicate([&](const FSkinPlane& Face) {
                                        return (Pulled|Face.Normal)<Face.Height-.0001;
                                    })))) {
-                                    V HeldFace=Frame.InverseTransformPosition(Pulled);
+                                    V Pressed=Pulled;
                                     auto Crossing=[&](const auto& Receiver) {
-                                        return TravelPose->ArrestPatch(Receiver,Box,A,Current,j,ReleasedPoint,Wall.Normal,HeldFace,
-                                            Pulled-Start[Id],V::DistSquared(Bed,Start[Id]),LimitCm,&Knots);
+                                        return TravelPose->ArrestSupported(Receiver,Box,A,Current,j,ReleasedPoint,Wall.Normal,
+                                            Frame,Pressed,Pulled-Start[Id],V::DistSquared(Bed,Start[Id]),LimitCm,Supports,&Knots,
+                                            [&](V Candidate) {
+                                                const V Point=Frame.TransformPosition(Candidate);
+                                                if(V::DistSquared(Point,Bed)>=V::DistSquared(Pulled,Bed)) return false;
+                                                const bool Open=Tendon->IsVisible();
+                                                for(int i=D.StretchOffset[Id];i<D.StretchOffset[Id+1];++i) {
+                                                    const auto& Link=D.StretchEdges[i];
+                                                    if(!(Open?Link.Open:Link.Closed)) continue;
+                                                    const V Peer=End[Link.Vertex];
+                                                    if(V::DistSquared(Point,Peer)>FMath::Max(FibreRadius2(Id,Link),
+                                                       V::DistSquared(Pulled,Peer))) return false;
+                                                }
+                                                return FanClear(Receiver,Candidate,true);
+                                            });
                                     };
-                                    if(Jacket.Faces.IsEmpty()?Crossing(Hull):Crossing(Jacket)) {
-                                        const V Pressed=Frame.TransformPosition(HeldFace);
-                                        if(Supports&&Supports->ContainsByPredicate([&](const FSkinPlane& Face) {
-                                            return (Pressed|Face.Normal)<Face.Height-.0001;
-                                        })) return Pulled;
-                                        if(ShorterPeel(Pressed)) return Pressed;
-                                    }
+                                    // Entry already required ShorterPeel(Pulled) on the retained seat.
+                                    if((Jacket.Faces.IsEmpty()?Crossing(Hull):Crossing(Jacket))&&ShorterPeel(Pressed))
+                                        return Pressed;
                                 }
                                 // A thin cable can thread a folded face even
                                 // when every released vertex is clear. Use the
@@ -2529,7 +2610,8 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                     const int Other=Link.Vertex;
                     if(Toe&&(D.Bones[Other].R!=Toe||Contacts.Contains(D.Fan[Other].X))) continue;
                     const V Gap=End[Id]-End[Other];
-                    const double Excess=Gap.SizeSquared()-FibreRadius2(Id,Link);
+                    const double Limit2=FibreRadius2(Id,Link);
+                    const double Excess=Gap.SizeSquared()-Limit2;
                     if(Excess<=0.) continue;
                     // Translate along the pull until the edge is just
                     // taut. The common translation fits by construction
@@ -2549,11 +2631,8 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                     const double Left=FMath::Max(0.,Along*Along-Shift.SizeSquared()*Excess);
                     const double Fraction=FMath::Min(1.,Excess/(Along+FMath::Sqrt(Left)));
                     const V Target=End[Other]+Shift*Fraction;
-                    V Goal=Target;
-                    if(const auto* Stops=Contacts.Find(D.Fan[Other].X)) {
-                        FitSkinPlanes(*Stops,End[Other],Goal);
-                        if(V::DistSquared(End[Id],Goal)>=Gap.SizeSquared()) Goal=End[Other];
-                    }
+                    const V Goal=FitStitch(Start[Id],End[Id],Start[Other],End[Other],Unloaded[Other],
+                        Target,Limit2,Pull.SizeSquared(),Contacts.Find(D.Fan[Other].X));
                     if(MoveCorner(Other,Goal,Report?Holder[Id]:nullptr)) {
                         Moved=true;
                         Drawn.Add({Other,Toe});

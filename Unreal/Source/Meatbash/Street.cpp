@@ -1077,6 +1077,7 @@ void FStreet::Step(APlayerController* PC,float Dt)
             // Keep feeling along the lane until the first clear stride,
             // including the instant the last fold of skin unfolds.
             const bool Seeking=EscapedAt<0.;
+            const double SurveyRadius=Passage.CheckedRadius;
             ReadGap(EscapeDirection,Seeking);
             if(Seeking) {
                 // Pick a route past the obstruction, then hold the move
@@ -1122,11 +1123,16 @@ void FStreet::Step(APlayerController* PC,float Dt)
             // across changes of stance, and break through the load in
             // the intended direction if the same pocket holds us.
             const double Progress=(P-TunnelStart)|EscapeDirection;
+            // ReadGap may have just replaced the previous measurement. While
+            // the mantle is actually opening, let it finish before starting a
+            // low strike. Keep the original deadline if the rise stalls.
+            const bool Regaining=EmergeHere&&Player.Squeeze>0.f&&!Player.Trapped&&
+                Player.Charge<=0.f&&Player.Swing<=0.f&&SurveyRadius>0.&&Player.Radius()>SurveyRadius;
             if(TunnelSince<=0.||MarketEscaped||(!Levering&&Progress>Player.FreeRadius()*1.42)||
                 (Levering&&Player.Swing>0)) {
                 TunnelStart=P;TunnelSince=Time;
                 Levering=false;
-            } else if(!Levering&&Time>TunnelSince+1.54) {
+            } else if(!Levering&&!Regaining&&Time>TunnelSince+1.54) {
                 const auto Face=Trace(P,P+EscapeDirection*Player.FreeRadius()*2.9,
                     Player.Radius()*.52,Player.Body);
                 Levering=Player.Trapped||Face.bBlockingHit;

@@ -191,7 +191,55 @@ void FStreet::ImpactFront(V At,double Momentum,double Down,double Mass,double Dr
     DustFront(At,Momentum*FMath::Max(0.,Down),Mass,DriverArea);
 }
 
-void FStreet::DustFront(V At,double Momentum,double Mass,double DriverArea)
+// WallMesh cooks one full untapered prism per bonded brick. Only
+// material within reach of the launched sheet can drive bed pickup.
+// Bound its shadow in horizontal axes tied to the course, not world XY.
+static double CoursePickup(const FStreet::FBrickJoint& Bond,const FPart& First,
+    const FTransform& Pose,double BedZ,double Height)
+{
+    const V Rise=Pose.GetRotation().UnrotateVector(V::UpVector);
+    const V Scale=Pose.GetScale3D();
+    const V Across=(Rise^V::ForwardVector).GetSafeNormal(1.e-16,V::RightVector);
+    const V Depth=Across^Rise;
+    const V Lip(.5*First.Size.X*Scale.X,0.,0.);
+    auto Rim=[&](int i,const FVector2D& UV) {
+        const auto& Cell=Bond.Cell(First,i);
+        const auto Offset=i?Bond.Links[i-1].Offset:FVector2D::ZeroVector;
+        return V(0.,Offset.X+(UV.X-.5)*Cell.Size.Y,Offset.Y+(UV.Y-.5)*Cell.Size.Z)*Scale;
+    };
+    // The solver can already have lifted the struck corner off the bed.
+    double Low=DBL_MAX;
+    for(int i=0;i<=Bond.Links.Num();++i)
+        for(const auto& UV:Bond.Cell(First,i).Outline) Low=FMath::Min(Low,Rim(i,UV)|Rise);
+    const double Top=FMath::Max(BedZ-Pose.GetLocation().Z,Low-FMath::Abs(Lip|Rise))+Height;
+    FBox2D Cover(ForceInit);
+    auto Project=[&](V P){Cover+=FVector2D(P|Across,P|Depth);};
+    auto Edge=[&](V A,V B) {
+        const double H=(A|Rise)-Top,K=(B|Rise)-Top;
+        if(H<=0.) Project(A);
+        if((H>0.)!=(K>0.)) Project(A+(B-A)*(H/(H-K)));
+    };
+    double Full=0.;
+    for(int i=0;i<=Bond.Links.Num();++i) {
+        const auto& Cell=Bond.Cell(First,i);
+        V A=Rim(i,Cell.Outline.Last());
+        double Min=A|Across,Max=Min;
+        for(const auto& UV:Cell.Outline) {
+            const V B=Rim(i,UV);
+            Edge(A-Lip,B-Lip); Edge(A+Lip,B+Lip); Edge(A-Lip,A+Lip);
+            Min=FMath::Min(Min,B|Across); Max=FMath::Max(Max,B|Across);
+            A=B;
+        }
+        // The swept width of a convex rim plus its projected face
+        // bounds each member. A flat hit leaves the missing corners open.
+        Full+=Cell.Area()*FMath::Abs(Rise.X*Scale.Y*Scale.Z)+
+            (Max-Min)*First.Size.X*FMath::Abs(Scale.X)*FMath::Sqrt(Rise.Y*Rise.Y+Rise.Z*Rise.Z);
+    }
+    const auto Span=Cover.GetSize();
+    return FMath::Min(Full,Span.X*Span.Y);
+}
+
+void FStreet::DustFront(V At,double Momentum,double Mass,double DriverArea,UPrimitiveComponent* Course)
 {
     // Fast ground flow followed by a rising, slower roll of mortar.
     const double Strength=FMath::Clamp(Momentum/(100000.*Tune.SurgeImpulse),0.,1.);
@@ -254,11 +302,6 @@ void FStreet::DustFront(V At,double Momentum,double Mass,double DriverArea)
     }
     const double Requested=UE_DOUBLE_PI*(Surge*JetR*JetR+RollPower*CapR*CapR);
     const double BedShare=FMath::Clamp((Surge*JetArea+RollPower*CoreArea)/Requested,0.,1.);
-    // Air spreads beyond the driver after launch. Only the bed under
-    // the falling section feeds the initial ring. Scale its arms and
-    // widths together so each lobe keeps the same share of fresh bed.
-    const double RingArea=Sectors*(JetArea+CoreArea);
-    const double ScaleAtBed=DriverArea<RingArea?FMath::Sqrt(DriverArea/RingArea):1.;
     // Impulse drives the spreading sheet. Limit the initial height
     // and upward speed by the specific energy of the normal arrest.
     // A slow heavy deck can push a wide sheet along the road without
@@ -269,6 +312,13 @@ void FStreet::DustFront(V At,double Momentum,double Mass,double DriverArea)
         return FVector2D(Height*Scale,Speed*FMath::Sqrt(Scale));
     };
     const FVector2D Nose=Rise(44.,24.+32.*Strength);
+    if(Course) DriverArea=FMath::Min(DriverArea,CoursePickup(BrickJoints.FindChecked(Course),
+        Parts.FindChecked(Course),Course->GetComponentTransform(),At.Z,Nose.X));
+    // Air spreads beyond the driver after launch. Only the bed under
+    // the falling section feeds the initial ring. Scale its arms and
+    // widths together so each lobe keeps the same share of fresh bed.
+    const double RingArea=Sectors*(JetArea+CoreArea);
+    const double ScaleAtBed=DriverArea<RingArea?FMath::Sqrt(DriverArea/RingArea):1.;
     // The cap rises from the primary sheet. Only impulse above
     // onset supplies the cap's area and its additional velocity head.
     const FVector2D Cap=Rise(44.+45.*Excess,24.+32.*Strength+(77.+71.*Strength)*Spread);

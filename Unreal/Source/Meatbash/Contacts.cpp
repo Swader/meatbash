@@ -559,6 +559,7 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
             const bool ThrownSide=Core==&Rival&&Counter.CanLand(Time)&&FMath::Abs(Normal.Z)<=.5&&
                 (Other||Buildings.Contains(Victim)||Coachwork.Contains(Victim));
             const bool Leverage=IntoWall||ThrownSide||Living||HumanLimb||Flexible||Shelf||Fabric||Vehicle||Victim==StockLenses||
+                ((Core||Rubble)&&Other&&Other->AttachedSpan())||
                 (Other&&Other->Kind==FPart::Prop&&Other->Finish==TEXT("register"))||
                 (Part&&(Rubble||Part->Kind==FPart::FallingSpan)&&Part->HasWindows());
             const bool DeckLanding=SpanImpact&&Part->Deck();

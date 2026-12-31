@@ -1100,6 +1100,142 @@ void FFlood::EndBreaker(int k,V Tip,int i,bool Landing,float Dt,FReturnAir* Afte
 bool CheckReturningFoam()
 {
     bool Good=true;
+    // A pressure sheet shed at an exposed hull, with no slit or fed
+    // column. Compare its two physical triangles with the level fallback.
+    for(int Rate:{24,60,120}) for(int Sign:{-1,1}) for(int Mode=0;Mode<4;++Mode)
+    for(bool Mesh:{false,true}) {
+        FFlood Lane;
+        constexpr float Old=.204320f;
+        constexpr int Mid=FFlood::N/2;
+        const int Seat=FFlood::Source+Sign*2;
+        const int Base=FMath::Min(Seat,Seat+Sign);
+        const float Step=1.f/Rate;
+        // Flat contact, trough, rising face, then a drop below the
+        // release level that leaves the tip aloft at nominal expiry.
+        const float Inner=Mode==1?152.f:Mode==2?142.f:Mode==3?110.f:150.f;
+        const float Outer=Mode==1?112.f:Mode==2?169.f:Inner;
+        Lane.Origin=V(1422.,-881.,0.);
+        Lane.H.Init(150.f,FFlood::Cells);
+        Lane.Bed.Init(0.f,FFlood::Cells);
+        Lane.Froth.Init(Old,FFlood::Cells);
+        if(Mesh) {
+            Lane.MeshBounds=FIntRect(0,0,2,2);
+            Lane.MeshX.Sample[Base%FFlood::N+1]=1;
+            Lane.MeshY.Sample[Mid+1]=1;
+        }
+        for(int j:{Base,Base+1,Base+FFlood::N,Base+FFlood::N+1}) {
+            Lane.H[j]=j%FFlood::N==Seat%FFlood::N?Inner:Outer;
+            if(Mesh) {
+                Lane.P.Add(Lane.AtCell(j)-Lane.Origin+Up*Lane.H[j]);
+                Lane.Colors.Add(FColor::White);
+            }
+        }
+        constexpr double Lift=147.,Run=720.,Slip=Run-.72*Lift;
+        const V Axis(Sign,0.,0.);
+        Lane.Qx=Lane.H;
+        for(float& Q:Lane.Qx) Q*=float(Sign*Slip);
+        Lane.Qy=Lane.Bed;
+        const auto PriorX=Lane.Qx;
+        const double Volume=Lane.Volume();
+        const double End=Mode==0?.30+.5*Step:Mode==3?.30+Step:.29;
+        const V Start=Lane.Origin+V(Sign*(2.4*FFlood::Width-End*Run),.25*FFlood::Width,150.);
+        Lane.BreakSurface(Start,Axis*Slip,(Axis*.72+Up)*Lift,60.f);
+        if(Lane.Breakers.Num()!=1) return false;
+        auto& Sheet=Lane.Breakers[0];
+        Sheet.Age=float(End-Step);
+        const V Prior=Sheet.TipAt(Sheet.Age,Lane.Gravity);
+        const V Tip=Sheet.TipAt(Sheet.Age+Step,Lane.Gravity);
+        const double PriorGap=Prior.Z-Lane.SurfaceZ(Prior-Lane.Origin,Seat);
+        const double Gap=Tip.Z-Lane.SurfaceZ(Tip-Lane.Origin,Seat);
+        const double Expected=Tip.Z-(Mesh?.6*Inner+.4*Outer:Inner);
+        const bool Wet=Mode==0||Mode==(Mesh?2:1);
+        Good&=Lane.CellAt(Start)==FFlood::Source&&Lane.CellAt(Prior)==Seat&&Lane.CellAt(Tip)==Seat&&
+            Lane.SurfaceZ(Start-Lane.Origin,FFlood::Source)==150.&&Sheet.FeedDepth==0.f&&Sheet.HalfHeight==0.f&&
+            FMath::Abs(Sheet.Life-.3)<.00001&&PriorGap>.1&&FMath::Abs(Gap-Expected)<.001&&(Gap<0.)==Wet;
+        FFlood::FReturnAir Credits;
+        Lane.Curl(Step,&Credits);
+        UE_LOG(LogTemp,Display,TEXT("Free crown %d Hz sign %d mode %d mesh %d prior %.3f level %.3f surface %.3f live %d air %.6f credits %d"),
+            Rate,Sign,Mode,int(Mesh),PriorGap,Tip.Z-Inner,Gap,Lane.Breakers.Num(),Lane.Froth[Seat],Credits.Num());
+        // At expiry only contact can buy air. The uncontacted arc can
+        // retire or continue. Neither choice should issue an impulse.
+        Good&=(Mode==3||Lane.Breakers.Num()==int(!Wet))&&Credits.IsEmpty()&&Lane.Bows.IsEmpty()&&
+            Lane.FallingFilm.IsEmpty()&&Lane.SurfacePrints.IsEmpty()&&Lane.Sprays.Num()==8&&
+            Lane.Volume()==Volume&&Lane.Qx==PriorX&&Lane.Qy==Lane.Bed;
+        for(int i=0;i<FFlood::Cells;++i) Good&=Lane.Froth[i]==(i==Seat&&Wet?.87f:Old);
+    }
+    // A rising hull film is still leaving the first passing face.
+    // The following tick it descends through a different face. Reflect
+    // both surfaces and also let a steep wave catch the rising tip.
+    for(int Sign:{-1,1}) for(bool Strike:{false,true}) {
+        FFlood Lane;
+        constexpr float Step=1.f/24,Old=.390284f;
+        constexpr double Run=491.058,Lift=178.083;
+        const V Axis=V(Sign*81.47,7.83,0.).GetSafeNormal();
+        const V Foot(Sign*2020.92,-230.48,105.30);
+        auto Arc=[&](double T) {return Foot+Axis*(Run*T)+Up*(T*(Lift-490.*T));};
+        const V Prior=Arc(3./24.),Here=Arc(4./24.),Next=Arc(5./24.);
+        const int Seat=Lane.CellAt(Here);
+        if(Seat<0||Seat!=Lane.CellAt(Prior)||Seat!=Lane.CellAt(Next)) return false;
+        Lane.Bed.Init(0.f,FFlood::Cells);
+        Lane.H.Init(float(Here.Z-7.055),FFlood::Cells);
+        Lane.Froth.Init(Old,FFlood::Cells);
+        Lane.Qx=Lane.Qy=Lane.Bed;
+        const double Volume=Lane.Volume();
+        const int Base=Seat-FFlood::N-1;
+        Lane.MeshBounds=FIntRect(0,0,3,2);
+        Lane.MeshX.Sample[Base%FFlood::N+1]=1;
+        Lane.MeshX.Sample[Base%FFlood::N+2]=2;
+        Lane.MeshY.Sample[Base/FFlood::N+1]=1;
+        Lane.Colors.Init(FColor::White,6);
+        auto Face=[&](V A,V B,double From,double To) {
+            Lane.P.Reset();
+            for(int j:{0,1,2,FFlood::N,FFlood::N+1,FFlood::N+2}) {
+                V P=Lane.AtCell(Base+j);
+                P.Z=FMath::Lerp(A.Z-From,B.Z-To,((P-A)|Axis)/((B-A)|Axis));
+                Lane.P.Add(P);
+            }
+            return FMath::Abs(A.Z-Lane.SurfaceZ(A,Seat)-From)<.001&&FMath::Abs(B.Z-Lane.SurfaceZ(B,Seat)-To)<.001;
+        };
+        Lane.BreakSurface(Foot,Axis*(Run-.72*Lift),(Axis*.72+Up)*Lift,59.233f);
+        if(Lane.Breakers.Num()!=1) return false;
+        Lane.Breakers[0].Age=3.f*Step;
+        const double Gap=Strike?4.6789:-4.6789;
+        Good&=Face(Prior,Here,Gap,-.2972)&&Here.Z>Prior.Z&&Next.Z<Here.Z;
+        FFlood::FReturnAir Credits;
+        Lane.Curl(Step,&Credits);
+        const float First=Lane.Froth[Seat];
+        const int Live=Lane.Breakers.Num();
+        Good&=Live==int(!Strike)&&First==(Strike?.87f:Old);
+        Good&=Face(Here,Next,4.5707,-.4390);
+        Lane.Curl(Step,&Credits);
+        UE_LOG(LogTemp,Display,TEXT("Rising crown %d strike %d prior %.4f live %d air %.6f next %.6f"),
+            Sign,int(Strike),Gap,Live,First,Lane.Froth[Seat]);
+        Good&=Lane.Breakers.IsEmpty()&&Credits.IsEmpty()&&Lane.Bows.IsEmpty()&&Lane.FallingFilm.IsEmpty()&&
+            Lane.SurfacePrints.IsEmpty()&&Lane.Sprays.Num()==8&&Lane.Volume()==Volume&&Lane.Qx==Lane.Bed&&Lane.Qy==Lane.Bed;
+        for(int i=0;i<FFlood::Cells;++i) Good&=Lane.Froth[i]==(i==Seat?.87f:Old);
+    }
+    // The first step enters the finite pool from outside. No previous
+    // height is available to veto real contact on the outer wet cell.
+    for(int Sign:{-1,1}) {
+        FFlood Lane;
+        constexpr float Dt=1.f/24;
+        constexpr double Run=491.058,Lift=45.;
+        const int Seat=FFlood::Source+Sign*(FFlood::N/2);
+        const V Out(Sign,0.,0.);
+        const double Half=FFlood::WaterCellArea(Seat)/(2.*FFlood::Width);
+        const V Foot=Lane.AtCell(Seat)+Out*(Half+.5*Run*Dt)+Up*105.;
+        const V Tip=Foot-Out*(Run*Dt)+Up*(Dt*(Lift-490.*Dt));
+        Lane.H.Init(106.5f,FFlood::Cells);
+        Lane.Bed.Init(0.f,FFlood::Cells);
+        Lane.Froth=Lane.Qx=Lane.Qy=Lane.Bed;
+        const double Volume=Lane.Volume();
+        Lane.BreakSurface(Foot,-Out*(Run-.72*Lift),(Up-Out*.72)*Lift,59.233f);
+        Good&=Lane.CellAt(Foot)==INDEX_NONE&&Lane.CellAt(Tip)==Seat&&Lift>Lane.Gravity*Dt&&Tip.Z<Lane.SurfaceZ(Tip,Seat);
+        Lane.Curl(Dt);
+        const double Expected=.87*UE_DOUBLE_PI*59.233*59.233/FFlood::WaterCellArea(Seat);
+        UE_LOG(LogTemp,Display,TEXT("Rising crown %d from outside air %.6f expected %.6f"),Sign,Lane.Froth[Seat],Expected);
+        Good&=Lane.Breakers.IsEmpty()&&FMath::Abs(Lane.Froth[Seat]-Expected)<.00001&&Lane.Volume()==Volume&&Lane.Bows.IsEmpty();
+    }
     // One air cell over the measured background rides a uniform return.
     // Its translated square can intersect at most four cells, so at
     // least one must retain a quarter of its signal after drainage.
@@ -1631,14 +1767,21 @@ void FFlood::AdvanceBreakers(float Dt,int First,FReturnAir* AfterFlow)
         A.Age+=Dt;
         const V Tip=A.TipAt(A.Age,Gravity);
         const int i=CellAt(Tip);
-        // A rolling face launches and draws against the sloping surface.
-        // Return its air there too. A single cell centre can be high
-        // enough to swallow the entire sheet while it is still aloft.
+        // All three sheets draw against the same sloping receiver.
+        // SurfaceZ falls back to the cell level outside the wet mesh.
         const bool Outlet=A.HalfHeight>0.f;
         const double FallSpeed=Gravity*double(A.Age)-A.Throw.Z-A.KickZ;
         const bool Returning=A.Age>A.Life*.37||(A.MetAt>0.&&FallSpeed>0.);
-        bool Touch=i>=0&&Returning&&
-            Tip.Z<(Outlet||A.FeedDepth>0.f?SurfaceZ(Tip-Origin,i):double(Bed[i]+H[i]));
+        const double Under=i>=0&&Returning?SurfaceZ(Tip-Origin,i)-Tip.Z:0.;
+        bool Touch=Under>0.;
+        // The hull can launch under a passing crest. While rising out
+        // of it the film has not returned. A steeper face closing on
+        // the tip still catches it, even before the ballistic apex.
+        if(Touch&&!Outlet&&A.FeedDepth<=0.f&&A.Flow.Z>FallSpeed&&Dt>0.f) {
+            const V Prior=A.TipAt(FMath::Max(0.f,A.Age-Dt),Gravity);
+            const int From=CellAt(Prior);
+            if(RunoutFraction(From)>0.f&&SurfaceZ(Prior-Origin,From)-Prior.Z>Under) Touch=false;
+        }
         if(Touch&&Outlet&&A.Age<A.Life*.5) {
             // The jet can rise out of the falling surface downstream.
             // Look only as far as the open segment checked by MeasureBreach,
@@ -1697,7 +1840,10 @@ void FFlood::AdvanceBreakers(float Dt,int First,FReturnAir* AfterFlow)
         } else A.FallDt=0.f;
         if(i<0||Expired||Bed[i]>Tip.Z+12||Touch) {
             const bool Landing=Touch&&!Outlet&&A.FeedDepth>0.f&&RunoutFraction(i)>0.f;
-            EndBreaker(k,Tip,i,Landing,Dt,AfterFlow);
+            // A free bow sheet can disperse above a receding trough.
+            // Retire it without aerating the cell below. The outlet
+            // retains its separate discharge and obstruction rules.
+            EndBreaker(k,Tip,Touch||Outlet?i:INDEX_NONE,Landing,Dt,AfterFlow);
         }
     }
     // A landing frees its launch slot immediately. Keep at most one
