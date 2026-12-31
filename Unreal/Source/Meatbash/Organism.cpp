@@ -4244,10 +4244,14 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             // until the descending ankle actually reaches the ground.
             const double DownReach=ArrestedFall?CarriedAnkle.Z-FMath::Sqrt(FMath::Max(.0,
                 FMath::Square(FootSpeed*Dt)-V::DistSquared2D(Foot,CarriedAnkle))):Height;
+            // A catch already above its tread spends the remaining
+            // height through SwingGap. Lateral recoil alone must not
+            // put a second arch on top of that airborne release.
+            const bool DescendingCatch=Catch&&!Plant&&G.LastSpeed.Z<0.&&Hold.Release.Z>Height;
             if(DownReach>Height) {
                 Foot.Z=DownReach;
                 Plant=false;
-            } else if(FreeHeel>0.&&((Foot.Z-Height>.06*G.FreeRadius()&&
+            } else if(FreeHeel>0.&&((!DescendingCatch&&Foot.Z-Height>.06*G.FreeRadius()&&
                BelowStance)||Hold.DriftRate.Z>G.FreeRadius())) {
                 Plant=false;
             } else if(!FreeDescent&&!ArrestedFall&&!Catch&&G.LastSpeed.Z<-156.&&LowestHeel>Height&&

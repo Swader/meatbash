@@ -1491,6 +1491,113 @@ static bool CheckWeldedRim()
     return Valid;
 }
 
+// A free triangle clears a finite lip. Shortening it after the sweep
+// can put it through the box even when the entire final face is clear.
+static bool CheckLatePull()
+{
+    const V Half(8.290,28.,37.342);
+    const FBox Bounds(-Half,Half);
+    const Chaos::TBox<Chaos::FReal,3> Box(Bounds.Min,Bounds.Max);
+    const Chaos::FImplicitObject& Hull=Box;
+    const FLimbMotion Track(FTransform::Identity,FTransform::Identity);
+    bool Valid=true;
+    for(double Side:{-1.,1.}) for(double Lift:{0.,4.}) {
+        const V X=V::ForwardVector*Side,Y=V::RightVector;
+        const V Corner=X*Half.X+Y*(Half.Y+Lift);
+        const V Start=Corner+X*FSkinPlane::Clearance-Y*3.4;
+        const V Base=Corner+X*4.8-Y*1.4;
+        const V Old[]={Start,Base-Up*3.,Base+Up*3.};
+        const V Beyond=Corner-X*20.6+Y*19.6;
+        V End[]={Start+Y*21.,Beyond-Up*3.,Beyond+Up*3.};
+        FSkinPlane Wall;
+        const bool Before=Track.Hold(Hull,Bounds,Old,End,Wall);
+        // Two equally stretched edges share the free corner. The third
+        // is slack. All weights are 1/2. Read every edge before writing.
+        const double Limit=1.8*1.15*V::Dist(Old[0],Old[1]);
+        const double Initial=V::Dist(End[0],End[1]);
+        for(int Pass=0;Pass<4;++Pass) {
+            const double Scale=.5*FMath::Max(.0,1.-Limit/V::Dist(End[0],End[1]));
+            const V A=(End[1]-End[0])*Scale,B=(End[2]-End[0])*Scale;
+            End[0]+=(A+B)*.5;
+            End[1]-=A;
+            End[2]-=B;
+        }
+        const bool Final=Track.Hold(Hull,Bounds,End,End,Wall);
+        const bool Swept=Track.Hold(Hull,Bounds,Old,End,Wall);
+        Chaos::FVec3 Gauge;
+        const double Gap=Hull.PhiWithNormal(FMath::Lerp(Old[0],End[0],.14),Gauge);
+        const double Length=V::Dist(End[0],End[1]);
+        UE_LOG(LogTemp,Display,TEXT("Late pull %.0f lift %.0f before %d final %d swept %d gap %.4f length %.4f to %.4f limit %.4f"),
+            Side,Lift,int(Before),int(Final),int(Swept),Gap,Initial,Length,Limit);
+        Valid&=!Before&&!Final&&Initial>Limit&&FMath::Abs(Length-Limit)<.001&&
+            (Lift>0.?!Swept&&Gap>0.:Swept&&Gap<0.);
+    }
+    return Valid;
+}
+
+// Freeze the five incident faces around weld 450/1228 at the recorded
+// end positions. The release was on face 599 of a slowly turning chip.
+// The box encloses the irregular chip. All coordinates are centimetres.
+static bool CheckForkedReturn()
+{
+    const V Half(8.2905,28.,37.342);
+    const FBox Bounds(-Half,Half);
+    const Chaos::TBox<Chaos::FReal,3> Box(Bounds.Min,Bounds.Max);
+    const Chaos::FImplicitObject& Hull=Box;
+    const FLimbMotion Track(
+        FTransform(Rot(.008984,-179.962122,.000268),V(1118.732055,1079.745253,55.238641)),
+        FTransform(Rot(.007416,-179.960281,-.006203),V(1118.730856,1079.749582,55.237856)));
+    const V Before(-16.848,30.456,-12.981),Bed(141.263,112.478,-12.779);
+    const V Pulled(-24.883,19.668,-12.544),Incoming(-23.835,17.644,-12.544);
+    constexpr double Draw=14.662;
+    // Keep distinct ties on both sides of the UV seam, as BindFans does.
+    struct FTie {V Old,End; double Reach;};
+    const FTie Tie[]={
+        {{128.622,101.325,-13.358},{139.038,103.703,-13.502},14.462},
+        {{-25.110,33.158,-12.331},{-32.394,16.129,-13.229},8.717},
+        {{-3.963,28.524,-13.225},{140.236,101.505,-13.333},13.032},
+        {{-9.058,33.410,-13.426},{127.767,100.946,-12.096},8.344},
+        {{12.702,58.190,-12.010},{106.567,101.752,-8.911},22.588}};
+    const int Pairs[][2]={{0,1},{2,3},{0,2},{4,3},{1,4}};
+    auto Prior=[&](V Point){return Track.Start.InverseTransformPosition(Track.End.TransformPosition(Point));};
+    auto Clear=[&](V Point) {
+        for(const auto& Pair:Pairs) {
+            const auto& A=Tie[Pair[0]];
+            const auto& B=Tie[Pair[1]];
+            const V From[]={Prior(A.Old),Prior(Before),Prior(B.Old)};
+            const V To[]={A.End,Point,B.End};
+            FSkinPlane Wall;
+            if(Track.Hold(Hull,Bounds,From,To,Wall)) return false;
+        }
+        return true;
+    };
+    auto Visit=[&](auto Record) {
+        for(int i:{0,1,2,3,4,1,3}) Record(Tie[i].End,FMath::Square(Tie[i].Reach));
+    };
+    auto Cost=[&](V P) {
+        double Peak=0.,Sum=0.;
+        Visit([&](V Peer,double Limit2) {
+            const double Gap=FMath::Max(.0,V::Dist(P,Peer)-FMath::Sqrt(Limit2));
+            Peak=FMath::Max(Peak,Gap);
+            Sum+=Gap*Gap;
+        });
+        return FVector2D(Peak,Sum);
+    };
+    const V Old[]={Prior(Tie[0].Old),Prior(Before),Prior(Tie[1].Old)};
+    const V Aim[]={Tie[0].End,Incoming,Tie[1].End};
+    const double Reach2[]={FMath::Square(Tie[0].Reach),0.,FMath::Square(Tie[1].Reach)};
+    const V Free=ReleaseFold(Hull,Bounds,Bed,Pulled,Draw);
+    const V Denied=Track.ReleasePatch(Hull,Bounds,Old,Aim,1,Bed,Pulled,Draw,nullptr,Reach2,{},Visit);
+    const V Held=Track.ReleasePatch(Hull,Bounds,Old,Aim,1,Bed,Pulled,Draw,nullptr,Reach2,{},Visit,Clear);
+    const auto Stop=Cost(Pulled),Drop=Cost(Free),Paid=Cost(Held);
+    const bool ClearHeld=Clear(Held);
+    UE_LOG(LogTemp,Display,TEXT("Forked return pull %.3f drop %.3f seat %.3f cost %.0f %.0f %.0f swept %d"),
+        Stop.X,Drop.X,Paid.X,Stop.Y,Drop.Y,Paid.Y,int(ClearHeld));
+    return V::Dist(Aim[0],Aim[2])>Tie[0].Reach+Tie[1].Reach&&Denied.Equals(Free,.001)&&Clear(Free)&&ClearHeld&&
+        V::DistSquared(Before,Held)<V::DistSquared(Before,Free)&&V::DistSquared(Bed,Held)<V::DistSquared(Bed,Pulled)&&
+        Paid.X<FMath::Min(Stop.X,Drop.X)&&Paid.Y<FMath::Min(Stop.Y,Drop.Y);
+}
+
 static bool CheckStitchStroke()
 {
     bool Valid=true;
@@ -1556,7 +1663,9 @@ bool CheckTurningChip(FStreet& Rig,V Base)
     Fold.BindSweeps();
     bool Valid=Track.Continuous;
     Valid&=CheckStitchStroke();
+    Valid&=CheckForkedReturn();
     Valid&=CheckWeldedRim();
+    Valid&=CheckLatePull();
     double Raw=0.,Held=0.,Open=0.,KnownCut=0.,Longest=0.,Loaded=0.;
     for(double Above:{0.,54.}) {
         FProcMeshSection Prior;
@@ -2591,7 +2700,11 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                                 const int Other=Link.Vertex;
                                                 Visit(Frame.InverseTransformPosition(End[Other]),FibreRadius2(Id,Link));
                                             }
-                                        },[&](V Candidate) {return FanClear(Receiver,Candidate,false);});
+                                        },[&](V Candidate) {return FanClear(Receiver,Candidate,false);},
+                                        // Earlier transfers can still restore the seam. Never balance
+                                        // against a forecast seat or a corner tied to another support.
+                                        Pass+1==MovingPasses&&!Supports&&SeatedFace[(j+1)%3]==Current[(j+1)%3]&&
+                                        SeatedFace[(j+2)%3]==Current[(j+2)%3]);
                                 };
                                 V ReleasedPoint=Jacket.Faces.IsEmpty()?RefitPatch(Hull):RefitPatch(Jacket);
                                 // A shorter stride can still need more of the normal

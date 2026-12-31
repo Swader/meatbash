@@ -1397,7 +1397,7 @@ struct FLimbMotion
                    int Corner,V Bed,V Pulled,double Draw,FKnots* Knots=nullptr,TConstArrayView<double> Reach2={},
                    TConstArrayView<FLoadedEdge> Loaded={},
                    TFunctionRef<void(TFunctionRef<void(V,double)>)> OtherEdges=[](TFunctionRef<void(V,double)>){},
-                   TFunctionRef<bool(V)> ClearFan=[](V){return false;}) const
+                   TFunctionRef<bool(V)> ClearFan=[](V){return false;},bool FinalNeighbours=true) const
     {
         bool TautStop=false;
         const V Free=ReleaseFace(Hull,Bounds,Old,Aim,Corner,Bed,Pulled,Draw,Knots,Reach2,Loaded,TautStop,OtherEdges);
@@ -1466,6 +1466,43 @@ struct FLimbMotion
             }
         }
         if(Pulled.Equals(Free,1.e-8)) return Free;
+        // The two reach balls can be disjoint after a neighbouring fold
+        // transfers a pull. A full radial release can simply move the tear
+        // across the weld. Balance tension along that same release chord.
+        if(FinalNeighbours&&!Thin&&!TautStop&&!Reach2.IsEmpty()&&V::DistSquared(Pulled,Aim[Corner])<=Draw*Draw&&
+           V::DistSquared(Pulled,Free)>Draw*Draw&&Free.Equals(Bed+(Pulled-Bed).GetClampedToMaxSize(Draw),.001)) {
+            const int A=(Corner+1)%3,B=(Corner+2)%3;
+            if(V::Dist(Aim[A],Aim[B])>FMath::Sqrt(Reach2[A])+FMath::Sqrt(Reach2[B])) {
+                const V Along=Free-Pulled;
+                struct FLinkCost {double Peak=0.,Work=0.,Pull=0.;};
+                auto Tension=[&](V At) {
+                    FLinkCost Load;
+                    OtherEdges([&](V Peer,double Limit2) {
+                        const V Edge=Peer-At;
+                        if(Edge.SizeSquared()<=Limit2) return;
+                        const double Length=Edge.Size(),Extra=Length-FMath::Sqrt(Limit2);
+                        Load.Peak=FMath::Max(Load.Peak,Extra);
+                        Load.Work+=Extra*Extra;
+                        Load.Pull+=(Along|Edge)*(Extra/Length);
+                    });
+                    return Load;
+                };
+                const FLinkCost HoldLoad=Tension(Pulled),DropLoad=Tension(Free);
+                if(HoldLoad.Pull>0.&&DropLoad.Pull<0.) {
+                    // Take one secant step. Require both the peak extension
+                    // and the sum of squared extensions to improve.
+                    const V At=Pulled+Along*(HoldLoad.Pull/(HoldLoad.Pull-DropLoad.Pull));
+                    const V Origin=End.InverseTransformPosition(Start.TransformPosition(Old[Corner]));
+                    const FLinkCost Trial=Tension(At);
+                    V Face[3]={Aim[0],Aim[1],Aim[2]};
+                    Face[Corner]=At;
+                    FSkinPlane Wall;
+                    if(Trial.Peak<FMath::Min(HoldLoad.Peak,DropLoad.Peak)&&Trial.Work<FMath::Min(HoldLoad.Work,DropLoad.Work)&&
+                       V::DistSquared(Origin,At)<V::DistSquared(Origin,Free)&&
+                       !Hold(Hull,Bounds,Old,Face,Wall,{},{},FSkinPlane::Clearance,Knots)&&ClearFan(At)) return At;
+                }
+            }
+        }
         // A rolling solid can overtake the old world point. The
         // new face can clear while its release threads a loaded
         // stitch. Try the shortest seat on the old supporting plane.

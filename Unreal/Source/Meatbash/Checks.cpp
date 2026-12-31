@@ -22570,6 +22570,45 @@ void FStreet::Verify(bool Write)
                 Require(InFlight&&MidToe[0].Equals(MidToe[1],.01)&&StillDrawn>.01&&StillDrawn<TakeUp,
                     TEXT("The released thigh gives back the loaded stroke over the swing without dropping it on frame two"));
             }
+            // A glancing impact starts a catch with a rear foot already
+            // high above the road. Sideways recoil cannot pay for an
+            // extra upward arch. A real upward kick still clears the road.
+            for(int HockDropHz:{24,60,120}) {
+                const float HockDropDt=1.f/HockDropHz;
+                V HockDrop[3]{};
+                bool HockDropFree=true;
+                for(int HockKick:{0,1,2}) {
+                    FCreature HockFall;
+                    HockFall.Mass=100.f;
+                    const double HockR=HockFall.FreeRadius();
+                    Spawn(HockFall,DeckTop+Up*(1.89*HockR),0);
+                    Animate(HockFall,HockDropDt);
+                    auto& HockReturn=HockFall.Pads[3];
+                    HockReturn.Release=HockFall.Feet[9];
+                    const auto HockFloor=Trace(HockReturn.Release,HockReturn.Release-Up*(1.2*HockR),3.,HockFall.Body);
+                    HockDropFree&=!HockReturn.Support.IsValid()&&HockFloor.GetComponent()==BearingDeck&&
+                        HockReturn.Release.Z-DeckTop.Z>.75*HockR;
+                    HockReturn.CatchShift=-HockFall.Facing*48.5;
+                    HockReturn.StartStep(3,Tune.Gravity);
+                    if(HockKick) HockReturn.DriftRate=(HockKick==1?V::RightVector:Up)*260.;
+                    HockFall.Body->SetWorldLocation(HockFall.Pos()-Up*(242.9*HockDropDt),false,nullptr,ETeleportType::TeleportPhysics);
+                    HockFall.Body->SetPhysicsLinearVelocity(-Up*242.9);
+                    HockFall.LastSpeed=-Up*796.1;
+                    HockFall.Stun=.33f;
+                    HockFall.LandingBend=.15;
+                    Animate(HockFall,HockDropDt,HockDropDt);
+                    HockDrop[HockKick]=HockFall.Feet[9]-HockReturn.Release;
+                    HockDropFree&=!HockReturn.Support.IsValid()&&HockReturn.StepTime>0.f&&
+                        (HockDrop[HockKick]|HockReturn.CatchShift)>0.;
+                    for(auto* Member:{HockFall.Hide,HockFall.Legs,HockFall.Ribbons,HockFall.Tendon,HockFall.Fibres})
+                        Member->DestroyComponent();
+                    HockFall.Body->DestroyComponent();
+                }
+                UE_LOG(LogTemp,Display,TEXT("Hock catch %d free %d vertical %.4f side %.4f kick %.4f cm"),
+                    HockDropHz,int(HockDropFree),HockDrop[0].Z,HockDrop[1].Z,HockDrop[2].Z);
+                Require(HockDropFree&&HockDrop[0].Z<0.&&FMath::Abs(HockDrop[1].Z-HockDrop[0].Z)<.01&&HockDrop[2].Z>0.,
+                    TEXT("An airborne heel keeps its descending catch under lateral recoil and yields to upward recoil"));
+            }
             // Same outward step on either side of the rear brace threshold.
             // A 0.1 ms change in wrist recovery must not straighten the
             // airborne knee while the other heel still carries the body.

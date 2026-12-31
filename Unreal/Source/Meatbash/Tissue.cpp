@@ -896,6 +896,36 @@ static void GuideCalf(const Shape& Hull,V ChestPoint,V ChestNormal,double Chest,
     }
 }
 
+// TransformVector gives the carried print, the same relative transform
+// as CarriedSkin with root translation removed.
+static bool FoldOverdrawsPrint(FSkinPlane Plane,V Site,V OldSite,const FTransform& PriorToSkin,
+    const FTransform& ToHull,double Stroke,const Chaos::FImplicitObject* Approach)
+{
+    const V At=ToHull.TransformPosition(Site);
+    const double Lift=Plane.Height-(At|Plane.Normal);
+    if(Lift<=0.) return false;
+    const V Carried=PriorToSkin.TransformVector(OldSite);
+    const V FromPrint=Site-Carried;
+    const V Step=ToHull.InverseTransformVector(Plane.Normal*(Lift+.08));
+    const double Limit2=FMath::Max(FromPrint.SizeSquared(),Stroke*Stroke)+1.e-12;
+    if((FromPrint+Step).SizeSquared()<=Limit2) return false;
+    if(!Approach) return true;
+
+    // Only the incoming support can arrest translation of the body.
+    // The carried point must cross the actual member under that face.
+    // Leave the clearance and all motion along the face on the heel.
+    const V Held=ToHull.TransformPosition(Carried);
+    const V ToOld=ToHull.TransformVector(PriorToSkin.GetTranslation());
+    const double Inward=ToOld|Plane.Normal;
+    const double Debt=Plane.Height-(Held|Plane.Normal);
+    const double Blocked=Debt-FSkinPlane::Clearance;
+    if(!(Blocked>0.&&Inward>=Debt)) return true;
+    Chaos::FVec3 Normal;
+    if(!(Approach->PhiWithNormal(Held+ToOld*(Blocked/Inward),Normal)<=UE_KINDA_SMALL_NUMBER)) return true;
+    const V Stopped=ToHull.InverseTransformVector(Plane.Normal*Blocked);
+    return (FromPrint+Step-Stopped).SizeSquared()>Limit2;
+}
+
 // Collapse f534. The two inner corners cross the face by 1 cm. The
 // previous heel path still clears the far corner of the same block.
 bool CheckBuriedHeel()
@@ -942,6 +972,49 @@ bool CheckBuriedHeel()
                 Side,int(Buried),Peak,Cut,Room,int(Mixed));
             Valid&=Gap<-.04&&Cut<.001&&(ChestPoint|Seat.Normal)>=Seat.Height-1.e-6&&
                 (Buried||Mixed?Peak>=1.&&Peak<=1.1&&End[0].Equals(Points[0],.001):Bearing&&Room>=0.);
+        }
+    }
+    // PrintAudit 376. The fixed market column caught the preceding
+    // fold of triangle 40718 (28537,28552,28553). Reuse its last print
+    // and both lower sole samples. Leave the first vertex carried.
+    const FBox Column(V(-28.,-28.,-199.),V(28.,28.,199.));
+    const Chaos::TBox<Chaos::FReal,3> Post(Column.Min,Column.Max);
+    constexpr double Stroke=8.315;
+    for(double Side:{-1.,1.}) for(bool Crossing:{false,true}) {
+        const V Front(Side,0.,0.);
+        const V Prior[3]{{29.13*Side,28.08,-131.14},{28.94*Side,-10.59,-132.79},{29.27*Side,-13.26,-134.09}};
+        const V Drift(Crossing?-19.08*Side:0.,-16.27,11.03);
+        const FTransform Before(-Drift);
+        V Held[3],Aim[3];
+        for(int j=0;j<3;++j) Aim[j]=Held[j]=Prior[j]+Drift;
+        Aim[1]+=V(-9.37*Side,1.78,-4.11);
+        Aim[2]+=V(-7.36*Side,1.78,-2.10);
+        FSkinPlane Stop{};
+        const bool Hit=HoldSkinPatch(Post,Column,Prior,Aim,Stop);
+        bool Pass=Hit&&Stop.Normal.Equals(Front,.0001)&&FMath::Abs(Stop.Height-28.-FSkinPlane::Clearance)<.001;
+        double Paid=0.,Draw=0.;
+        bool Denied=false,Far=false;
+        for(int j=0;j<3;++j) {
+            const double Gap=Stop.Height-(Aim[j]|Stop.Normal);
+            const V End=Aim[j]+Stop.Normal*(Gap>0.?Gap+.08:0.);
+            Denied|=FoldOverdrawsPrint(Stop,Aim[j],Held[j],Before,FTransform::Identity,Stroke,&Post);
+            Far|=FoldOverdrawsPrint({-Front,28.},Aim[j],Held[j],Before,FTransform::Identity,Stroke,&Post);
+            // Compare to the same contact after carrying the old point.
+            // Stopping the root against the post is passive. Only the
+            // remaining motion along it can use the free heel stroke.
+            const V Seat=Held[j]+Front*FMath::Max(0.,Column.Max.X-(Held[j]|Front));
+            Draw=FMath::Max(Draw,V::Dist(End,Held[j]));
+            Paid=FMath::Max(Paid,V::Dist(End,Seat));
+            Pass&=Before.TransformPosition(Held[j]).Equals(Prior[j],.001)&&
+                FMath::Min(Prior[j]|Front,End|Front)>=28.+FSkinPlane::Clearance-.001;
+        }
+        UE_LOG(LogTemp,Display,TEXT("Column print %.0f crossing %d clear %d paid %.3f draw %.3f denied %d far %d"),
+            Side,int(Crossing),int(Pass),Paid,Draw,int(Denied),int(Far));
+        Valid&=Pass&&Paid<=Stroke&&((Draw>Stroke)==Crossing)&&!Denied&&Far;
+        if(Crossing) {
+            // Same inward travel past the end of the finite column.
+            const V Clear=Held[0]+V(0.,19.,0.);
+            Valid&=FoldOverdrawsPrint(Stop,Clear,Clear,Before,FTransform::Identity,Stroke,&Post);
         }
     }
     return Valid;
@@ -3378,16 +3451,11 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                         if((StillMember||FixedMember)&&!FollowRim&&Face<Common) {
                                             // The same plane will move every corner, even at
                                             // the top of the ankle's influence gradient.
-                                            auto Overdraw=[&](FSkinPlane HardPlane) {
+                                            auto Overdraw=[&](FSkinPlane HardPlane,const Chaos::FImplicitObject* Approach=nullptr) {
                                                 for(int j=0;j<3;++j) {
                                                     const int Id=Faces[Face+j];
-                                                    const V At=ToHull.TransformPosition(Pose[Id]);
-                                                    const double Lift=HardPlane.Height-(At|HardPlane.Normal);
-                                                    if(Lift<=0.) continue;
-                                                    const V FromPrint=Pose[Id]-CarriedSkin.TransformPosition(PriorFold[Id].Position);
-                                                    const V Step=ToHull.InverseTransformVector(HardPlane.Normal*(Lift+.08));
-                                                    if((FromPrint+Step).SizeSquared()>FMath::Max(FromPrint.SizeSquared(),
-                                                        ReleasedPadStroke*ReleasedPadStroke)+1.e-12) return true;
+                                                    if(FoldOverdrawsPrint(HardPlane,Pose[Id],PriorFold[Id].Position,
+                                                        PriorToSkin,ToHull,ReleasedPadStroke,Approach)) return true;
                                                 }
                                                 return false;
                                             };
@@ -3399,7 +3467,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                                     Points[j]=ToHull.TransformPosition(Pose[Id]);
                                                 }
                                                 FSkinPlane ApproachPlane;
-                                                if(HoldSkinPatch(Hull,Box,Old,Points,ApproachPlane)&&!Overdraw(ApproachPlane)) {
+                                                if(HoldSkinPatch(Hull,Box,Old,Points,ApproachPlane)&&!Overdraw(ApproachPlane,&Hull)) {
                                                     Out=ApproachPlane.Normal;
                                                     PlaneHeight=ApproachPlane.Height;
                                                 }
