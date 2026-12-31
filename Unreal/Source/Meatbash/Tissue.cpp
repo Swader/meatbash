@@ -926,6 +926,32 @@ static bool FoldOverdrawsPrint(FSkinPlane Plane,V Site,V OldSite,const FTransfor
     return (FromPrint+Step-Stopped).SizeSquared()>Limit2;
 }
 
+// A free ankle and its last print can straddle a post. The ankle's
+// clear path round an end does not carry the rest of the skin with it.
+// Keep all three corners on the entering side if the joint solution
+// overdraws even one of them and the earlier contact can pay the move.
+static FSkinPlane GuidePrint(const Chaos::FImplicitObject& Hull,const FBox& Bounds,FSkinPlane Seat,
+    const int32* Face,TConstArrayView<V> Pose,TConstArrayView<FProcMeshVertex> Previous,
+    const FTransform& PriorToSkin,const FTransform& ToHull,double Stroke)
+{
+    auto Overdraw=[&](FSkinPlane Plane,const Chaos::FImplicitObject* Approach=nullptr) {
+        for(int j=0;j<3;++j) {
+            const int Id=Face[j];
+            if(FoldOverdrawsPrint(Plane,Pose[Id],Previous[Id].Position,PriorToSkin,ToHull,Stroke,Approach)) return true;
+        }
+        return false;
+    };
+    if(!Overdraw(Seat)) return Seat;
+    V Old[3],Aim[3];
+    for(int j=0;j<3;++j) {
+        const int Id=Face[j];
+        Old[j]=ToHull.TransformPosition(PriorToSkin.TransformPosition(Previous[Id].Position));
+        Aim[j]=ToHull.TransformPosition(Pose[Id]);
+    }
+    FSkinPlane Stop;
+    return HoldSkinPatch(Hull,Bounds,Old,Aim,Stop)&&!Overdraw(Stop,&Hull)?Stop:Seat;
+}
+
 // Collapse f534. The two inner corners cross the face by 1 cm. The
 // previous heel path still clears the far corner of the same block.
 bool CheckBuriedHeel()
@@ -973,6 +999,56 @@ bool CheckBuriedHeel()
             Valid&=Gap<-.04&&Cut<.001&&(ChestPoint|Seat.Normal)>=Seat.Height-1.e-6&&
                 (Buried||Mixed?Peak>=1.&&Peak<=1.1&&End[0].Equals(Points[0],.001):Bearing&&Room>=0.);
         }
+    }
+    // Market display, collapse 320. Both joints see +X. The released
+    // pad clears the opposite corner by .5/sqrt(2) cm. Move the whole
+    // triangle inward and its first edge cuts .25 cm into the shelf
+    // while all three corners stay outside the solid.
+    const FBox Shelf(V(-37.5,-158.,-69.),V(37.5,158.,69.));
+    const Chaos::TBox<Chaos::FReal,3> ShelfHull(Shelf.Min,Shelf.Max);
+    Patch.P.Init(Up*.018,3);
+    Patch.Bones.Init(FColor(3,0,0,0),3);
+    for(double Side:{-1.,1.}) for(bool Crossing:{false,true}) {
+        const V ChestPoint(92.53,148.51*Side,-19.18),Heel(40.,148.51*Side,-58.);
+        const V* Bearing=FoldBearing(Patch,0,false,Heel);
+        const V Drift=Crossing?V(.5,-.5*Side,0.):V::ZeroVector;
+        V Points[3]{{-38.5,157.5*Side,-58.},{-36.5,159.5*Side,-58.},{-37.9,159.3*Side,-58.}};
+        FBox Span(ForceInit);
+        for(V& P:Points) {P+=Drift;Span+=P;Valid&=!Shelf.IsInsideOrOn(P);}
+        Chaos::FVec3 Axis;
+        const double Chest=ShelfHull.PhiWithNormal(ChestPoint,Axis);
+        FSkinPlane Seat{Axis,(ChestPoint|Axis)-Chest};
+        const double Slack=FMath::Min3(Points[0]|Axis,Points[1]|Axis,Points[2]|Axis)-Seat.Height;
+        const double Gap=Seat.SeatFold(ShelfHull,Shelf,Points,ChestPoint,Bearing,Slack);
+        V Prior[3];
+        for(int j=0;j<3;++j) Prior[j]=Points[j]-Drift;
+        const bool Contact=Gap<-.04&&!FSkinPlane::ClearsRim(Shelf,Prior,Points);
+        const V Behind[]={-Prior[0],-Prior[1],-Prior[2]};
+        Valid&=!FSkinPlane::ClearsRim(Shelf,Behind,Points);
+        V Witness;
+        const double Depth=ProbeTriangle(ShelfHull,Points[0],Points[1],Points[2],Witness,0.);
+        double Travel=0.;
+        if(Contact&&Bearing) {
+            GuideCalf(ShelfHull,ChestPoint,Axis,Chest,*Bearing,Seat.Normal,Seat.Height);
+            FProcMeshVertex Printed[3];
+            for(int j=0;j<3;++j) Printed[j].Position=Points[j]-Drift;
+            Seat=GuidePrint(ShelfHull,Shelf,Seat,Patch.Index.GetData(),Points,Printed,
+                FTransform::Identity,FTransform::Identity,9.074);
+            V End[3],Start[3];
+            for(int j=0;j<3;++j) {
+                const double Lift=Seat.Height-(Points[j]|Seat.Normal);
+                Start[j]=Printed[j].Position;
+                End[j]=Points[j]+Seat.Normal*(Lift>0.?Lift+.08:0.);
+                Travel=FMath::Max(Travel,V::Dist(End[j],Points[j]));
+            }
+            FSkinPlane Check;
+            Valid&=!HoldSkinPatch(ShelfHull,Shelf,Start,End,Check,0.)&&
+                ProbeTriangle(ShelfHull,End[0],End[1],End[2],Witness,0.)<.001;
+        }
+        UE_LOG(LogTemp,Display,TEXT("Shelf corner %.0f crossing %d depth %.4f contact %d guide %.2f"),
+            Side,int(Crossing),Depth,int(Contact),Travel);
+        Valid&=Bearing&&Shelf.Intersect(Span)&&Contact==Crossing&&
+            (Crossing?Depth>.24&&Travel>0.&&Travel<1.:Depth<.001&&Travel==0.);
     }
     // PrintAudit 376. The fixed market column caught the preceding
     // fold of triangle 40718 (28537,28552,28553). Reuse its last print
@@ -3407,6 +3483,12 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                     Out=FoldSeat.Normal;
                                     PlaneHeight=FoldSeat.Height;
                                     if(Best>=-.04) continue;
+                                    if((!Moving||StillMember)&&Face<Common&&!Box.IsInside(A)&&!Box.IsInside(B)&&!Box.IsInside(C)) {
+                                        V Old[3];
+                                        for(int j=0;j<3;++j) Old[j]=ToHull.TransformPosition(PriorToSkin.TransformPosition(
+                                            OldSkin->ProcVertexBuffer[Faces[Face+j]].Position));
+                                        if(FSkinPlane::ClearsRim(Box,Old,Points)) continue;
+                                    }
                                     // Separate the few affected faces first.
                                     // If the fold still crosses the member,
                                     // spread the correction to its neighbours.
@@ -3442,37 +3524,11 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                             RollFold(SeatPlane);
                                             Changed=Rolled=true;
                                         }
+                                        if((StillMember||FixedMember)&&!Toes[k].Seated&&Face<Common)
+                                            SeatPlane=GuidePrint(Hull,Box,SeatPlane,Faces.GetData()+Face,Pose,PriorFold,
+                                                PriorToSkin,ToHull,ReleasedPadStroke);
                                         Out=SeatPlane.Normal;
                                         PlaneHeight=SeatPlane.Height;
-                                        // A neighbouring fold can push a previously clear
-                                        // triangle across a stationary lip after pass zero.
-                                        // Before towing a free print to the ankle's side,
-                                        // try its own incoming support at this new pose.
-                                        if((StillMember||FixedMember)&&!FollowRim&&Face<Common) {
-                                            // The same plane will move every corner, even at
-                                            // the top of the ankle's influence gradient.
-                                            auto Overdraw=[&](FSkinPlane HardPlane,const Chaos::FImplicitObject* Approach=nullptr) {
-                                                for(int j=0;j<3;++j) {
-                                                    const int Id=Faces[Face+j];
-                                                    if(FoldOverdrawsPrint(HardPlane,Pose[Id],PriorFold[Id].Position,
-                                                        PriorToSkin,ToHull,ReleasedPadStroke,Approach)) return true;
-                                                }
-                                                return false;
-                                            };
-                                            if(Overdraw(SeatPlane)) {
-                                                V Old[3];
-                                                for(int j=0;j<3;++j) {
-                                                    const int Id=Faces[Face+j];
-                                                    Old[j]=ToHull.TransformPosition(PriorToSkin.TransformPosition(PriorFold[Id].Position));
-                                                    Points[j]=ToHull.TransformPosition(Pose[Id]);
-                                                }
-                                                FSkinPlane ApproachPlane;
-                                                if(HoldSkinPatch(Hull,Box,Old,Points,ApproachPlane)&&!Overdraw(ApproachPlane,&Hull)) {
-                                                    Out=ApproachPlane.Normal;
-                                                    PlaneHeight=ApproachPlane.Height;
-                                                }
-                                            }
-                                        }
                                     }
                                     for(int j=0;j<3;++j) {
                                         const V Now=ToHull.TransformPosition(Pose[Faces[Face+j]]);

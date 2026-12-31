@@ -1411,6 +1411,39 @@ static bool CheckBrickTangent(Skin* Part)
     return Valid;
 }
 
+// A lifted heel can cross the width of a girder while every old
+// corner is just below its top. A central crossing still has to stop.
+static bool CheckGirderStroke()
+{
+    const V Half(145.5,11.5,13.);
+    const FBox Bounds(-Half,Half);
+    const Chaos::TBox<Chaos::FReal,3> Box(Bounds.Min,Bounds.Max);
+    const Chaos::FImplicitObject& Hull=Box;
+    const FLimbMotion Track(FTransform::Identity,FTransform(V(.065,-.558,.025)));
+    constexpr double Draw=14.646;
+    const V Old[]={V(0.,34.,12.98),V(10.,33.,12.996),V(-10.,33.,12.996)};
+    const V Aim[]={V(0.,-122.74,6.),V(10.,-122.74,16.5),V(-10.,-122.74,16.5)};
+    FSkinPlane Wall,Proof;
+    double Due[3]{};
+    if(!Track.Hold(Hull,Bounds,Old,Aim,Wall,Due)) return false;
+    const V Paid[]={Aim[0]+Wall.Normal*Due[0],Aim[1]+Wall.Normal*Due[1],Aim[2]+Wall.Normal*Due[2]};
+    const V Witness[]={V(0.,-122.74,15.5),Aim[1],Aim[2]};
+    auto Clear=[&](const V (&Pose)[3]) {
+        return !Track.Hold(Hull,Bounds,Old,Pose,Proof,{},{},0.);
+    };
+    const bool Lane=!Clear(Aim)&&Clear(Witness);
+    const bool Fits=Due[0]>0.&&Due[0]<=Draw&&Due[1]<=.001&&Due[2]<=.001&&Clear(Paid)&&
+        V::DistSquared(Old[0],Track.End.TransformPosition(Paid[0]))<=V::DistSquared(Old[0],Track.End.TransformPosition(Aim[0]));
+    const V Centre[]={V(0.,11.72,0.),V(10.,24.,1.),V(-10.,24.,1.)};
+    const V Across[]={V(0.,-122.74,0.),Centre[1],Centre[2]};
+    double Stop[3]{};
+    const bool Blocked=Track.Hold(Hull,Bounds,Centre,Across,Proof,Stop)&&
+        (Across[0]+Proof.Normal*Stop[0]).Y>=Half.Y&&Stop[1]<=.001&&Stop[2]<=.001;
+    UE_LOG(LogTemp,Display,TEXT("Girder stroke lane %d costs %.3f %.3f %.3f fit %d centre %d"),
+        int(Lane),Due[0],Due[1],Due[2],int(Fits),int(Blocked));
+    return Lane&&Fits&&Blocked;
+}
+
 // A neighbouring stitch has already carried 893 around the end of
 // the iron. Its own return misses the bar, but the triangle cuts it.
 static bool CheckCarriedIronFold()
@@ -42475,6 +42508,79 @@ void FStreet::Verify(bool Write)
                 PressHand.Hide->DestroyComponent();
                 PressHand.Body->DestroyComponent();
             }
+            // The west shelf and a chipped pier leave a 63 cm diagonal gap.
+            // A compressed 81 kg body stops at both corners. The narrower
+            // palm and the centre of the ram can pass between them.
+            struct FShelfRam { double Shift; bool Direct=false,Behind=false; };
+            for(auto TrialRam:{FShelfRam{0.},FShelfRam{6.},FShelfRam{14.},FShelfRam{0.,true},FShelfRam{0.,false,true}}) {
+                const double ShelfShift=TrialRam.Shift;
+                auto WedgeRig=MakeUnique<FStreet>(Pawn);
+                WedgeRig->Materials=Materials;
+                WedgeRig->Tune=Tune;
+                WedgeRig->Time=20.f;
+                const V WedgeRoot(161800.,-178300.,25304.);
+                auto& Driver=WedgeRig->Player;
+                Driver.Mass=81.37f;
+                Driver.Squeeze=1.f;
+                Driver.Body=Component<USphereComponent>();
+                Driver.Body->SetSphereRadius(.41f*Driver.FreeRadius());
+                Driver.Body->SetWorldLocation(WedgeRoot);
+                WedgeRig->Solid(Driver.Body,true,Driver.PhysicalMass());
+                FPart Mount;
+                Mount.Kind=FPart::Prop; Mount.Finish=TEXT("display");
+                Mount.Angle=Rot(0.,180.,0.);
+                Mount.Size=V(75.,316.,138.);
+                Mount.Center=WedgeRoot+V(-71.01-ShelfShift,161.38,33.);
+                FDisplay EmptyCase;
+                EmptyCase.Mass=152.f;
+                auto* RackBody=WedgeRig->Add(Mount,V::ZeroVector,V::ZeroVector,&EmptyCase);
+                FPart WedgePier;
+                WedgePier.Kind=FPart::Pier; WedgePier.Finish=TEXT("cement");
+                WedgePier.Size=V(56.,31.,398.);
+                WedgePier.Center=WedgeRoot+V(50.99,-40.12,163.);
+                auto* PierBody=WedgeRig->Add(WedgePier);
+                // The static pavement supports the belly, not the ram.
+                auto* WalkSeat=PrepareShape(TEXT("Cube"),TEXT("cement"),WedgeRoot-Up*(Driver.Radius()+12.),
+                    V(540.,540.,24.),Rot::ZeroRotator);
+                WedgeRig->Solid(WalkSeat,false);
+                const V RamAim=TrialRam.Direct?-V::ForwardVector:Dir(V(-.71,-.70,0.));
+                UPrimitiveComponent* BehindCase=nullptr;
+                if(TrialRam.Behind) {
+                    FPart RearCourse;
+                    RearCourse.Kind=FPart::Loose; RearCourse.Finish=TEXT("brick");
+                    RearCourse.Size=V(24.,120.,128.);
+                    RearCourse.Angle=RamAim.Rotation();
+                    RearCourse.Center=WedgeRoot+RamAim*106.+Up*48.;
+                    RearCourse.Outline={{0,0},{1,0},{1,1},{0,1}};
+                    BehindCase=WedgeRig->Add(RearCourse);
+                }
+                const V Outward=(RamAim+Up*.04).GetSafeNormal();
+                const auto Centre=WedgeRig->Trace(WedgeRoot,WedgeRoot+Outward*(.79*1.98*Driver.FreeRadius()),
+                    .76*Driver.Radius(),Driver.Body);
+                const auto ShelfContact=WedgeRig->Trace(WedgeRoot,WedgeRoot+Outward*Driver.Radius(),
+                    Driver.Radius()-.12,Driver.Body);
+                const double Into=ShelfContact.IsValidBlockingHit()?FMath::Max(0.,-(Outward|ShelfContact.Normal)):0.;
+                const double Work=TrialRam.Direct?.79:.79*Into*Into;
+                const double LiftedKg=WedgeRig->Heave(Driver,RamAim);
+                const auto* RearRemnant=WedgeRig->Parts.Find(BehindCase);
+                const bool Single=TrialRam.Behind?RearRemnant&&RearRemnant->Scars.IsEmpty()&&RearRemnant->Wear==0.f:LiftedKg==0.;
+                const V CoreKick=Driver.Body->GetPhysicsLinearVelocity()+V(Driver.Body->BodyInstance.GetPhysicsActor()->GetGameThreadAPI().LinearImpulseVelocity());
+                const auto& Remains=WedgeRig->Parts.FindChecked(RackBody);
+                const bool Loose=Remains.Kind==FPart::Loose&&RackBody->IsSimulatingPhysics();
+                UE_LOG(LogTemp,Display,TEXT("Shelf ram offset %.1f direct %d rear %d shoulder %.2f wear %.5f expected %.5f free %d single %d load %.2f"),
+                    ShelfShift,int(TrialRam.Direct),int(TrialRam.Behind),ShelfContact.Distance,Remains.Wear,Work,int(Loose),int(Single),LiftedKg);
+                Require(Centre.GetComponent()==(TrialRam.Direct?RackBody:BehindCase)&&Single&&
+                    FMath::Abs(CoreKick.Z-(TrialRam.Direct?337.:0.))<.01&&
+                    (ShelfShift<14.?ShelfContact.GetComponent()==RackBody&&Into>0.:!ShelfContact.bBlockingHit)&&
+                    FMath::Abs(Remains.Wear-Work)<.001&&Loose==(ShelfShift<=0.)&&
+                    WedgeRig->Parts.FindChecked(PierBody).Wear==0.f,
+                    TEXT("A corner stopping the body takes normal ram work, a clear fixture takes none and a direct hit keeps full work"));
+                TArray<UPrimitiveComponent*> WedgeMembers;
+                WedgeRig->Parts.GenerateKeyArray(WedgeMembers);
+                for(auto* Member:WedgeMembers) WedgeRig->Remove(Member);
+                WalkSeat->DestroyComponent();
+                Driver.Body->DestroyComponent();
+            }
             // The first sweep reaches this slab at the same time as
             // the broad shoulder. It has only one patch to damage.
             {
@@ -43296,6 +43402,7 @@ void FStreet::Verify(bool Write)
             Require(CheckReturnFold(NewObject<Skin>(Pawn),true),TEXT("A free cement return clears the whole face and rejoins the relaxed stroke"));
             Require(CheckReturnFold(NewObject<Skin>(Pawn),false),TEXT("A tiny bevel correction cannot release a taut edge through the moving fragment"));
             Require(CheckCarriedIronFold(),TEXT("A loaded stitch at an iron cap keeps a shorter clear sweep when the loose return cuts the face"));
+            Require(CheckGirderStroke(),TEXT("A heel skimming the iron lip clears within draw while a central crossing stops on the near face"));
             Require(CheckBrickTangent(NewObject<Skin>(Pawn)),TEXT("A backed slide past a brick end spends less travel only on a clear moving triangle"));
             Require(CheckBottleRelease(*this),TEXT("A turning loose bottle clears every measured toe face and keeps the loaded seam in reach on release"));
             Require(CheckPaneReturn(NewObject<Skin>(Pawn)),TEXT("A swept pressure on a turning pane keeps the shorter clear stop when the return cuts the weld"));
@@ -46021,6 +46128,59 @@ void FStreet::Verify(bool Write)
             Require(FreeCursor&&FreeCursor->Equals(AimUp.Vector(),.0001)&&BearingTicks>0&&GuidedTicks==BearingTicks&&
                 QuietContact&&QuietReturn&&!Striking.Connected&&!Striking.Swing,
                 TEXT("A released free strike keeps its true direction until it touches or returns, even if the player looks away"));
+            // The market bay is one component before ResolveBay. A turn of
+            // the mouse selects the glass. The default shoulder selects the
+            // brick beside it, despite both rays meeting the same plane.
+            for(bool AimPane:{false,true}) {
+                FPart SightBay;
+                SightBay.Kind=FPart::Wall; SightBay.Finish=TEXT("loft2");
+                SightBay.Angle=Rot(0.,180.,0.);
+                SightBay.Center=PivotPoint+V(338.,0.,195.);
+                SightBay.Size=V(44.,1670./6.,940./3.);
+                SightBay.UV=FLinearColor(1.f/6.f,1.f/6.f,2.f/6.f,5.f/6.f);
+                auto* SightSheet=LiftLens->Add(SightBay);
+                const Rot ManualLook(29.,AimPane?-FMath::RadiansToDegrees(FMath::Asin(1.04*WidthCm/316.)):0.,0.);
+                LiftLens->View=LiftLens->Lens=ManualLook;
+                LiftLens->Camera=StreetLens::Eye(PivotPoint,WidthCm,ManualLook,536.,1.04);
+                Striking.Facing=Dir(ManualLook.Vector());
+                Striking.Swing=0.f;
+                Striking.Charge=1.f;
+                for(int Beat=0;Beat<SightRate/4;++Beat) {
+                    Striking.Strike=LiftLens->WindupDirection(Striking);
+                    LiftLens->OrbitCamera(1.f/SightRate,536.,V::ZeroVector);
+                }
+                FHitResult ChosenFace;
+                const V ManualAxis=LiftLens->SightAim(PivotPoint,&ChosenFace);
+                const auto WoundUp=StreetLens::StrikeHit(*LiftLens);
+                FMinimalViewInfo ManualEye;
+                ManualEye.Location=LiftLens->Camera;
+                ManualEye.Rotation=LiftLens->Lens;
+                Striking.Power=Striking.Charge;
+                Striking.Charge=0.f;
+                Striking.Swing=FCreature::SwingDuration;
+                const auto ReleasedPad=StreetLens::StrikeHit(*LiftLens);
+                const auto VisiblePad=StreetLens::StrikePoint(*LiftLens,ReleasedPad,false,&ManualEye);
+                const double PadWidth=WidthCm*Striking.PadScale(Striking.Power);
+                auto ActualPad=LiftLens->Trace(Striking.StrokePoint(Striking.Power,0.),Striking.StrokePoint(Striking.Power,1.),PadWidth,Striking.Body);
+                const double PickRange=V::Distance(PivotPoint,ChosenFace.ImpactPoint);
+                const bool SightHeld=SightSheet&&ChosenFace.GetComponent()==SightSheet&&WoundUp.GetComponent()==SightSheet&&
+                    PickRange>WidthCm*Striking.FullReach()&&PickRange<WidthCm*Striking.FullReach()+PadWidth&&
+                    ManualAxis.Equals(Striking.Strike,.001)&&LiftLens->View.Equals(ManualLook,.001);
+                const bool CueHeld=ReleasedPad.GetComponent()==SightSheet&&VisiblePad&&VisiblePad->Equals(WoundUp.ImpactPoint,.1);
+                const auto* AtPad=ActualPad.GetComponent()==SightSheet&&LiftLens->ResolveBay(ActualPad,PadWidth)?
+                    LiftLens->Parts.Find(ActualPad.GetComponent()):nullptr;
+                UE_LOG(LogTemp,Display,TEXT("Raised release %d Hz glass %d ray %.2f wrist %.2f held %d cue %d actual %s"),SightRate,
+                    int(AimPane),ChosenFace.ImpactPoint.Y-PivotPoint.Y,WoundUp.ImpactPoint.Y-PivotPoint.Y,int(SightHeld),int(CueHeld),
+                    AtPad?*AtPad->Finish:TEXT("none"));
+                Require(SightHeld&&AtPad&&AtPad->Finish==(AimPane?TEXT("sash"):TEXT("brick")),
+                    TEXT("The player can select brick and recessed glass independently with the raised shoulder view"));
+                Require(CueHeld,TEXT("The first outward pad mark stays on the manually chosen face"));
+                TArray<UPrimitiveComponent*> SightPieces;
+                LiftLens->Parts.GenerateKeyArray(SightPieces);
+                for(auto* Leaf:SightPieces) LiftLens->Remove(Leaf);
+                Require(!StreetLens::StrikeHit(*LiftLens).bBlockingHit&&StreetLens::StrikeBearing(*LiftLens).IsSet(),
+                    TEXT("Without the wall a committed upward swing shows only the free bearing"));
+            }
             Striking.Body->DestroyComponent();
         }
         // The high lock has cleared the passing roof but remains just

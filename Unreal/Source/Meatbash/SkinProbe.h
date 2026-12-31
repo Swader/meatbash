@@ -48,6 +48,26 @@ struct FSkinPlane
         if(Size<1.e-6) return *this;
         return {Axis/Size,FMath::Lerp(Height,Face.Height,Turn)/Size};
     }
+    // Triangle normal and edge cross axes complete the three box axes.
+    // These are also supporting planes of any hull inside the box.
+    template<class Offer>
+    static void RimPlanes(const FBox& Bounds,TConstArrayView<V> From,Offer Plane)
+    {
+        const V Mid=Bounds.GetCenter(),Half=Bounds.GetExtent();
+        auto Check=[&](V Axis) {
+            if(!Axis.Normalize()) return;
+            const double Width=Axis.GetAbs()|Half;
+            Plane(Axis,(Mid|Axis)+Width);
+            Plane(-Axis,Width-(Mid|Axis));
+        };
+        Check((From[1]-From[0])^(From[2]-From[0]));
+        for(int i=0;i<3;++i) {
+            const V D=From[(i+1)%3]-From[i];
+            Check(D^V::ForwardVector);
+            Check(D^V::RightVector);
+            Check(D^V::UpVector);
+        }
+    }
     // Find a tangent that separates all three corners. Above the
     // pad's reach only the chest can support the face. The held
     // ankle may also supply a support on its own side of a beam.
@@ -93,6 +113,20 @@ struct FSkinPlane
             Best=Room;Normal=V::ZeroVector;Normal[d]=Side;Height=End;
         }
         return Best;
+    }
+
+    // Sampled normals can alternate between adjacent faces of a post.
+    // Certify a clear corner only if one plane separates the entire
+    // stroke from the stationary box. The two endpoints alone can lie
+    // on opposite sides of a grate.
+    static bool ClearsRim(const FBox& Bounds,const V (&Old)[3],const V (&Points)[3])
+    {
+        bool Clear=false;
+        RimPlanes(Bounds,Points,[&](V Axis,double Limit) {
+            if(FMath::Min3(Points[0]|Axis,Points[1]|Axis,Points[2]|Axis)>=Limit+Clearance&&
+                FMath::Min3(Old[0]|Axis,Old[1]|Axis,Old[2]|Axis)>=Limit) Clear=true;
+        });
+        return Clear;
     }
 
     // Pressure can spread to a nearby fold. Projecting a distant
@@ -423,11 +457,14 @@ inline bool HoldSkinPatch(const Convex& Hull,const FBox& Bounds,
             for(int k=0;k<(Through?2:1);++k) {
                 const V Axis=k?-Side:Side;
                 const double RimHeight=(Axis|Mid)+Half[j];
-                // Keep the normal exit when the whole target clears a side.
-                // A second route around the entering edge only exists for
-                // a diagonal crossing of both spans. The shared corner
-                // may already have stopped while its neighbours continue.
-                if(k||Nearest<=Height+Clearance) {
+                // The old print can be just inside a lip while the
+                // leading toes have already cleared it. Offer the rim
+                // tangent for the trailing corner too. A central strike
+                // or one straddling both ends still stops on the face.
+                const bool Peeling=Through&&
+                    FMath::Min3(From[0]|Axis,From[1]|Axis,From[2]|Axis)>=RimHeight-FSkinPlane::Clearance&&
+                    FMath::Max3(To[0]|Axis,To[1]|Axis,To[2]|Axis)>RimHeight;
+                if(!Peeling&&(k||Nearest<=Height+Clearance)) {
                     if(FMath::Max3(From[0]|Axis,From[1]|Axis,From[2]|Axis)<RimHeight) continue;
                     // A broad patch can already span both edges. Require
                     // one material point to travel between them.
@@ -518,20 +555,7 @@ inline bool HoldSkinPatch(const Convex& Hull,const FBox& Bounds,
         // vertex's stroke as well as the current one.
         const bool HaveStop=Loss<DBL_MAX;
         const FSkinPlane Priced=HaveStop?Stop:FSkinPlane{};
-        const V Mid=Bounds.GetCenter(),Half=Bounds.GetExtent();
-        auto Check=[&](V Axis) {
-            if(!Axis.Normalize()) return;
-            const double Width=Axis.GetAbs()|Half;
-            Plane(Axis,(Mid|Axis)+Width);
-            Plane(-Axis,Width-(Mid|Axis));
-        };
-        Check((From[1]-From[0])^(From[2]-From[0]));
-        for(int i=0;i<3;++i) {
-            const V D=From[(i+1)%3]-From[i];
-            Check(D^V::ForwardVector);
-            Check(D^V::RightVector);
-            Check(D^V::UpVector);
-        }
+        FSkinPlane::RimPlanes(Bounds,From,Plane);
         if(Clearance==0.&&Loss<1.e-8) return false;
         if(HaveStop) Stop=Priced;
     }

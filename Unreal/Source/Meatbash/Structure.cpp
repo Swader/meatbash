@@ -322,6 +322,7 @@ void FStreet::LoseBearing(UPrimitiveComponent* M,TConstArrayView<V> Seats)
 
 namespace {
 using FWallMembers=TArray<UPrimitiveComponent*,TInlineAllocator<16>>;
+using FIntactBays=TMap<UPrimitiveComponent*,TArray<FPart>>;
 
 // SharedCut works in the YZ plane. Separate planes, returns and panes
 // cannot transmit a reaction through coincident projected edges.
@@ -605,18 +606,30 @@ bool SlabHolds(const FPart& Plate,const FPart& Wall)
 // Losing the last support under a window does not sever its mortar.
 // Both a direct cut and a falling storey can free the same set of cells.
 static bool ReleaseBrickwork(FStreet& Street,const FWallMembers& Island,TConstArrayView<V> Seats={},
-    TConstArrayView<UPrimitiveComponent*> Retained={})
+    TConstArrayView<UPrimitiveComponent*> Retained={},const FIntactBays* Bays=nullptr)
 {
-    if(Island.Num()<2||Island.Num()>255) return false;
-    FPart First=Street.Parts.FindChecked(Island[0]);
+    // Cook the actual frame once, directly into the moving body. The
+    // old wall and its attachments survive until registration succeeds.
+    TArray<const FPart*,TInlineAllocator<16>> Cells;
+    TArray<const FPart*,TInlineAllocator<4>> Panes;
+    for(auto* Member:Island) {
+        const auto* Bay=Bays?Bays->Find(Member):nullptr;
+        if(!Bay) Cells.Add(&Street.Parts.FindChecked(Member));
+        else for(const auto& Cell:*Bay) {
+            if(Cell.Glazing()) Panes.Add(&Cell);
+            else Cells.Add(&Cell);
+        }
+    }
+    if(Cells.Num()<2||Cells.Num()>255) return false;
+    FPart First=*Cells[0];
     First.Kind=FPart::Loose;
     FStreet::FBrickJoint Bed;
     Bed.Seat=FTransform(First.Angle,First.Center);
     // A corner can have both a head joint and a bed joint.
     // Retain every shared edge, including the return path.
-    for(int i=1;i<Island.Num();++i) {
+    for(int i=1;i<Cells.Num();++i) {
         auto& Link=Bed.Links.AddDefaulted_GetRef();
-        Link.Other=Street.Parts.FindChecked(Island[i]);
+        Link.Other=*Cells[i];
         Link.Other.Kind=FPart::Loose;
         const V Gap=Bed.Seat.InverseTransformPosition(Link.Other.Center);
         Link.Offset=FVector2D(Gap.Y,Gap.Z);
@@ -665,6 +678,14 @@ static bool ReleaseBrickwork(FStreet& Street,const FWallMembers& Island,TConstAr
         Pair->SetPhysicsAngularVelocityInRadians(Spin);
         Pair->SetPhysicsLinearVelocity(Velocity);
     }
+    TArray<UPrimitiveComponent*,TInlineAllocator<4>> Released;
+    Released.Add(Pair);
+    for(const auto* Source:Panes) {
+        auto Pane=*Source;
+        Pane.GlazedBays=0;
+        Pane.Kind=FPart::FallingSpan;
+        Released.Add(Street.Add(MoveTemp(Pane)));
+    }
     const FFractureBond Hooked(Street,Island.Contains(Street.Anchor)?Street.Anchor:nullptr);
     for(auto* Member:Island) {
         TArray<USceneComponent*> Children;
@@ -672,13 +693,20 @@ static bool ReleaseBrickwork(FStreet& Street,const FWallMembers& Island,TConstAr
         for(auto* Child:Children) {
             auto* Surface=Cast<UPrimitiveComponent>(Child);
             const auto* Stain=Surface?Street.Parts.Find(Surface):nullptr;
-            if(Stain&&Stain->Kind==FPart::Stain)
-                Child->AttachToComponent(Pair,FAttachmentTransformRules::KeepWorldTransform);
+            if(Stain&&Stain->Kind==FPart::Stain) {
+                const V At=Child->GetComponentLocation();
+                auto* Body=Pair;
+                for(int i=0;i<Panes.Num();++i)
+                    if(Panes[i]->ClosestOnPrism(At).Equals(At,.5)) {Body=Released[i+1];break;}
+                Child->AttachToComponent(Body,FAttachmentTransformRules::KeepWorldTransform);
+            }
         }
         Street.Remove(Member);
     }
-    Hooked.TransferRetired(Street,[&](const FPart& Piece){return &Piece==Street.Parts.Find(Pair);});
-    Street.CaptureRelease(MakeArrayView(&Pair,1));
+    Hooked.TransferRetired(Street,[&](const FPart& Piece) {
+        return Released.ContainsByPredicate([&](auto* Body){return &Piece==Street.Parts.Find(Body);});
+    });
+    Street.CaptureRelease(Released);
     return true;
 }
 
@@ -1326,17 +1354,34 @@ void FStreet::FailureFront()
             if(OnPier(Piece)) {Piece.Kind=FPart::Retained;continue;}
             (FrameCell(Piece)?Bricks:Separate).Add(M);
         }
-        // A bed between storeys is still bonded. Only take resolved
-        // cells whose sole remaining path is through this falling row.
+        // A bed between storeys is still bonded. Only take masonry
+        // whose sole remaining path is through this falling row.
+        FIntactBays Bays;
         TArray<int,TInlineAllocator<4>> JoinedRows;
         if(!Bricks.IsEmpty()) {
+            // An unopened bay can stand in for its frame during the two
+            // support walks only when every outer edge is masonry.
+            auto IntactBay=[&](UPrimitiveComponent* M,const FPart& Piece) {
+                if(!Piece.HasWindows()||Piece.UV.R>=.999f||!Piece.GlazedBays||
+                   !Piece.TornEdges.IsEmpty()||Piece.Finish!=Building.Top) return false;
+                TArray<FPart> Glass;
+                auto Cells=Piece.WindowFrame(&Glass);
+                if(Cells.IsEmpty()||Cells[0].Finish!=TEXT("brick")||Glass.IsEmpty()) return false;
+                for(const auto& Pane:Glass) {
+                    V At=Pane.Center;
+                    if(!(Pane.GlazedBays&Piece.GlazedBays)||FPart::SharedCut(Piece,Pane,0.,At)>0.) return false;
+                }
+                Cells.Append(MoveTemp(Glass));
+                Bays.Add(M,MoveTemp(Cells));
+                return true;
+            };
             FWallMembers Backed,Upper;
             for(const auto& [M,Piece]:Parts) {
                 if(Piece.Site!=SiteId) continue;
                 if(Piece.Kind==FPart::Retained) {
                     if(Piece.Masonry()) Backed.Add(M);
                 } else if(Piece.Kind==FPart::Hanging&&!Bricks.Contains(M)&&!Separate.Contains(M)) {
-                    if(Storey(Piece)>Lowest&&(FrameCell(Piece)||Piece.Glazing())&&!OnPier(Piece)) Upper.Add(M);
+                    if(Storey(Piece)>Lowest&&(FrameCell(Piece)||Piece.Glazing()||IntactBay(M,Piece))&&!OnPier(Piece)) Upper.Add(M);
                     else if(Piece.Masonry()) Backed.Add(M);
                 }
             }
@@ -1344,7 +1389,10 @@ void FStreet::FailureFront()
             const int First=Bricks.Num();
             FollowCuts(*this,Bricks,Upper);
             // The persistent joint uses byte-sized cell indices.
-            if(Bricks.Num()>255) Bricks.SetNum(First,EAllowShrinking::No);
+            int Count=Bricks.Num();
+            for(int i=First;i<Bricks.Num();++i)
+                if(const auto* Bay=Bays.Find(Bricks[i])) Count+=Bay->Num()-1;
+            if(Count>255) Bricks.SetNum(First,EAllowShrinking::No);
             for(int i=Bricks.Num()-1;i>=First;--i) {
                 const auto& Part=Parts.FindChecked(Bricks[i]);
                 JoinedRows.AddUnique(Storey(Part));
@@ -1404,7 +1452,7 @@ void FStreet::FailureFront()
             FWallMembers Island;
             Island.Add(Bricks.Pop(EAllowShrinking::No));
             FollowCuts(*this,Island,Bricks);
-            if(!ReleaseBrickwork(*this,Island,Seats,Fixed))
+            if(!ReleaseBrickwork(*this,Island,Seats,Fixed,&Bays))
                 for(auto* Member:Island) LoseBearing(Member,Seats);
         }
         UE_LOG(LogTemp,Display,TEXT("Loss of bearing at site %d level %d freed %d members"),SiteId,int(Lowest),Released);

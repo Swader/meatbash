@@ -161,9 +161,25 @@ double FStreet::Heave(FCreature& G,V Direction)
     };
     constexpr double RamPace=3620.,AfterContact=3030.;
     FHitResult Front;
+    UPrimitiveComponent* StruckMount=nullptr;
+    bool Loaded=false;
+    double Closing=1.;
     if(Ram) {
         const V Forward=(Direction+Up*.04).GetSafeNormal();
-        const auto Hit=Trace(Root,Root+Forward*(Radius*1.98),G.Radius()*.76,G.Body);
+        auto Hit=Trace(Root,Root+Forward*(Radius*1.98),G.Radius()*.76,G.Body);
+        // The narrow ram can pass a corner that still stops the chest.
+        // Test the first body radius at crawl clearance. Keep a direct
+        // hit on the same fixture, or a nearer stop along the centre.
+        const auto Rim=Trace(Root,Root+Forward*G.Radius(),FMath::Max(1.,G.Radius()-.12),G.Body);
+        const auto* Fixture=Parts.Find(Rim.GetComponent());
+        V Stroke=Forward;
+        const double Into=-(Forward|Rim.Normal);
+        if(Rim.IsValidBlockingHit()&&Fixture&&Fixture->Kind==FPart::Prop&&
+           FMath::Abs(Rim.Normal.Z)<.58&&Into>UE_KINDA_SMALL_NUMBER&&
+           (!Hit.bBlockingHit||(Rim.GetComponent()!=Hit.GetComponent()&&Rim.Distance<Hit.Distance))) {
+            Hit=Rim;
+            Stroke=-Rim.Normal*Into;
+        }
         if(Hit.bBlockingHit) {
             const auto* Stop=Parts.Find(Hit.GetComponent());
             const bool Rigid=!Hit.GetComponent()->IsSimulatingPhysics();
@@ -174,17 +190,25 @@ double FStreet::Heave(FCreature& G,V Direction)
             // or a fixture. Drive into the face and climb a low obstruction.
             if(Hit.ImpactNormal.Z<.58&&(!Stop||Stop->Kind!=FPart::Road)) {
                 if(Stop&&Stop->Kind==FPart::Loose&&Stop->Masonry()) Front=Hit;
-                else Impact(Hit,Forward*Tune.Dodge,.79f,G.PhysicalMass());
-                if(Rigid) G.Body->AddImpulse(Up*337.,NAME_None,true);
+                else if(Stop&&Stop->Kind==FPart::Prop) {
+                    // A fixed mount takes the one fracture share. Reserve
+                    // only normal work and don't strike it again as cargo.
+                    const double Reserve=Tune.Heave*FMath::Sqrt(RamPace*RamPace-AfterContact*AfterContact);
+                    const V Drive=Stroke*FMath::Min(double(Tune.Dodge),Reserve);
+                    StruckMount=Hit.GetComponent();
+                    Loaded=true;
+                    Closing=Drive.Size()/Reserve;
+                    Impact(Hit,Drive,.79f*Drive.SizeSquared()/FMath::Square(Tune.Dodge),G.PhysicalMass());
+                    if(&G==&Player) {Passage={};FeelAgain=Time;}
+                } else Impact(Hit,Forward*Tune.Dodge,.79f,G.PhysicalMass());
+                if(Rigid&&Stroke==Forward) G.Body->AddImpulse(Up*337.,NAME_None,true);
             }
         }
     }
     // A broad lintel can bridge the passage even when the centre sweep
     // meets a carton or a shard. Find the face taking the shoulder load.
     // Crack that one member locally before distributing the remaining work.
-    bool Loaded=false;
-    double Closing=1.;
-    if(Ram) {
+    if(Ram&&!Loaded) {
         const V ShoulderAt=Root+(Direction+Up*.44)*Radius;
         const V Stroke=(ShoulderAt-Root).GetSafeNormal();
         double Best=0.;
@@ -284,7 +308,7 @@ double FStreet::Heave(FCreature& G,V Direction)
         Bear(M,Push,Contact);
     }
     for(auto& [M,Part]:Parts) {
-        if(Part.Kind!=FPart::Loose&&Part.Kind!=FPart::FallingSpan) continue;
+        if(M==StruckMount||(Part.Kind!=FPart::Loose&&Part.Kind!=FPart::FallingSpan)) continue;
         if(!M->IsSimulatingPhysics()||M->Bounds.GetBox().ComputeSquaredDistanceToPoint(Axis)>FMath::Square(Radius*1.86)) continue;
         V Contact;
         const double Distance=M->GetClosestPointOnCollision(Axis,Contact);

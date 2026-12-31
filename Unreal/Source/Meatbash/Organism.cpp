@@ -11108,9 +11108,13 @@ static bool BracedRise(const FCreature& G,V Speed)
 FHitResult StreetLens::StrikeHit(const FStreet& S)
 {
     const auto& P=S.Player;
-    const V From=P.StrokePoint(P.Charge,0.);
-    const double Radius=P.Radius()*FCreature::PadScale(P.Charge);
-    const auto Hit=PalmSweep(S,P,From,P.StrokePoint(P.Charge,1.),P.Charge,Radius,nullptr);
+    // Once the wrist leaves the shoulder the charge is spent. Follow
+    // the remaining pad sweep, even after the player turns to look away.
+    const bool Released=P.Charge<=0.f&&!P.Connected&&P.DrivingStroke();
+    const float Effort=Released?P.Power:P.Charge;
+    const V From=P.StrokePoint(Effort,Released?P.ExtensionAt(P.Swing):0.);
+    const double Radius=P.Radius()*FCreature::PadScale(Effort);
+    const auto Hit=PalmSweep(S,P,From,P.StrokePoint(Effort,1.),Effort,Radius,nullptr);
     if(P.Charge<=0.f||P.Strike.Z<=0.||S.Held||S.BurialClip>0.||S.Targeting()||!Hit.IsValidBlockingHit()) return Hit;
     auto Wall=[&](const FHitResult& Stop) {
         const auto* Block=S.Parts.Find(Stop.GetComponent());

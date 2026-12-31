@@ -4808,7 +4808,9 @@ void AStreetHUD::DrawHUD()
     // The automatic chase camera also keeps the combat lock when
     // traffic cuts across the view. Aim still belongs to the player.
     // The reticle and the charge prompt must report the same contact.
-    const FHitResult Stop=S.Player.Charge>0.f&&!S.Defeat&&(OrbitSight||S.BurialClip>0.)?
+    const auto Bearing=StreetLens::StrikeBearing(S);
+    const bool Releasing=S.Player.Charge<=0.f&&Bearing.IsSet();
+    const FHitResult Stop=Releasing||(S.Player.Charge>0.f&&!S.Defeat&&(OrbitSight||S.BurialClip>0.))?
         StreetLens::StrikeHit(S):FHitResult();
     bool Loaded=false;
     const FString Action=StreetLens::CrawlWindup(S,Stop,Loaded);
@@ -4858,17 +4860,15 @@ void AStreetHUD::DrawHUD()
         // Show the actual contact instead when the fist will stop short.
         if(StrikeSight&&(S.Player.Charge>0.f||S.Player.Swing>0.f)) {
             const double Power=S.Player.Charge>0.f?S.Player.Charge:S.Player.Power;
-            const auto* OwnerPC=S.Player.Charge>0.f?GetOwningPlayerController():nullptr;
+            const auto* OwnerPC=Stop.IsValidBlockingHit()?GetOwningPlayerController():nullptr;
             const auto* StrikeShot=OwnerPC&&OwnerPC->PlayerCameraManager?&OwnerPC->PlayerCameraManager->GetCameraCacheView():nullptr;
             if(const auto At=StreetLens::StrikePoint(S,Stop,Loaded,StrikeShot)) {
                 const V Mark=Project(*At);
                 if(Mark.Z>0.) Sight(Mark.X,Mark.Y,12.-4.*Power,FLinearColor(1.f,.46f,.19f));
-            } else if(!Stop.bBlockingHit||S.BurialClip<=0.) {
-                if(const auto Axis=StreetLens::StrikeBearing(S)) {
-                    AimSight(*Axis,12.-4.*Power,PlayerInk);
-                    if(Grip.IsEmpty()&&StreetLens::GroundFirst(S,Stop))
-                        Label(W*.04,H-111*Scale,TEXT("FIST WILL HIT THE GROUND"),.98f,RackInk);
-                }
+            } else if(Bearing&&(!Stop.bBlockingHit||(!Releasing&&S.BurialClip<=0.))) {
+                AimSight(*Bearing,12.-4.*Power,PlayerInk);
+                if(Grip.IsEmpty()&&StreetLens::GroundFirst(S,Stop))
+                    Label(W*.04,H-111*Scale,TEXT("FIST WILL HIT THE GROUND"),.98f,RackInk);
             }
         }
     }

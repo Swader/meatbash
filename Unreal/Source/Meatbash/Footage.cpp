@@ -357,7 +357,7 @@ TOptional<FVector> StreetLens::StrikePoint(const FStreet& Street,const FHitResul
     // Test the actual hit first. A thin rail can mask just the centre.
     // An exposed lip must be on the same face within the charged sweep
     // and reachable directly from the stopped pad, never a nearby wall.
-    const double Radius=P.Radius()*P.PadScale(P.Charge);
+    const double Radius=P.Radius()*P.PadScale(P.Charge>0.f?P.Charge:P.Power);
     const V Across=(Up^N).GetSafeNormal(1.e-6,V::RightVector)*(Radius*.36);
     const V Rise=N^Across;
     for(V Offset:{V::ZeroVector,Rise,-Rise,Across,-Across}) {
@@ -366,8 +366,7 @@ TOptional<FVector> StreetLens::StrikePoint(const FStreet& Street,const FHitResul
         if(Clip.X<=Near||Clip.Y<.02||Clip.Y>.98||Clip.Z<.14||Clip.Z>.94) continue;
         const V Start=FMath::Lerp(Eye->Location,Target,Near/Clip.X);
         if(!Face(Start,Target)) continue;
-        if(!Offset.IsZero()&&(FMath::PointDistToSegmentSquared(Target,P.StrokePoint(P.Charge,0.),
-             P.StrokePoint(P.Charge,1.))>Radius*Radius||!Face(Hit.Location,Target))) continue;
+        if(!Offset.IsZero()&&(FMath::PointDistToSegmentSquared(Target,Hit.TraceStart,Hit.TraceEnd)>Radius*Radius||!Face(Hit.Location,Target))) continue;
         // Only one submitted-skin query after the camera, clip, world
         // and reach checks. A hidden patch never gets a through-body cue.
         if(SkinBlocker(P,Start,Target)) return {};

@@ -3948,7 +3948,7 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
     Valid&=CheckLimestone(true);
     // Two identical first-storey windows lose their last bearing at once.
     // A trace resolves only the near sill. No impact has paid to open a bed.
-    auto CheckBayFall=[&](bool WithPier) {
+    auto CheckBayFall=[&](bool WithPier,bool UnstruckAbove=false) {
         auto Room=PierRoom();
         ON_SCOPE_EXIT {
             TArray<UPrimitiveComponent*> Clear;
@@ -3967,7 +3967,7 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
         Bay.UV=FLinearColor(1.f/6.f,1.f/6.f,2.f/6.f,5.f/6.f);
         Bay.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
         TArray<FPart> Panes;
-        const auto FrameCells=Bay.WindowFrame(&Panes);
+        auto FrameCells=Bay.WindowFrame(&Panes);
         if(FrameCells.Num()!=4||Panes.Num()!=1) return false;
         double MasonryKg=0.;
         for(const auto& Cell:FrameCells) MasonryKg+=Cell.Kilograms();
@@ -3976,10 +3976,22 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
         Opposite.Center-=2.*Flat(Bay.Center-Tower.Center);
         auto* Control=Room->Add(Opposite);
         auto* Near=Room->Add(Bay);
+        const double SingleBayKg=MasonryKg;
+        // Only the lower sill takes a hit. The touching bay above has
+        // never been resolved, and the opposite face stays independent.
+        if(UnstruckAbove) {
+            FPart Crown=Bay;
+            Crown.Center+=Up*Bay.Size.Z;
+            Crown.UV.A=4.f/6.f;
+            const auto UpperFrame=Crown.WindowFrame(&Panes);
+            if(UpperFrame.Num()!=4||Panes.Num()!=2||!Room->Add(Crown)) return false;
+            for(const auto& Cell:UpperFrame) MasonryKg+=Cell.Kilograms();
+            FrameCells.Append(UpperFrame);
+        }
         const V Toe=At(-.5*Bay.Size.Y,440.);
         auto Touch=Room->Trace(Toe+Normal*80.,Toe-Normal*80.,0.f,Room->Player.Body);
         if(!Near||!Control||Touch.GetComponent()!=Near||!Room->ResolveBay(Touch,0.f)||
-           !PiersStanding(*Room,6)||!Room->Parts.Contains(Touch.GetComponent())||
+           !PiersStanding(*Room,6+int(UnstruckAbove))||!Room->Parts.Contains(Touch.GetComponent())||
            Room->Parts.FindChecked(Touch.GetComponent()).Finish!=TEXT("brick")) return false;
         // The column lies beyond the right end of the sill. No upright
         // remains at this elevation to retain either window.
@@ -3993,7 +4005,7 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
             LastPier=Room->Add(Column);
             if(!LastPier) return false;
         }
-        // Integrate the four original prisms independently of the cooked
+        // Integrate the original prisms independently of the cooked
         // body's pivot and inertia. The glass has its own motion.
         FFragmentMass FrameMass(FrameCells[0]);
         for(int i=1;i<FrameCells.Num();++i) FrameMass.Join(FFragmentMass(FrameCells[i]),FacingCourse);
@@ -4009,7 +4021,7 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
         for(int Pass=0;Pass<2;++Pass) {
             if(Pass) Room->FailureFront();
             const bool Whole=Room->Parts.Contains(Control)&&Control->IsSimulatingPhysics()&&
-                FMath::Abs(Control->GetMass()-MasonryKg)<.01;
+                FMath::Abs(Control->GetMass()-SingleBayKg)<.01;
             int Beds=0,Bodies=0,Glass=0; uint32 Cells=0;
             double MovingKg=0.,FixedKg=0.;
             for(const auto& [Body,Piece]:Room->Parts) {
@@ -4024,7 +4036,7 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
                 else FixedKg+=Piece.Kilograms();
                 const auto* FrameJoint=Room->BrickJoints.Find(Body);
                 if(!FrameJoint) continue;
-                SoundFrame&=FrameJoint->Fits(Piece)&&FrameJoint->Shape.Num()==4&&
+                SoundFrame&=FrameJoint->Fits(Piece)&&FrameJoint->Shape.Num()==FrameCells.Num()&&
                     Room->RubbleContact.Bonded&&Room->RubbleContact.Bonded!=Room->RubbleContact.Loose&&
                     Body->GetBodyInstance()->GetSimplePhysicalMaterial()==Room->RubbleContact.Bonded;
                 const V Omega=Body->GetPhysicsAngularVelocityInRadians(),Drift=Body->GetPhysicsLinearVelocity();
@@ -4045,14 +4057,18 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
             }
             UE_LOG(LogTemp,Display,TEXT("Bay fall %d control %d bodies %d moving %.2f fixed %.2f of %.2f kg beds %d mask %x glass %d"),
                 Pass,int(Whole),Bodies,MovingKg,FixedKg,MasonryKg,Beds,Cells,Glass);
-            SoundFrame&=Whole&&Glass==1&&Bodies==1&&Cells==15&&Beds==4&&FMath::Abs(MovingKg-MasonryKg)<.01;
+            if(UnstruckAbove) UE_LOG(LogTemp,Display,TEXT("Untouched crown pier %d pass %d moving %.3f of %.3f kg joints %d glass %d"),
+                int(WithPier),Pass,MovingKg,MasonryKg,Beds,Glass);
+            SoundFrame&=Whole&&Glass==Panes.Num()&&Bodies==1&&Cells==(UnstruckAbove?255u:15u)&&
+                Beds==(UnstruckAbove?9:4)&&FMath::Abs(MovingKg-MasonryKg)<.01;
         }
         return SoundFrame;
     };
     for(bool WithPier:{false,true}) Valid&=CheckBayFall(WithPier);
+    for(bool WithPier:{false,true}) Valid&=CheckBayFall(WithPier,true);
     // The corner post survives for one storey only. Its retained window
     // has either a full header or a 10 cm break below the next sill.
-    auto CheckBayArrest=[&](int Side,double Gap,TOptional<double> TopGap={},bool WithFloor=false) {
+    auto CheckBayArrest=[&](int Side,double Gap,TOptional<double> TopGap={},bool WithFloor=false,bool Unstruck=false) {
         auto Room=PierRoom();
         Room->Tune.BearingSlip=9.f;
         ON_SCOPE_EXIT {
@@ -4088,9 +4104,10 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
         const V Toe=Bed+Up*30.;
         auto Touch=Room->Trace(Toe+Normal*80.,Toe-Normal*80.,0.f,Room->Player.Body);
         if(!Upper||Cells.Num()!=4||Touch.GetComponent()!=Upper||!Room->ResolveBay(Touch,0.f)) return false;
-        // Two resolved windows over the same damaged corner. Cutting
-        // just the bed between them must change the first moving body.
+        // Two windows over the same damaged corner. Cutting just the
+        // bed between them must change the first moving body.
         UPrimitiveComponent* FloorPlate=nullptr;
+        UPrimitiveComponent* High=nullptr;
         if(WithFloor) {
             FPart Deck;
             Deck.Site=0;Deck.Kind=FPart::Floor;Deck.Finish=TEXT("cement");Deck.Angle=FacingCourse;
@@ -4104,15 +4121,16 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
             Bay.Center+=Up*Rise; Bay.UV.A=3.f/6.f;
             Bay.Outline[0].Y=Bay.Outline[1].Y=*TopGap/Rise;
             const auto Crown=Bay.WindowFrame();
-            auto* High=Room->Add(Bay);
+            High=Room->Add(Bay);
             auto Strike=Room->Trace(Toe+Up*Rise+Normal*80.,Toe+Up*Rise-Normal*80.,0.f,Room->Player.Body);
-            if(!High||Crown.Num()!=4||Strike.GetComponent()!=High||!Room->ResolveBay(Strike,0.f)) return false;
+            if(!High||Crown.Num()!=4||Strike.GetComponent()!=High||(!Unstruck&&!Room->ResolveBay(Strike,0.f))) return false;
             for(const auto& Cell:Cells) StackKg+=Cell.Kilograms();
             for(const auto& Cell:Crown) StackKg+=Cell.Kilograms();
             if(!Apart) Cells.Append(Crown);
         }
         Room->Collapse(0);
-        if(!PiersStanding(*Room,(TopGap.IsSet()?13:8)+int(WithFloor))||!Room->Parts.Contains(Lower)||
+        const int Above=TopGap.IsSet()?(Unstruck?1:5):0;
+        if(!PiersStanding(*Room,8+Above+int(WithFloor))||!Room->Parts.Contains(Lower)||
            Room->Parts.FindChecked(Lower).Kind!=FPart::Retained) return false;
         Room->FailureFront();
         if(!Room->Parts.Contains(Lower)||Lower->IsSimulatingPhysics()||Room->BrickJoints.Num()!=1) return false;
@@ -4144,6 +4162,23 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
             Launched=Speed<-.01&&FMath::Abs(Paid-Due)<.001*Due&&Body->GetPhysicsLinearVelocityAtPoint(Pivot).Size()<.01;
         }
         if(!Launched||!TopGap.IsSet()) return Launched;
+        if(Unstruck) {
+            // The plate meets the sill. The original, glazed third-storey
+            // bay stays on it while the four cells below turn as one.
+            const auto* HeldBay=Room->Parts.Find(High);
+            const auto GlazingHit=Room->Trace(Bay.Center+Normal*80.,Bay.Center-Normal*80.,0.f,Room->Player.Body);
+            const int PaneMask=Side>0?32:1;
+            if(!HeldBay||HeldBay->Kind!=FPart::Hanging||HeldBay->GlazedBays!=PaneMask||
+               HeldBay->UV!=Bay.UV||High->IsSimulatingPhysics()||GlazingHit.GetComponent()!=High||
+               !High->GetComponentLocation().Equals(Bay.Center,.001)||HeldBay->WindowSolids().Num()!=5) return false;
+            Room->FailureFront();
+            const auto* ReleasedBay=Room->Parts.Find(High);
+            const bool Intact=ReleasedBay&&ReleasedBay->Kind==FPart::FallingSpan&&ReleasedBay->GlazedBays==PaneMask&&
+                High->IsSimulatingPhysics()&&Room->Parts.Contains(FloorPlate)&&FloorPlate->IsSimulatingPhysics();
+            UE_LOG(LogTemp,Display,TEXT("Untouched crown seat side %d fixed glass %d released intact %d"),Side,PaneMask,int(Intact));
+            return Intact&&Room->BrickJoints.Num()==1&&Room->Parts.Contains(Lower)&&!Lower->IsSimulatingPhysics()&&
+                FMath::Abs(High->GetMass()+Frame.Kg-StackKg)<.01;
+        }
         Room->FailureFront();
         double MovingKg=0.;
         int Panes=0;
@@ -4164,6 +4199,7 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
     // An unbroken tie to the upstairs plate carries the upper jambs
     // until the plate itself comes down, even with no gap in the bed.
     for(int Side:{-1,1}) Valid&=CheckBayArrest(Side,10.,0.,true);
+    for(int Side:{-1,1}) Valid&=CheckBayArrest(Side,10.,0.,true,true);
     // Last island of a punched floor. A pier under the missing opposite
     // corner cannot turn the island. A surviving seat is on its underside.
     auto CheckDeckSlip=[&](int Side,float Slip) {
