@@ -779,6 +779,25 @@ bool CheckBearingResume(FStreet& Source)
         return Standing;
     };
     const bool OneWall=StaysUp(Deck);
+    // An opposite ground pier is 314 cm short of the upper plate.
+    // Only the upright from BuildFrame can close the load path.
+    {
+        FPart Pier;
+        Pier.Site=0; Pier.Kind=FPart::Pier; Pier.Finish=TEXT("cement");
+        Pier.Size=V(56.,56.,398.);
+        Pier.Center=Tower.Center+V(-611.,611.,199.);
+        auto* Foot=Rig->Add(Pier);
+        const bool Bare=StaysUp(Deck);
+        FPart Post;
+        Post.Site=0; Post.Kind=FPart::Post; Post.Finish=TEXT("oxidized");
+        Post.Size=V(27.,27.,Rise-26.);
+        Post.Center=Tower.Center+V(-611.,611.,410.+.5*Rise);
+        auto* Strut=Rig->Add(Post);
+        const bool Braced=StaysUp(Deck);
+        UE_LOG(LogTemp,Display,TEXT("Upper deck on one wall and opposite pier bare %d braced %d"),int(Bare),int(Braced));
+        Valid&=!Bare&&Braced;
+        Rig->Remove(Strut);Rig->Remove(Foot);
+    }
     Valid&=Rig->Parts.Num()==3;
     const bool NearBay=StaysUp(MiddleBay);
     FPart Opposed=MiddleBay;
@@ -1094,6 +1113,14 @@ bool CheckBearingResume(FStreet& Source)
                     Rig->Remove(Body);
             }
             for(auto* Slab:RimBodies) Rig->Remove(Slab);
+            // Filling the central hole cannot close a 49 cm air gap
+            // under the jamb at the far edge of the same slab.
+            RimBodies.Reset();
+            RimBodies.Add(Rig->Add(Deck));
+            const bool FullSill=Seated(*Sill),FullJamb=Seated(*SideOnly);
+            UE_LOG(LogTemp,Display,TEXT("Whole deck gap %.2f sill %d jamb %d"),Air,int(FullSill),int(FullJamb));
+            Valid&=FullSill&&!FullJamb;
+            Rig->Remove(RimBodies[0]);
             Rig->Remove(Support);
             Rig->FailureFront();
         }
@@ -1111,7 +1138,64 @@ bool CheckBearingResume(FStreet& Source)
         };
         auto* ThirdSeat=ReleaseSeat(EgressBay(3,0));
         const FPart Adjacent=EgressBay(3,1),Opening=EgressBay(4,1);
-        const auto Strips=Opening.WindowFrame(nullptr);
+        // No slab or return. The lower bay carries the bay directly
+        // above it but cannot bridge a missing bay on the top storey.
+        {
+            const FPart Crown=EgressBay(3,2),Isolated=EgressBay(5,2);
+            V Point=Crown.Center;
+            const double Width=FPart::SharedCut(Adjacent,Crown,0.,Point);
+            const double BayGap=V::Dist2D(Crown.Center,Isolated.Center)-.5*(Crown.Size.Y+Isolated.Size.Y);
+            auto* Base=Rig->Add(Adjacent);
+            auto* Top=Rig->Add(Crown);
+            auto* Far=Rig->Add(Isolated);
+            Rig->Failing.Add(0);
+            Rig->FailureFront();
+            Rig->FailureFront();
+            auto Seated=[&](UPrimitiveComponent* Body) {
+                return Rig->Parts.FindChecked(Body).Kind==FPart::Hanging&&!Body->IsSimulatingPhysics();
+            };
+            const bool Free=Rig->Parts.FindChecked(Far).Kind==FPart::FallingSpan&&Far->IsSimulatingPhysics();
+            UE_LOG(LogTemp,Display,TEXT("Upper bay bed %.2f gap %.2f base %d top %d isolated fell %d"),
+                Width,BayGap,int(Seated(Base)),int(Seated(Top)),int(Free));
+            Valid&=Width>278.&&BayGap>278.&&Seated(Base)&&Seated(Top)&&Free;
+            Rig->Remove(Far);Rig->Remove(Top);Rig->Remove(Base);
+            Rig->FailureFront();
+            Valid&=Rig->Failing.IsEmpty();
+        }
+        TArray<FPart> OpeningPanes;
+        const auto Strips=Opening.WindowFrame(&OpeningPanes);
+        // The pane rests on the surviving side jamb. A ladder aligned
+        // only with that glass cannot keep its bolts in the building.
+        const auto* LadderJamb=Strips.FindByPredicate([&](const FPart& Cell) {
+            return Egress.UnrotateVector(Cell.Center-Opening.Center).Y<-.1*Opening.Size.Y;
+        });
+        if(!LadderJamb||OpeningPanes.Num()!=1) return false;
+        for(bool OnGlass:{false,true}) {
+            FPart SideCell=*LadderJamb,SheetCell=OpeningPanes[0];
+            SideCell.Kind=SheetCell.Kind=FPart::Hanging;
+            SheetCell.GlazedBays=0;
+            auto* PierBay=Rig->Add(Adjacent);
+            auto* JambBody=Rig->Add(SideCell);
+            auto* SheetBody=Rig->Add(SheetCell);
+            FPart Rungs;
+            Rungs.Site=0;Rungs.Kind=FPart::Prop;Rungs.Finish=TEXT("EscapeLadder");
+            Rungs.Angle=Egress;Rungs.Size=V(66.,8.4,311.);
+            Rungs.Center=Opening.Center+Egress.Vector()*88.;
+            if(!OnGlass) Rungs.Center+=Flat(SideCell.Center-Opening.Center);
+            auto* Ladder=Rig->Add(Rungs);
+            Rig->Failing.Add(0);
+            Rig->FailureFront();
+            const bool Attached=Rig->Parts.FindChecked(Ladder).Kind==FPart::Prop&&!Ladder->IsSimulatingPhysics();
+            const bool Dropped=Rig->Parts.FindChecked(Ladder).Kind==FPart::Loose&&Ladder->IsSimulatingPhysics();
+            const bool Held=Rig->Parts.FindChecked(JambBody).Kind==FPart::Hanging&&!JambBody->IsSimulatingPhysics()&&
+                Rig->Parts.FindChecked(SheetBody).Kind==FPart::Hanging&&!SheetBody->IsSimulatingPhysics();
+            UE_LOG(LogTemp,Display,TEXT("Ladder glass %d jamb and glass held %d mounted %d detached %d"),
+                int(OnGlass),int(Held),int(Attached),int(Dropped));
+            Valid&=Held&&(OnGlass?Dropped:Attached);
+            Rig->Remove(Ladder);Rig->Remove(SheetBody);Rig->Remove(JambBody);Rig->Remove(PierBay);
+            Rig->FailureFront();
+            Valid&=Rig->Failing.IsEmpty();
+        }
         FPart Grate;
         Grate.Site=0;Grate.Kind=FPart::Prop;Grate.Finish=TEXT("EscapeLanding");
         Grate.Angle=Egress;Grate.Size=V(130.,474.,164.);
@@ -1162,6 +1246,67 @@ bool CheckBearingResume(FStreet& Source)
         }
         Rig->Remove(ThirdSeat);
         Rig->Remove(Second);Rig->Remove(First);
+        Valid&=Rig->Parts.IsEmpty()&&Rig->Failing.IsEmpty();
+        // Shape zero can come from either storey. The upper head carries
+        // the next slab until the actual assembly slides off its seat.
+        auto RaiseBay=[&](FPart Bay) {
+            Bay.Center+=Up*Rise;
+            Bay.UV.A-=Bay.UV.G;
+            return Bay;
+        };
+        auto* HighA=ReleaseSeat(RaiseBay(A));
+        auto* HighB=ReleaseSeat(RaiseBay(B));
+        FPart AbovePlate=Deck;
+        AbovePlate.Center+=Up*Rise;
+        const auto Crown=RaiseBay(C).WindowFrame();
+        if(Crown.Num()!=4) return false;
+        for(bool HighRoot:{false,true}) for(double Slide:{0.,56.}) {
+            auto TowerCells=HighRoot?Crown:FrameCells;
+            TowerCells.Append(HighRoot?FrameCells:Crown);
+            FStreet::FBrickJoint TowerBed;
+            TowerBed.Seat=FTransform(TowerCells[0].Angle,TowerCells[0].Center);
+            double Kg=0.;
+            for(int i=0;i<TowerCells.Num();++i) {
+                Kg+=TowerCells[i].Kilograms();
+                if(!i) continue;
+                auto& Link=TowerBed.Links.AddDefaulted_GetRef();
+                Link.Other=TowerCells[i];
+                const V D=TowerBed.Seat.InverseTransformPosition(TowerCells[i].Center);
+                Link.Offset=FVector2D(D.Y,D.Z);
+                V At=TowerCells[i].Center;
+                for(int j=0;j<i;++j) if(FPart::SharedCut(TowerCells[i],TowerCells[j],0.,At)>.001)
+                    Link.Beds.Add({j,.125f});
+            }
+            auto* Pair=Rig->Add(TowerCells[0],V::ZeroVector,V::ZeroVector,nullptr,nullptr,nullptr,&TowerBed);
+            if(!Pair) return false;
+            const V Position=TowerCells[0].Center+TowerCells[0].Angle.Vector()*Slide;
+            Pair->SetWorldLocation(Position,false,nullptr,ETeleportType::TeleportPhysics);
+            const bool Live=StaysUp(AbovePlate);
+            FRecord Saved{Rig->Parts.FindChecked(Pair),FBodyState(Pair)};
+            Saved.Joint=Rig->BrickJoints.FindChecked(Pair);
+            TArray<uint8> Bytes;
+            FMemoryWriter Out(Bytes);
+            Saved.Header(Out,CheckpointVersion);
+            if(Out.IsError()||!Saved.MasonryFields(Out,CheckpointVersion)||Out.IsError()) return false;
+            Rig->Remove(Pair);
+            FMemoryReader In(Bytes);
+            FRecord Loaded;
+            Loaded.Header(In,CheckpointVersion);
+            if(In.IsError()||!Loaded.MasonryFields(In,CheckpointVersion)||!In.AtEnd()||In.IsError()) return false;
+            Pair=Loaded.Spawn(*Rig);
+            if(!Pair||!Rig->BrickJoints.Contains(Pair)) return false;
+            const auto& Rebound=Rig->BrickJoints.FindChecked(Pair);
+            int Beds=0;
+            for(const auto& Link:Rebound.Links) for(const auto& Seam:Link.Beds) Beds+=Seam.Wear==.125f;
+            Valid&=Beds==9&&Rebound.Shape.Num()==8&&Rebound.Seat.Equals(TowerBed.Seat,.001)&&
+                FMath::Abs(Pair->GetMass()-Kg)<.01&&Pair->GetComponentLocation().Equals(Position,.01);
+            const bool Restored=StaysUp(AbovePlate);
+            UE_LOG(LogTemp,Display,TEXT("Stack seat high root %d slide %.1f beds %d live %d restored %d"),
+                int(HighRoot),Slide,Beds,int(Live),int(Restored));
+            Valid&=Live==(Slide==0.)&&Restored==Live;
+            Rig->Remove(Pair);
+        }
+        Rig->Remove(HighB);Rig->Remove(HighA);
         Valid&=Rig->Parts.IsEmpty()&&Rig->Failing.IsEmpty();
     }
     if(Ring) {

@@ -721,12 +721,14 @@ struct FCreature
     V Recoil=V::ZeroVector,RecoilRate=V::ZeroVector,LastSpeed=V::ZeroVector;
     V CompressionAxis=V::ForwardVector,ContactPatch=V::ZeroVector;
     FTissue Tissue;
-    TArray<V> Normals,FaceNormals;
-    struct FSkinGrain {
+    TArray<V> Normals;
+    // The vertex fan gathers all three values at the same face index.
+    struct FSkinFace {
+        V Normal;
         FVector3f Axis;
         float Area2;
     };
-    TArray<FSkinGrain> FaceGrain;
+    TArray<FSkinFace> FaceFrames;
     TArray<FVector2D> SkinDraw;
     TArray<FProcMeshTangent> Tangents;
     TArray<float> Indent,RecoveryRate;
@@ -1054,6 +1056,9 @@ struct FPart
     TArray<FVector2D> Outline;
     double Area() const;
     bool GroundGirder() const {return Kind==Floor&&Finish==TEXT("iron");}
+    bool LooseBeam() const {
+        return Kind==Loose&&Finish==TEXT("iron")&&BulkDensity>0.&&Outline.IsEmpty()&&!RoundShaft();
+    }
     bool AttachedSpan() const {return Kind==Hanging||Kind==Retained||GroundGirder();}
     bool Deck() const {
         return Finish==TEXT("cement")&&((Size.Z<30&&Size.X>1600.)||

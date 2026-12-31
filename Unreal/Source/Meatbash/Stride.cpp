@@ -2098,8 +2098,8 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
             const bool Unpaid=Pass==0&&MovingPart&&!Cable&&Piece&&
                 !(MovingPart->ShaftPaid&Street.ShaftShare(*this))&&Hit.Surface!=Street.Held&&Hit.Surface!=Grip.Get();
             const bool IncomingRail=Unpaid&&Wire&&Piece->Kind==FPart::Loose;
-            const bool LightPane=Unpaid&&Piece->Glazing()&&Piece->CanNudge(Hit.Surface,PhysicalMass());
-            const bool IncomingStroke=Unpaid&&(Piece->LooseCut()||LightPane)&&
+            const bool LightPiece=Unpaid&&(Piece->Glazing()||Piece->Product())&&Piece->CanNudge(Hit.Surface,PhysicalMass());
+            const bool IncomingStroke=Unpaid&&(Piece->LooseCut()||LightPiece)&&
                 !Plants.ContainsByPredicate([&](const auto& Seat){return Seat.Floor.Get()==Hit.Surface;});
             Receivers.Visit(Hit,*Rigid,[&](const auto& Hull,const FTransform& Frame,const FBox& Box,const FLimbMotion* TravelPose) {
                 // The first touch often happens before the line starts
@@ -2476,11 +2476,11 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                             Rounding=TravelPose->LiftedLip(Box,A,B,Draw,Wall,CornerPush,Knots);
                         const V Out=Frame.TransformVectorNoScale(Wall.Normal);
                         if(IncomingRail&&Shaft&&!Pierced) SkinBlow.Measure(*Shaft,Hull,Faces.GetData()+t,Start,Unloaded,Out);
-                        if(IncomingStroke&&LightPane&&!Pierced&&SkinBlow.Advance==0.) {
-                            // A shard can pass between the three corner rays. Find
+                        if(IncomingStroke&&LightPiece&&!Pierced&&SkinBlow.Advance==0.) {
+                            // A small object can pass between the three corner rays. Find
                             // the nearest point of the old triangle, then cast that
                             // same material point on its original unloaded stroke.
-                            // Proximity alone cannot drive a loose pane.
+                            // Proximity alone cannot drive loose debris.
                             V Near,W;
                             if(ProbeTriangle(Hull,A[0],A[1],A[2],Near,-DBL_MAX)<-.001&&
                                FMath::ComputeBarycentricTri(Near,A[0],A[1],A[2],W,1.e-16)&&W.GetMin()>=0.) {

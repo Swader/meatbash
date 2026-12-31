@@ -786,7 +786,8 @@ bool FStreet::NarrowOpening(const FCreature& G,V Heading) const
     const auto Stop=Trace(Upright,Upright+Ray*(1.35*Full),.95*Full,G.Body,Held);
     if(!Stop.bBlockingHit||Stop.bStartPenetrating||(Stop.ImpactNormal|Ray)>-.17) return false;
     const auto* Block=Parts.Find(Stop.GetComponent());
-    if(!Block||Block->Kind!=FPart::Loose||Block->ContactMass<.39*G.PhysicalMass()) return false;
+    if(!Block||(Block->Kind!=FPart::Loose&&Block->Kind!=FPart::FallingSpan)||
+       Block->ContactMass<.39*G.PhysicalMass()) return false;
     const auto Floor=Trace(Root,Root-Up*(R+.23*Full),.16*R,G.Body,Held);
     if(!Floor.bBlockingHit||Floor.bStartPenetrating||Floor.ImpactNormal.Z<.61) return false;
     const double Slim=.41*Full;

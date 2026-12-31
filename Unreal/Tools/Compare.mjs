@@ -4,6 +4,10 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Editor 2577 • In the market","Windows2553/FailedEscape",12,"Living2577/FailedEscape",12,18.9,"Watch the relation of the creature to the shelves. The earlier pile stretches the skin but lets the creature reach the street. On the right the player is down to 8 kg and remains in the shop. Both attempts failed review."],
+["Editor 2576 • Loss of the bearing","Living2576/RoadStill",0.05,"Living2576/RoadLeft",0.05,4.9,"Isolated rig above the city. Both surrounds start at 10.01 t. The jointed surround on the left stays upright. On the right it turns as one, hits the road and stays almost flat."],
+["Editor 2576 • One end catches","Living2576/RoadLeft",1.8,"Living2576/RoadCorner",1.8,3.15,"On the right the return catches one end at 2.5 s. The other end strikes the road around 2.63 s. The centre drops out as the outer strips keep turning. The test road has no subgrade."],
+["Editor 2576 • Still too regular","Niel2137926399197376645",10.9,"Living2576/RoadCorner",1.65,3.28,"Compare what becomes of the corners at first impact. The rig on the right now has two separate arrests, but leaves long straight members. The footage at left has finer fracture and more shedding."],
 ["Editor 2568 • The central pier","Living2560/WindowDrop",3.9,"Living2568/WindowDrop",3.9,5.75,"Follow the brick pier between the windows through the start of the fall. The central joint stays closed on the right. The vertical seams still show too early."],
 ["Editor 2568 • Escape under the slab","Living2560/WindowDrop",11.88,"Living2568/WindowDrop",11.88,4.52,"The falls differ. On the right a strip of tissue stretches across the concrete at 12.38 s. The torso flattens under the next slab at 15 s. Both shots are diagnostic."],
 ["Editor 2561 • The rising strike","Windows2553/LostShoulder",5.86,"Living2561/Masonry",5.86,3.04,"The leap on the right reaches the window at 7.67 s. Follow the rear legs during the catch on the sill and the descent past the coach. These are separate runs."],

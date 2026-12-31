@@ -446,38 +446,47 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
                 Contacts.Add({Self,Contact,V::ZeroVector,0.,Work});
             }
         } else if(Rubble&&Part->Packed()&&!Launched) {
-            struct FPackStep {double Time;V Positive=V::ZeroVector,Negative=V::ZeroVector;};
-            TArray<FPackStep,TInlineAllocator<5>> Bearings;
-            const auto Orientation=Self->GetComponentQuat();
-            double Peak=0.;
+            double Peak=0.,TotalPush=0.;
             V Direction=Up;
             for(const auto& Pair:Pairs) {
                 const auto& Point=Data[Pair.Point];
-                const V Normal=Pair.Reverse?-Point.Normal:Point.Normal;
                 const double Push=Pair.Impulse.Size();
-                if(Pairs.Num()>1&&Push>0.&&Point.PenetrationDepth<=0.) {
+                if(Push>0.&&Point.PenetrationDepth<=0.) TotalPush+=Push;
+                const V Relative=V(Point.Velocity1-Point.DeltaVelocity1)-V(Point.Velocity2-Point.DeltaVelocity2);
+                const double Closing=FMath::Max(.0,-(Relative|V(Point.Normal)));
+                const double Work=.00005*FMath::Min(Push,Closing*Part->ContactMass)*Closing;
+                if(Work>Peak) {Peak=Work;Direction=Pair.Reverse?-Point.Normal:Point.Normal;}
+            }
+            // Opposing pressure on any axis can use at most half the
+            // summed impulse. Grant all of it on the longest side before
+            // ruling out a crease. Direct impacts above are independent.
+            const double Scale=.0001*.62/FMath::Max(.001,double(World->GetDeltaSeconds()));
+            const double Limit=Part->CrushWork(Tune);
+            if(Pairs.Num()>1&&TotalPush*Part->Size.GetMax()*Scale>=Limit) {
+                struct FPackStep {double Time;V Positive=V::ZeroVector,Negative=V::ZeroVector;};
+                TArray<FPackStep,TInlineAllocator<5>> Bearings;
+                const auto Orientation=Self->GetComponentQuat();
+                for(const auto& Pair:Pairs) {
+                    const auto& Point=Data[Pair.Point];
+                    const double Push=Pair.Impulse.Size();
+                    if(!(Push>0.&&Point.PenetrationDepth<=0.)) continue;
                     auto* Seat=Bearings.FindByPredicate([&](const FPackStep& S){return S.Time==Point.SolverTime;});
                     if(!Seat) Seat=&Bearings.Add_GetRef(FPackStep{Point.SolverTime});
+                    const V Normal=Pair.Reverse?-Point.Normal:Point.Normal;
                     const V Load=Orientation.UnrotateVector(Normal)*Push;
                     Seat->Positive+=Load.ComponentMax(V::ZeroVector);
                     Seat->Negative-=Load.ComponentMin(V::ZeroVector);
                 }
-                const V Relative=V(Point.Velocity1-Point.DeltaVelocity1)-V(Point.Velocity2-Point.DeltaVelocity2);
-                const double Closing=FMath::Max(.0,-(Relative|V(Point.Normal)));
-                const double Work=.00005*FMath::Min(Push,Closing*Part->ContactMass)*Closing;
-                if(Work>Peak) {Peak=Work;Direction=Normal;}
+                // A rebound cannot back a later hit.
+                V Opposed=V::ZeroVector;
+                for(const auto& Seat:Bearings) Opposed+=Seat.Positive.ComponentMin(Seat.Negative);
+                const V Compression=Opposed*Part->Size*Scale;
+                for(int i=0;i<3;i++) if(Compression[i]>Peak) {
+                    Peak=Compression[i];
+                    Direction=Orientation.RotateVector(i==0?V::ForwardVector:i==1?V::RightVector:Up);
+                }
             }
-            // Average only pressure supported on both sides at the
-            // same instant. An earlier rebound cannot back a later hit.
-            V Opposed=V::ZeroVector;
-            for(const auto& Seat:Bearings) Opposed+=Seat.Positive.ComponentMin(Seat.Negative);
-            const V Compression=Opposed*Part->Size*
-                (.0001*.62/FMath::Max(.001,double(World->GetDeltaSeconds())));
-            for(int i=0;i<3;i++) if(Compression[i]>Peak) {
-                Peak=Compression[i];
-                Direction=Orientation.RotateVector(i==0?V::ForwardVector:i==1?V::RightVector:Up);
-            }
-            if(Peak>=Part->CrushWork(Tune)) {
+            if(Peak>=Limit) {
                 FHitResult Contact;
                 Contact.ImpactNormal=Direction;
                 Contacts.Add({Self,Contact,V::ZeroVector,0.,Peak});
@@ -610,7 +619,8 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
                  (FMath::Abs(Normal.Z)<.46&&(Other||Buildings.Contains(Victim))&&!Victim->IsSimulatingPhysics()));
             const bool ThrownSide=Core==&Rival&&Counter.CanLand(Time)&&FMath::Abs(Normal.Z)<=.5&&
                 (Other||Buildings.Contains(Victim)||Coachwork.Contains(Victim));
-            const bool Leverage=IntoWall||ThrownSide||Living||HumanLimb||Flexible||Shelf||Fabric||Vehicle||Victim==StockLenses||
+            const bool Landing=Core&&Normal.Z>=.51;
+            const bool Leverage=Landing||IntoWall||ThrownSide||Living||HumanLimb||Flexible||Shelf||Fabric||Vehicle||Victim==StockLenses||
                 ((Core||Rubble)&&Other&&Other->AttachedSpan())||
                 (Other&&Other->Kind==FPart::Prop&&Other->Finish==TEXT("register"))||
                 (Part&&(Rubble||Part->Kind==FPart::FallingSpan)&&Part->HasWindows());
@@ -658,7 +668,8 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
                     // The handoff subtracts the actual walk step once.
                     const V Incoming=(Pair.Reverse?Prior2:Prior1)+(Spin^(V(Point.Location)-Self->GetCenterOfMass()));
                     Approach=FMath::Clamp(-(Incoming|Normal),0.,MaxApproach);
-                } else if(Leverage||DeckLanding||Walker) Approach=FMath::Min(Closing,MaxApproach);
+                } else if(Landing) Approach=Closing;
+                else if(Leverage||DeckLanding||Walker) Approach=FMath::Min(Closing,MaxApproach);
                 // A loose panel wedged against retained masonry can carry
                 // the same sustained load as one resting on pavement.
                 const bool FixedBearing=Flexible&&!Supported&&!Launched&&!LooseGlass&&

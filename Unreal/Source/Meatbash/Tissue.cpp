@@ -3877,14 +3877,13 @@ void FCreature::PublishSkin(const FScan& D)
     // highlight by 180 degrees as a loaded fold turned past vertical.
     const bool Open=Tendon->IsVisible();
     const auto& Faces=Open?D.Extended:D.Index;
-    FaceNormals.SetNumUninitialized(Faces.Num()/3);
-    FaceGrain.SetNumUninitialized(FaceNormals.Num());
-    ParallelFor(TEXT("MantleAreas"),FaceNormals.Num(),2048,[&](int i) {
+    FaceFrames.SetNumUninitialized(Faces.Num()/3);
+    ParallelFor(TEXT("MantleAreas"),FaceFrames.Num(),2048,[&](int i) {
         const int a=Faces[i*3],b=Faces[i*3+1],c=Faces[i*3+2];
         const V B=Pose[b]-Pose[a],C=Pose[c]-Pose[a];
-        FaceNormals[i]=C^B;
+        const V Normal=C^B;
         const auto Slope=D.GrainSlope[i];
-        FaceGrain[i]={FVector3f((B*Slope.X+C*Slope.Y).GetSafeNormal()),float(FaceNormals[i].Size())};
+        FaceFrames[i]={Normal,FVector3f((B*Slope.X+C*Slope.Y).GetSafeNormal()),float(Normal.Size())};
     });
     Normals.SetNumUninitialized(Pose.Num());
     Tangents.SetNumUninitialized(Pose.Num());
@@ -3896,14 +3895,15 @@ void FCreature::PublishSkin(const FScan& D)
         const bool Split=D.NextCopy[i]!=i;
         for(int j=Range.X;j<Range.Y;j++) {
             const int Face=D.Adjacent[j];
-            if(Face>=FaceNormals.Num()) break;
-            N+=FaceNormals[Face];
-            Area+=FaceGrain[Face].Area2;
+            if(Face>=FaceFrames.Num()) break;
+            const auto& Frame=FaceFrames[Face];
+            N+=Frame.Normal;
+            Area+=Frame.Area2;
             Rest+=D.RestArea2[Face];
             // A welded seam shares a normal. Its two atlas islands
             // can still run in entirely different directions.
             if(!Split||Faces[3*Face]==i||Faces[3*Face+1]==i||Faces[3*Face+2]==i)
-                Along+=V(FaceGrain[Face].Axis);
+                Along+=V(Frame.Axis);
         }
         // With the same amount of tissue, thickness falls as area grows.
         // Sum the unsigned triangle areas on both sides of a UV seam.
@@ -3916,14 +3916,14 @@ void FCreature::PublishSkin(const FScan& D)
         if(N.SizeSquared()<1.e-12) {
             for(int j=Range.X;j<Range.Y;j++) {
                 const int Face=D.Adjacent[j];
-                if(Face>=FaceNormals.Num()) break;
+                if(Face>=FaceFrames.Num()) break;
                 for(int c=0;c<3;c++) {
                     const auto Other=D.Fan[Faces[3*Face+c]];
                     if(Other.X==Range.X) continue;
                     for(int k=Other.X;k<Other.Y;k++) {
                         const int Nearby=D.Adjacent[k];
-                        if(Nearby>=FaceNormals.Num()) break;
-                        N+=FaceNormals[Nearby];
+                        if(Nearby>=FaceFrames.Num()) break;
+                        N+=FaceFrames[Nearby].Normal;
                     }
                 }
             }
@@ -3931,7 +3931,7 @@ void FCreature::PublishSkin(const FScan& D)
         Normals[i]=N.GetSafeNormal(1.e-24,D.N[i]);
         Tangents[i]=D.Tangents[i];
         V Axis=V::VectorPlaneProject(Along,Normals[i]);
-        if(!Axis.Normalize()&&Range.X<Range.Y&&D.Adjacent[Range.X]<FaceNormals.Num()) {
+        if(!Axis.Normalize()&&Range.X<Range.Y&&D.Adjacent[Range.X]<FaceFrames.Num()) {
             const int First=3*D.Adjacent[Range.X];
             const V Edge=Pose[Faces[First+1]]-Pose[Faces[First]];
             Axis=V::VectorPlaneProject(Edge,Normals[i]).GetSafeNormal();

@@ -5322,7 +5322,7 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             if(Hit.Blocked>0.&&Piece&&Piece->FabricCanopy()) if(auto* Sheet=Street.CanvasMotion.Find(Loose))
                 Sheet->PressAt(Hit.LocalTouch,Loose->GetComponentTransform().GetUnitAxis(EAxis::Z),
                     Piece->Size.Z,Into,(Pressure|Into)*Dt);
-            if(Piece&&(Piece->RoundShaft()||Piece->LooseCut()||Piece->Glazing())&&!Pressure.IsZero())
+            if(Piece&&(Piece->RoundShaft()||Piece->LooseCut()||Piece->Glazing()||Piece->Product())&&!Pressure.IsZero())
                 if(auto* PoseAt=Street.RigidReceivers.Find(Loose)) PoseAt->ShaftPaid|=Street.ShaftShare(G);
             if(Joint) G.Body->AddForceAtLocation(-Pressure,Hit.Contact);
             else G.Body->AddForce(-Pressure);
@@ -11381,7 +11381,8 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
         Wall->Kind==FPart::Loose&&Wall->Masonry()&&!Wall->HasWindows()&&Wall->Outline.Num()>=3;
     const bool Attached=Wall&&Wall->AttachedSpan();
     const bool Falling=Wall&&Wall->Kind==FPart::FallingSpan;
-    const bool MovingFace=Falling||(Wall&&Wall->Kind==FPart::Loose&&H.GetComponent()!=Held&&
+    const bool LooseBeam=Wall&&H.GetComponent()!=Held&&Wall->LooseBeam();
+    const bool MovingFace=Falling||LooseBeam||(Wall&&Wall->Kind==FPart::Loose&&H.GetComponent()!=Held&&
         BrickJoints.Contains(H.GetComponent()));
     V Transfer=Kick;
     if(BracedPlate||MovingFace||Attached) {
@@ -11583,7 +11584,7 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
         double Effort=(.22+.92*G.Power+Momentum*.00044)*Tune.Strike;
         // Transfer already contains only the normal stroke. Charge the
         // bearing the same fraction of work that reached the steel.
-        if(Wall&&Wall->GroundGirder()&&Transfer.SizeSquared()<Kick.SizeSquared())
+        if((LooseBeam||(Wall&&Wall->GroundGirder()))&&Transfer.SizeSquared()<Kick.SizeSquared())
             Effort*=Transfer.SizeSquared()/Kick.SizeSquared();
         if(!PointHit||!Transfer.IsZero()) Impact(H,Transfer,Effort,
             Fastened||Prey||Chassis||PointHit||Attached||(WallHit&&Wall->Glazing())?Hand:G.PhysicalMass(),Prey||BracedPlate||JointHit?G.Body:nullptr);

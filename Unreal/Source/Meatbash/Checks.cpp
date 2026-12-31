@@ -37327,6 +37327,56 @@ void FStreet::Verify(bool Write)
             UE_LOG(LogTemp,Display,TEXT("Unopened awning site %d active %d"),FarSite,PoweredBanks);
             Require(PoweredBanks==2,TEXT("The dimmer keeps both banks available before a distant shop opens its trays"));
         }
+        // Approach the edge of an OpenBuilding deck. The shoulder
+        // meets the leading face before any part of it is overhead.
+        {
+            auto SlotRig=MakeUnique<FStreet>(Pawn);
+            SlotRig->Materials=Materials;
+            SlotRig->Tune=Tune;
+            SlotRig->RubbleContact=RubbleContact;
+            SlotRig->Mucus=Mucus;
+            SlotRig->FleshContact=FleshContact;
+            SlotRig->Invasion=Invasion;
+            auto& Crawler=SlotRig->Player;
+            const double EntryR=Crawler.FreeRadius();
+            const V EntryBase(0.,0.,32100.),EntryStart=EntryBase+Up*EntryR,EntryAxis=V::ForwardVector;
+            auto* EntryBed=PrepareShape(TEXT("Cube"),TEXT("cement"),EntryBase-Up*10.,V(8.*EntryR,8.*EntryR,20.),Rot::ZeroRotator);
+            Solid(EntryBed,false);
+            Crawler.Body=Component<USphereComponent>();
+            Crawler.Body->SetSphereRadius(EntryR);
+            Crawler.Body->SetWorldLocation(EntryStart);
+            Solid(Crawler.Body,true,Crawler.PhysicalMass());
+            FPart EntrySlab;
+            EntrySlab.Site=SlotRig->Sites.AddDefaulted();
+            SlotRig->Sites[EntrySlab.Site].Center=EntryBase;
+            SlotRig->Sites[EntrySlab.Site].Size=V(1760.,1760.,1350.);
+            EntrySlab.Kind=FPart::Floor; EntrySlab.Finish=TEXT("cement"); EntrySlab.Size=V(1668.,1668.,23.);
+            EntrySlab.Center=EntryBase+EntryAxis*(.5*EntrySlab.Size.X+1.465*EntryR)+Up*(1.12*EntryR+.5*EntrySlab.Size.Z);
+            auto* EntryDeck=SlotRig->Add(EntrySlab);
+            const bool FixedDeck=EntrySlab.Deck()&&!EntryDeck->IsSimulatingPhysics()&&!SlotRig->NarrowOpening(Crawler,EntryAxis);
+            SlotRig->LoseBearing(EntryDeck,{});
+            const bool ReleasedDeck=EntryDeck->IsSimulatingPhysics()&&SlotRig->Parts.FindChecked(EntryDeck).Kind==FPart::FallingSpan;
+            EntryDeck->SetWorldLocation(EntryBase+Up*(2.08*EntryR+.5*EntrySlab.Size.Z),false,nullptr,ETeleportType::TeleportPhysics);
+            const bool RoofLoad=SlotRig->Overburden(Crawler);
+            EntryDeck->SetWorldLocation(EntrySlab.Center-Up*(.36*EntryR),false,nullptr,ETeleportType::TeleportPhysics);
+            const bool TooLow=SlotRig->NarrowOpening(Crawler,EntryAxis);
+            EntryDeck->SetWorldLocation(EntrySlab.Center,false,nullptr,ETeleportType::TeleportPhysics);
+            const bool Unpinned=!SlotRig->Overburden(Crawler)&&!SlotRig->NarrowOpening(Crawler,-EntryAxis);
+            FInputFrame CrawlKeys;
+            CrawlKeys.Feed=true;
+            SlotRig->Move(Crawler,CrawlKeys,1.f/24);
+            const bool IdleCrawl=!Crawler.Trapped&&!Crawler.Squeeze;
+            CrawlKeys.Move=EntryAxis;
+            SlotRig->Move(Crawler,CrawlKeys,1.f/24);
+            UE_LOG(LogTemp,Display,TEXT("Deck crawl fixed %d loose %d overhead %d too low %d unpinned %d idle %d radius %.2f of %.2f"),
+                int(FixedDeck),int(ReleasedDeck),int(RoofLoad),int(TooLow),int(Unpinned),int(IdleCrawl),Crawler.Radius(),EntryR);
+            Require(FixedDeck&&ReleasedDeck&&RoofLoad&&!TooLow&&Unpinned&&IdleCrawl&&!Crawler.Trapped&&Crawler.Squeeze>0.f&&
+                Crawler.Radius()<EntryR&&Crawler.Pos().Equals(EntryStart,.01),
+                TEXT("E and forward start a fold at a released deck with a clear low path before it pins the shoulders"));
+            SlotRig->Remove(EntryDeck);
+            Crawler.Body->DestroyComponent();
+            EntryBed->DestroyComponent();
+        }
         // A low loose beam beside the taxi defeated the horizontal
         // drive until the street test ended. Check clearance using
         // actual world sweeps before applying any vertical foot load.
@@ -54465,7 +54515,7 @@ void FStreet::Verify(bool Write)
         }
         // A loaded heel can brace a pedestrian. Their head cannot
         // become a fixed platform under a falling creature.
-        {
+        for(bool CrownFall:{false,true}) {
             auto HeadRig=MakeUnique<FStreet>(Pawn);
             HeadRig->FleshContact=FleshContact;
             HeadRig->Scans.Add(Player.Anatomy,LoadScan(Player.Anatomy));
@@ -54483,7 +54533,7 @@ void FStreet::Verify(bool Write)
             auto* HeadDeck=PrepareShape(TEXT("Cube"),TEXT("cement"),HeadRunner.Last-Up*98.,V(260,260,20),Rot::ZeroRotator);
             Solid(HeadDeck,false);
             auto& FallingCore=HeadRig->Player;
-            FallingCore.Mass=32000.f;
+            FallingCore.Mass=CrownFall?32.f:32000.f;
             FallingCore.Anatomy=Player.Anatomy;
             FallingCore.Body=Component<USphereComponent>();
             FallingCore.Body->SetSphereRadius(FallingCore.FreeRadius());
@@ -54491,7 +54541,8 @@ void FStreet::Verify(bool Write)
             Solid(FallingCore.Body,true,FallingCore.PhysicalMass());
             FallingCore.Hide=Component<Skin>();
             FallingCore.Hide->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-            const V CrownAxis=V(-.50,.34,.80).GetSafeNormal();
+            const V CrownAxis=CrownFall?Up:V(-.50,.34,.80).GetSafeNormal();
+            const double CrownSpeed=CrownFall?720.:152.;
             const double PressKg=FallingCore.Body->GetMass();
             auto CrownPress=[&](V Axis,double Incoming,V Walk) {
                 if(HeadRunner.Down) return;
@@ -54519,22 +54570,36 @@ void FStreet::Verify(bool Write)
                 HeadRig->CollectContacts(HeadEvent);
                 HeadRig->ProcessContacts(1.f/24.f);
             };
-            CrownPress(CrownAxis,152.,V::ZeroVector);
+            if(!CrownFall) CrownPress(CrownAxis,152.,V::ZeroVector);
             HeadRunner.Soles[0].Support=HeadDeck;
-            CrownPress(V::ForwardVector,152.,V::ZeroVector);
-            CrownPress(CrownAxis,.5,V::ZeroVector);
-            CrownPress(CrownAxis,152.,-CrownAxis*212.);
-            Require(!HeadRunner.Down,TEXT("A free stride, shoulder nudge, light cap or retreat cannot carry a standing head load"));
-            const V CrossStep(0.,240.,0.);
-            CrownPress(CrownAxis,152.,CrossStep);
-            const double CoreShare=(152.+(CrossStep|CrownAxis))*PressKg/(PressKg+64.);
+            if(CrownFall) {
+                CrownPress(Up,CrownSpeed,-Up*800.);
+                Require(!HeadRunner.Down&&FallingCore.LandingLoad==0.f&&FallingCore.Load==0.f,
+                    TEXT("A crown moving away faster than the falling core cannot arrest it"));
+            } else {
+                CrownPress(V::ForwardVector,152.,V::ZeroVector);
+                CrownPress(CrownAxis,.5,V::ZeroVector);
+                CrownPress(CrownAxis,152.,-CrownAxis*212.);
+                Require(!HeadRunner.Down,TEXT("A free stride, shoulder nudge, light cap or retreat cannot carry a standing head load"));
+            }
+            const V CrossStep=CrownFall?V::ZeroVector:V(0.,240.,0.);
+            CrownPress(CrownAxis,CrownSpeed,CrossStep);
+            const double CoreShare=(CrownSpeed+(CrossStep|CrownAxis))*PressKg/(PressKg+64.);
             V SupportKick=V::ZeroVector;
             for(int i=0;i<HeadRunner.Bones.Num();++i) {
                 const auto HeadActor=HeadRunner.Bones[i]->BodyInstance.GetPhysicsActor();
                 if(HeadActor) SupportKick+=V(HeadActor->GetGameThreadAPI().LinearImpulseVelocity())*HeadRunner.BoneMass(i);
             }
             const V KeepCore=FallingCore.Body->GetPhysicsLinearVelocity();
-            const double JointError=(KeepCore+CrownAxis*152.+SupportKick/PressKg).Size();
+            const double JointError=(KeepCore+CrownAxis*CrownSpeed+SupportKick/PressKg).Size();
+            if(CrownFall) {
+                // Both bodies leave at 240 cm/s. The core lost 480 of 720.
+                UE_LOG(LogTemp,Display,TEXT("Walker arrest %.3f brace %.4f load %.4f"),
+                    CrownSpeed+KeepCore.Z,FallingCore.LandingLoad,FallingCore.Load);
+                Require(FMath::Abs(KeepCore.Z+240.)<.01&&FallingCore.LandingLoad>0.f&&
+                    FMath::Abs(FallingCore.Load-(480.-185.)/655.)<.0001,
+                    TEXT("The core braces for the speed paid to a yielding walker after its refund"));
+            }
             UE_LOG(LogTemp,Display,TEXT("Walker crown bones %d kick %.4f expected %.4f core %.4f error %.6f cm/s"),
                 HeadRunner.Bones.Num(),-(SupportKick|CrownAxis)/64.,CoreShare,-(KeepCore|CrownAxis),JointError);
             Require(HeadRunner.Bones.Num()==10&&HeadRunner.Cuts.IsEmpty()&&CoreShare<HeadRig->Tune.KnockdownSpeed&&
@@ -55460,6 +55525,31 @@ void FStreet::Verify(bool Write)
                         TEXT("A fresh strike already at that point keeps its own single spray"));
                     Require(KerbPaid&&!GrazingBrace&&!RisingBrace&&!SmallShare&&!BusBrace,
                         TEXT("Glancing, rising, lightly paid and mobile contacts cannot claim a falling body's work or kick twice"));
+                    // Equal floor reactions at the same solver step. A roof
+                    // can load the floor through an almost stationary core.
+                    // Only the descending core has fall energy to lose.
+                    if(KerbHz==120&&KerbPrint==2) {
+                        DropRig->Materials=Materials;
+                        DropRig->Tune.Damage=1.f;
+                        DropRig->Wet=0.f;
+                        for(double DownSpeed:{0.,12.,1720.}) {
+                            ClearKerb();
+                            Falling.Stun=0.f;
+                            const float BeforeKg=Falling.Mass;
+                            const float LandedLoad=KerbPulse(-DownSpeed,0.,1720.,Up);
+                            const double LostMass=BeforeKg-Falling.Mass;
+                            UE_LOG(LogTemp,Display,TEXT("Pile landing approach %.1f reaction 1720 brace %.4f lost %.4f kg"),
+                                DownSpeed,LandedLoad,LostMass);
+                            Require(KerbPaid&&(DownSpeed<1720.?
+                                LandedLoad==0.f&&Falling.Pads[0].DriftRate.IsZero()&&Falling.Stun==0.f&&LostMass==0.:
+                                LandedLoad>0.f&&Falling.Stun>0.f&&FMath::Abs(LostMass-(1720.*.86-1350.)*.043)<.001),
+                                TEXT("A floor bearing the pile cannot inflict a fall. The same impulse arrests and injures a falling body."));
+                        }
+                        for(auto& Drop:DropRig->Spray) Drop.Key->DestroyComponent();
+                        TArray<UPrimitiveComponent*> Remains;
+                        DropRig->Parts.GenerateKeyArray(Remains);
+                        for(auto* Morsel:Remains) DropRig->Remove(Morsel);
+                    }
                 }
                 KerbEdge->DestroyComponent();
                 KerbDeck->DestroyComponent();
@@ -55823,14 +55913,15 @@ void FStreet::Verify(bool Write)
             IncomingBody.Hide->SetWorldTransform(FTransform(FQuat::Identity,Centre-Up*Girth,V(Girth)));
             IncomingBody.Previous=Centre;
             IncomingBody.Feet.Init(Centre,10);
-            const V Stop=RailNormal*(Striker->GetMass()*(Heavy?670.:350.));
+            const double NoseSpeed=Heavy?670.:350.;
+            const V Stop=RailNormal*(Striker->GetMass()*NoseSpeed);
             FHitResult Sides;
             Sides.bBlockingHit=true;
             Sides.Location=Sides.ImpactPoint=RailPoint;
             for(bool FixtureSide:{RailFirst,!RailFirst}) {
                 Sides.Normal=Sides.ImpactNormal=FixtureSide?-RailNormal:RailNormal;
                 Sides.Component=FixtureSide?static_cast<UPrimitiveComponent*>(Striker):RailBody;
-                RailRig->Contacts.Add({FixtureSide?RailBody:Striker,Sides,FixtureSide?-Stop:Stop});
+                RailRig->Contacts.Add({FixtureSide?RailBody:Striker,Sides,FixtureSide?-Stop:Stop,NoseSpeed});
             }
             RailRig->ProcessContacts(1.f/24);
             auto Received=[](UPrimitiveComponent* Body) {
@@ -62208,20 +62299,31 @@ void FStreet::Verify(bool Write)
                 }
                 // A loose partial wound crossed the upper foreleg in a crawl.
                 // Both endpoints clear the cut. The core stays clear as well.
-                for(int CutPassNo=0;CutPassNo<6;++CutPassNo) {
+                // A loose bottle can reach the same skin, well clear
+                // of both the sphere and any loaded toe.
+                for(bool BottlePass:{false,true}) for(int CutPassNo=0;CutPassNo<6;++CutPassNo) {
                     const bool MissCut=CutPassNo==1,AlreadyPaid=CutPassNo==2,InMouth=CutPassNo==3;
                     const double CutHz=CutPassNo==4?-24.:CutPassNo==5?0.:24.;
                     ++FanRig->Frame;
                     const V CutBase=TestBase+Up*2040.;
-                    const V CutStep(-.413376,1.046834,-1.062736),BodyStep(-5.963,31.333,-.078);
+                    const V CutStep(-.413376,1.046834,-1.062736);
+                    const V BodyStep=BottlePass?V(0.,36.,0.):V(-5.963,31.333,-.078);
                     FPart CrossingCut;
                     CrossingCut.Kind=FPart::Meat;CrossingCut.Finish=TEXT("cut");CrossingCut.Food=16.121f;
                     CrossingCut.Size=V(45.086,37.422,32.462);
                     CrossingCut.Center=CutBase;
                     CrossingCut.Angle=Rot(-53.389017,-102.482288,-.777329);
+                    if(BottlePass) {
+                        CrossingCut.Kind=FPart::Loose; CrossingCut.Finish=TEXT("stock2");
+                        CrossingCut.UV=FLinearColor::White;
+                        CrossingCut.Angle=Rot::ZeroRotator;
+                        const double Gauge=2.*4.760/FMath::Cos(UE_DOUBLE_PI/12.);
+                        CrossingCut.Size=V(Gauge,Gauge,28.486);
+                        CrossingCut.Food=0.f;
+                    }
                     auto* CutBody=FanRig->Add(CrossingCut);
                     FanRig->CaptureRelease(MakeArrayView(&CutBody,1));
-                    const FQuat EndCut=Rot(-45.015375,-112.157744,-3.862736).Quaternion();
+                    const FQuat EndCut=BottlePass?FQuat::Identity:Rot(-45.015375,-112.157744,-3.862736).Quaternion();
                     CutBody->SetWorldLocationAndRotation(CutBase+CutStep,EndCut,false,nullptr,ETeleportType::TeleportPhysics);
                     CutBody->SetPhysicsLinearVelocity(CutStep*CutHz);
                     CutBody->SetPhysicsAngularVelocityInRadians((EndCut*CrossingCut.Angle.Quaternion().Inverse()).ToRotationVector()*CutHz);
@@ -62237,8 +62339,8 @@ void FStreet::Verify(bool Write)
                     TestArm.Body->SetWorldLocation(CutBase+V(-14.,104.,6.));
                     FanRig->Solid(TestArm.Body,true,58.24f);
                     TestArm.Body->SetPhysicsLinearVelocity(BodyStep*CutHz);
-                    const V LowCut=V(-17.868539,-25.966632,.583818)+Up*(MissCut?72.:0.);
-                    const V HighCut=LowCut+V(28.768,48.792,-18.353);
+                    const V LowCut=(BottlePass?.5*(CutStep-BodyStep)-Up*4.:V(-17.868539,-25.966632,.583818))+Up*(MissCut?72.:0.);
+                    const V HighCut=LowCut+(BottlePass?BodyStep:V(28.768,48.792,-18.353));
                     TestArm.Hide->SetWorldTransform(FTransform(FQuat::Identity,CutBase,V(88.)));
                     FScan CutSheet;
                     CutSheet.Index={0,1,2};
@@ -62277,10 +62379,13 @@ void FStreet::Verify(bool Write)
                     const double PaidAgain=(ReadKick(CutBody)-CutInitial-CutPay).Size();
                     UE_LOG(LogTemp,Display,TEXT("Cut stroke %d clear %.3f middle %.3f correction %.3f Ns %s sum %.5f extra %.5f"),
                         CutPassNo,EndClear,CutMiddle,Flex,*(CutPay*.01).ToCompactString(),(CutPay+ChestPay).Size(),PaidAgain);
-                    Require(CutTrack.Continuous&&EndClear>10.&&(MissCut?CutMiddle>20.&&Flex<.001:CutMiddle<-5.&&Flex>5.)&&
+                    if(BottlePass) UE_LOG(LogTemp,Display,TEXT("Bottle stroke %d kg %.2f impulse %.3f flex %.3f cm"),
+                        CutPassNo,CutBody->GetMass(),CutPay.Y,Flex);
+                    Require(CutTrack.Continuous&&EndClear>10.&&(MissCut?CutMiddle>20.&&Flex<.001:
+                        (BottlePass?CutMiddle<-4.7:CutMiddle<-5.)&&Flex>5.)&&
                         (CutPay+ChestPay).Size()<.01&&PaidAgain<.001&&((CutTrack.ShaftPaid&CutShare)!=0)==(!CutPassNo||AlreadyPaid)&&
                         (CutPassNo?CutPay.IsNearlyZero(.001):CutPay.Y>1.&&CutPay.Size()<1000.*CutBody->GetMass()),
-                        TEXT("A crossing cut takes one opposed impulse from the upper leg only on a fresh and closing stroke"));
+                        TEXT("A crossing cut or bottle takes one opposed impulse from the upper leg only on a fresh and closing stroke"));
                     TestArm.Grip.Reset();
                     FanRig->Remove(CutBody);
                     FanRig->RigidReceivers.Remove(TestArm.Body);
@@ -65438,7 +65543,7 @@ void FStreet::Verify(bool Write)
                 TGuardValue<TArray<FContact>> StockGuard(Contacts,TArray<FContact>());
                 const double RatedPush=1.8*Tune.CartonCrush*FMath::Max(.001,double(World->GetDeltaSeconds()))/
                     (.0001*.62*Carton.Size.Z);
-                for(int SupportTrial=0;SupportTrial<5;++SupportTrial) {
+                for(int SupportTrial=0;SupportTrial<9;++SupportTrial) {
                     Chaos::FCollisionEventData CrushEvent;
                     CrushEvent.CollisionData.TimeCreated=LastContactTime+1.;
                     auto LoadFace=[&](bool Above,int AtStep,double Impulse,double Gap=0.,double Into=0.) {
@@ -65458,7 +65563,22 @@ void FStreet::Verify(bool Write)
                             Chaos::FEventManager::EncodeCollisionIndex(Batch.Num()-1,false));
                     };
                     double InitialWork=0.;
-                    if(SupportTrial==4) {
+                    if(SupportTrial==8) {
+                        // The knock has already rebounded clear of the sleeve.
+                        // Little pressure remains, but the impact still counts.
+                        LoadFace(false,0,Parcel->GetMass()*850.,.4,850.);
+                        LoadFace(true,0,.05*RatedPush);
+                        InitialWork=.00005*Parcel->GetMass()*850.*850.;
+                    } else if(SupportTrial>=5) {
+                        // Six weak squeezes can cross the limit together.
+                        const double SqueezeShare=SupportTrial==5?.24:SupportTrial==6?.999:1.001;
+                        const double StepPressure=RatedPush*SqueezeShare/(6.*1.8);
+                        for(int PressureStep=0;PressureStep<6;++PressureStep) {
+                            LoadFace(false,PressureStep,StepPressure);
+                            LoadFace(true,PressureStep,StepPressure);
+                        }
+                        if(SqueezeShare>1.) InitialWork=SqueezeShare*Tune.CartonCrush;
+                    } else if(SupportTrial==4) {
                         LoadFace(false,0,Parcel->GetMass()*850.,0.,850.);
                         InitialWork=.00005*Parcel->GetMass()*850.*850.;
                     } else if(SupportTrial==3) {

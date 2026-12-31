@@ -331,6 +331,8 @@ bool SameCourse(const FPart& A,const FPart& B)
         FMath::Abs((B.Center-A.Center)|A.Angle.Vector())<.5*(A.Size.X+B.Size.X);
 }
 
+bool SlabHolds(const FPart& Plate,const FPart& Wall);
+
 void FollowCuts(const FStreet& Street,FWallMembers& Reached,FWallMembers& Remaining)
 {
     for(int i=0;i<Reached.Num()&&!Remaining.IsEmpty();++i) {
@@ -339,9 +341,14 @@ void FollowCuts(const FStreet& Street,FWallMembers& Reached,FWallMembers& Remain
         if(At.Glazing()) continue;
         for(int j=Remaining.Num()-1;j>=0;--j) {
             const FPart& Next=Street.Parts.FindChecked(Remaining[j]);
-            V Joint=Next.Center;
-            if(At.Outline.IsEmpty()||Next.Outline.IsEmpty()||
-               !SameCourse(At,Next)||FPart::SharedCut(At,Next,0.,Joint)<=0.) continue;
+            if(At.Deck()!=Next.Deck()) {
+                const FPart& Wall=At.Deck()?Next:At;
+                if(Wall.Outline.IsEmpty()||!Wall.Masonry()||!SlabHolds(At.Deck()?At:Next,Wall)) continue;
+            } else {
+                V Joint=Next.Center;
+                if(At.Outline.IsEmpty()||Next.Outline.IsEmpty()||
+                   !SameCourse(At,Next)||FPart::SharedCut(At,Next,0.,Joint)<=0.) continue;
+            }
             Reached.Add(Remaining[j]);
             Remaining.RemoveAtSwap(j);
         }
@@ -696,8 +703,8 @@ void FStreet::CheckWallSupport(const FPart& Cut)
         const bool Deck=Base.Kind==FPart::Floor&&Base.Deck();
         if(!Deck&&!Transom(Base)) return;
         for(const auto& [Body,Piece]:Parts) {
-            if(Piece.Site!=Base.Site||Piece.Kind!=FPart::Wall||Piece.Finish!=TEXT("brick")||
-               Piece.Facing.IsEmpty()||Piece.Outline.IsEmpty()) continue;
+            if(Piece.Site!=Base.Site||Piece.Kind!=FPart::Wall||Piece.Facing.IsEmpty()||
+               Piece.Outline.IsEmpty()||!Piece.Masonry()) continue;
             if(Deck?SlabHolds(Base,Piece):BearsSill(Base,Piece)) Changed.AddUnique(Body);
         }
     };
@@ -712,7 +719,7 @@ void FStreet::CheckWallSupport(const FPart& Cut)
     if(Cut.Outline.IsEmpty()||FMath::Abs(Cut.Angle.Quaternion().GetAxisZ().Z-1.)>.0001) return;
     const auto& Site=Sites[Cut.Site];
     const bool Facade=!Cut.Facing.IsEmpty();
-    if(Facade&&(Cut.Finish!=TEXT("brick")||Cut.Facing!=Site.Top)) return;
+    if(Facade&&(!Cut.Masonry()||Cut.Facing!=Site.Top)) return;
     FWallMembers Candidates,Footings,Bays,Fittings,Plinths;
     for(const auto& [Body,Piece]:Parts) {
         if(Piece.Site!=Cut.Site) continue;
@@ -810,7 +817,7 @@ void FStreet::CheckWallSupport(const FPart& Cut)
     FWallMembers Seated,Free;
     for(auto* Member:Affected) (Grounded(Parts[Member])?Seated:Free).Add(Member);
     if(!Facade&&Seated.IsEmpty()&&!Grounded(Cut)) return;
-    if(Cut.Finish!=TEXT("brick")) {
+    if(!Facade&&Cut.Finish!=TEXT("brick")) {
         FollowCuts(*this,Seated,Free);
         for(auto* Member:Free) ReleaseMember(Member,Parts[Member]);
         return;
@@ -932,7 +939,8 @@ void FStreet::CheckWallSupport(const FPart& Cut)
         if(Facade) for(auto* Member:Island)
             Released.Add_GetRef(Parts.FindChecked(Member)).Kind=FPart::Loose;
         else for(auto* Member:Island) Revisit(Parts.FindChecked(Member));
-        if(ReleaseBrickwork(*this,Island)) continue;
+        // Stone shares the bearing test but keeps its individual hulls.
+        if(Cut.Finish==TEXT("brick")&&ReleaseBrickwork(*this,Island)) continue;
         for(auto* Member:Island) ReleaseMember(Member,Parts[Member]);
     }
     // Finish the graph walk before splitting any of its shared edges.
@@ -998,8 +1006,9 @@ static bool BedsOverlap(const FPart& Upper,const FPart& Lower)
 
 // A window web must reach both beds. Only members of the same
 // bonded frame can supply different ends of that load path.
+template<typename F>
 static bool WindowBearing(const FPart& First,const FStreet::FBrickJoint* Frame,
-    const FTransform& Pose,double Below,double Above,TArray<FPart>* Heads=nullptr)
+    const FTransform& Pose,double Below,double Above,F InRow,TArray<FPart>* Heads=nullptr)
 {
     const FTransform Seat=Frame?Frame->Seat:FTransform(First.Angle,First.Center);
     const int Count=Frame?Frame->Links.Num()+1:1;
@@ -1007,7 +1016,7 @@ static bool WindowBearing(const FPart& First,const FStreet::FBrickJoint* Frame,
     const int Start=Heads?Heads->Num():0;
     for(int i=0;i<Count;++i) {
         const FPart& Cell=Frame?Frame->Cell(First,i):First;
-        if(Cell.Wear>=.24) continue;
+        if(Cell.Wear>=.24||!InRow(Cell)) continue;
         const FVector2D Offset=Frame&&i?Frame->Links[i-1].Offset:FVector2D::ZeroVector;
         const V Local(0.,Offset.X,Offset.Y);
         const V Toe=Local-Up*(.5*Cell.Size.Z),Crown=Local+Up*(.5*Cell.Size.Z);
@@ -1035,15 +1044,34 @@ static bool WindowBearing(const FPart& First,const FStreet::FBrickJoint* Frame,
     return Sill&&Head;
 }
 
+static bool ReachesDeck(const FPart& Plate,const FPart& Post)
+{
+    const double Thickness=Plate.Outline.IsEmpty()?Plate.Size.Z:Plate.Size.X;
+    const double Gap=Plate.Center.Z-.5*Thickness-Post.Center.Z-.5*Post.Size.Z;
+    // OpenBuilding leaves .5 cm above a column. BuildFrame leaves
+    // 1.5 cm below upper decks and 2 cm below the roof.
+    return Gap>=-.001&&Gap<=2.001;
+}
+
+// Full decks and frame posts use quarter turns in plan.
+static bool WholeSeat(const FPart& Plate,const FBox& Extent,const FPart& Post,FBox End,FBox* Bed=nullptr)
+{
+    if(!ReachesDeck(Plate,Post)) return false;
+    End.Min.X=FMath::Max(End.Min.X,Extent.Min.X);
+    End.Max.X=FMath::Min(End.Max.X,Extent.Max.X);
+    End.Min.Y=FMath::Max(End.Min.Y,Extent.Min.Y);
+    End.Max.Y=FMath::Min(End.Max.Y,Extent.Max.Y);
+    if(End.Min.X>=End.Max.X||End.Min.Y>=End.Max.Y) return false;
+    if(Bed) *Bed=End;
+    return true;
+}
+
 // A cut plate can miss one or both remaining piers. Project the post
 // end into the slab face and take the centroid of the finite overlap.
 static bool DeckSeat(const FPart& Plate,const FPart& Post,V& Contact)
 {
+    if(!ReachesDeck(Plate,Post)) return false;
     const V Crown=Post.Center+Up*(.5*Post.Size.Z);
-    const double Gap=Plate.Center.Z-.5*Plate.Size.X-Crown.Z;
-    // OpenBuilding leaves .5 cm above a column. BuildFrame leaves
-    // 1.5 cm below upper decks and 2 cm below the roof.
-    if(Gap<-.001||Gap>2.001) return false;
     const double Span=Post.Size.Size2D();
     const V Local=Plate.Angle.UnrotateVector(Crown-Plate.Center);
     if(Span<=0.||2.*FMath::Abs(Local.Y)>=Plate.Size.Y+Span||2.*FMath::Abs(Local.Z)>=Plate.Size.Z+Span) return false;
@@ -1071,10 +1099,10 @@ void FStreet::FailureFront()
         TArray<UPrimitiveComponent*> Transferring;
         V Tip=V::ZeroVector;
         double Lowest=DBL_MAX,LowestDeck=DBL_MAX;
+        UPrimitiveComponent* Whole=nullptr;
         FBox BearingBounds(ForceInit);
         FReactions Footprint;
-        auto Bearing=[&](const UPrimitiveComponent* Support) {
-            const FBox Box=Support->Bounds.GetBox();
+        auto Bearing=[&](const FBox& Box) {
             BearingBounds+=Box;
             // Keep individual footprints. The empty corners of their
             // combined box supply no reaction across a diagonal cut.
@@ -1095,13 +1123,12 @@ void FStreet::FailureFront()
             const bool Upright=Part.Kind==FPart::Pier||(Part.Kind==FPart::Post&&Part.Size.Z>Part.Size.X);
             if(Upright) Uprights.Add(M);
             if(Part.Kind==FPart::Retained&&Part.Masonry()&&!Part.Outline.IsEmpty()) Fixed.Add(M);
-            if(Upright||Part.Kind==FPart::Retained) Bearing(M);
             if(Part.Kind==FPart::Pier) {Seats.Add(Part.Center);Tip-=Flat(Part.Center-Base);}
             if(Part.Kind==FPart::Hanging) {
                 Hanging.Add(M);
                 const double Level=Storey(Part);
                 Lowest=FMath::Min(Lowest,Level);
-                if(Part.Outline.IsEmpty()&&Part.Deck()) LowestDeck=FMath::Min(LowestDeck,Level);
+                if(Part.Outline.IsEmpty()&&Part.Deck()&&Level<LowestDeck) {LowestDeck=Level;Whole=M;}
             } else if(Part.Kind==FPart::FallingSpan) Transferring.Add(M);
         }
         if(Hanging.IsEmpty()) {It.RemoveCurrent();continue;}
@@ -1110,6 +1137,7 @@ void FStreet::FailureFront()
         // or rotate before the next level can follow them down.
         TArray<const FPart*,TInlineAllocator<24>> Bearings;
         const double Above=Base.Z+410.+Lowest*(940./3.),Below=Above-940./3.;
+        auto InRow=[&](const FPart& Cell){return Storey(Cell)==Lowest-1;};
         for(auto* M:Transferring) {
             const FPart& Piece=Parts[M];
             if(!Piece.BearingKnown||Storey(Piece)!=Lowest-1||Piece.Size.Z<80||Piece.Deck()||Piece.Glazing()) continue;
@@ -1118,8 +1146,8 @@ void FStreet::FailureFront()
                 // A racking cut can shear a bay before its panes are
                 // resolved. Neither short half can bridge the storey.
                 if((Piece.HasWindows()||!Piece.Facing.IsEmpty())&&!Piece.Outline.IsEmpty()&&
-                   !WindowBearing(Piece,nullptr,M->GetComponentTransform(),Below,Above)) continue;
-                Bearing(M);
+                   !WindowBearing(Piece,nullptr,M->GetComponentTransform(),Below,Above,InRow)) continue;
+                Bearing(M->Bounds.GetBox());
                 Bearings.Add(&Piece);
             }
         }
@@ -1127,21 +1155,88 @@ void FStreet::FailureFront()
         TArray<FPart> Heads;
         for(const auto& [M,Surround]:BrickJoints) {
             const FPart& Piece=Parts.FindChecked(M);
-            if(Piece.Site!=SiteId||Piece.Facing.IsEmpty()||Storey(Piece)!=Lowest-1||
-               M->GetPhysicsLinearVelocity().Z<=-190.) continue;
-            if(!WindowBearing(Piece,&Surround,M->GetComponentTransform(),Below,Above,
-                LowestDeck==Lowest?nullptr:&Heads)) continue;
+            if(Piece.Site!=SiteId||Piece.Facing.IsEmpty()||M->GetPhysicsLinearVelocity().Z<=-190.) continue;
+            const int Start=Heads.Num();
+            const auto& Pose=M->GetComponentTransform();
+            if(!WindowBearing(Piece,&Surround,Pose,Below,Above,InRow,&Heads)) continue;
             ++Reactions;
-            Bearing(M);
+            // Shape zero can belong to either storey after a split.
+            // A wider lower return adds no bearing to the slab above.
+            if(InRow(Piece)&&!Surround.Links.ContainsByPredicate([&](const auto& Link){return !InRow(Link.Other);})) {
+                Bearing(M->Bounds.GetBox());
+            } else for(int i=Start;i<Heads.Num();++i) {
+                const auto& Cell=Heads[i];
+                const V Local=Surround.Seat.InverseTransformPosition(Cell.Center);
+                FBox Crown(ForceInit);
+                for(auto Q:Cell.Outline) if((1.-Q.Y)*Cell.Size.Z<.001)
+                    for(double Side:{-.5,.5}) Crown+=Pose.TransformPosition(Local+V(Side,Q.X-.5,Q.Y-.5)*Cell.Size);
+                if(Crown.IsValid) Bearing(Crown);
+            }
         }
         for(const auto& Head:Heads) Bearings.Add(&Head);
         // As at the foundation, a full slab needs a reaction on
         // both sides of its centre. Even the combined outer bounds
         // of the surviving seats cannot bear a load beyond them.
+        auto OnBed=[&](const FPart& Upper) {
+            const bool Resolved=!Upper.Facing.IsEmpty()&&!Upper.Outline.IsEmpty()&&Upper.Masonry();
+            return (Upper.HasWindows()||Resolved)&&Bearings.ContainsByPredicate([&](const FPart* Lower) {
+                return (Lower->HasWindows()||Lower->Kind==FPart::Loose)&&
+                    SameCourse(Upper,*Lower)&&BedsOverlap(Upper,*Lower);
+            });
+        };
         FWallMembers HeldRow;
+        // A seated lower row can remain here indefinitely. Find separate
+        // islands above it through actual shared cuts and floor ties before
+        // leaving this site. Release only the first disconnected storey.
+        auto DetachedRow=[&]() {
+            FWallMembers Reached=Fixed,Pending;
+            for(auto* M:Hanging) {
+                const auto& Part=Parts.FindChecked(M);
+                // A balanced deck can carry a sill or a wall tied to
+                // its edge. It cannot reach a jamb across open air.
+                if(Storey(Part)==Lowest&&(LowestDeck!=Lowest||M==Whole||OnBed(Part))) {
+                    Reached.Add(M);
+                    continue;
+                }
+                const bool OnPost=Part.Deck()&&Uprights.ContainsByPredicate([&](UPrimitiveComponent* Support) {
+                    const auto& Post=Parts.FindChecked(Support);
+                    if(!Part.Outline.IsEmpty()) {
+                        V Point;
+                        return DeckSeat(Part,Post,Point);
+                    }
+                    return WholeSeat(Part,M->Bounds.GetBox(),Post,Support->Bounds.GetBox());
+                });
+                (OnPost?Reached:Pending).Add(M);
+            }
+            FollowCuts(*this,Reached,Pending);
+            if(Pending.IsEmpty()) return false;
+            Lowest=DBL_MAX;
+            for(auto* M:Pending) Lowest=FMath::Min(Lowest,double(Storey(Parts.FindChecked(M))));
+            HeldRow.Reset();
+            for(auto* M:Reached) {
+                const auto& Part=Parts.FindChecked(M);
+                if(!Part.Deck()&&Storey(Part)==Lowest) HeldRow.Add(M);
+            }
+            // No contact reaches the piers. Gravity supplies the launch.
+            Seats.Reset();
+            Hanging.Reset();
+            Hanging.Append(Pending);
+            return true;
+        };
         if(Reactions>=3) {
             if(LowestDeck==Lowest) {
-                if(BearingBounds.IsInsideOrOnXY(Base)&&SupportsGravity(Footprint)) continue;
+                // A ground pier cannot steady a plate above a missing post.
+                const auto& Plate=Parts.FindChecked(Whole);
+                const FBox Extent=Whole->Bounds.GetBox();
+                for(auto* M:Uprights) {
+                    FBox End;
+                    if(WholeSeat(Plate,Extent,Parts.FindChecked(M),M->Bounds.GetBox(),&End)) Bearing(End);
+                }
+                for(auto* M:Fixed) {
+                    const auto& Lower=Parts.FindChecked(M);
+                    if(Storey(Lower)==Lowest-1&&SlabHolds(Plate,Lower)) Bearing(M->Bounds.GetBox());
+                }
+                if(BearingBounds.IsInsideOrOnXY(Base)&&SupportsGravity(Footprint)&&!DetachedRow()) continue;
             } else {
                 // With no continuous slab a reaction must reach this
                 // particular wall. Start at its original bearing strips,
@@ -1151,12 +1246,7 @@ void FStreet::FailureFront()
                     const auto& Upper=Parts[M];
                     if(Storey(Upper)!=Lowest) continue;
                     if(Upper.Deck()) {Plates.Add(M);continue;}
-                    const bool Resolved=!Upper.Facing.IsEmpty()&&!Upper.Outline.IsEmpty()&&Upper.Masonry();
-                    const bool Seated=(Upper.HasWindows()||Resolved)&&Bearings.ContainsByPredicate([&](const FPart* Lower) {
-                        return (Lower->HasWindows()||Lower->Kind==FPart::Loose)&&
-                            SameCourse(Upper,*Lower)&&BedsOverlap(Upper,*Lower);
-                    });
-                    if(Seated) HeldRow.Add(M);
+                    if(OnBed(Upper)) HeldRow.Add(M);
                     else Free.Add(M);
                 }
                 FollowCuts(*this,HeldRow,Free);
@@ -1181,8 +1271,10 @@ void FStreet::FailureFront()
                     if(Kg>0.) for(auto& Point:Reaction) Point-=Moment/Kg;
                     if(Kg<=0.||!SupportsGravity(Reaction)) Free.Append(Ring);
                 }
-                Hanging.Reset();
-                Hanging.Append(Free);
+                if(!Free.IsEmpty()||!DetachedRow()) {
+                    Hanging.Reset();
+                    Hanging.Append(Free);
+                }
             }
         }
         // Only the storey losing its support needs individual hulls.
@@ -1213,19 +1305,72 @@ void FStreet::FailureFront()
             for(int i=0;i<Sections.Num();++i)
                 Hanging.Add(Add(Sections[i],V::ZeroVector,V::ZeroVector,nullptr,nullptr,BayFaces[i]));
         }
+        auto OnPier=[&](const FPart& Piece) {
+            if(Piece.Deck()||Piece.Size.Z<=80.) return false;
+            for(V Seat:Seats) if(V::Dist2D(Piece.Center,Seat)<405.) {
+                for(auto* Support:Uprights) {
+                    const auto& Post=Parts.FindChecked(Support);
+                    if(Post.Kind==FPart::Post&&V::Dist2D(Post.Center,Seat)<40.&&
+                       FMath::Abs(Piece.Center.Z-Post.Center.Z)<60.) return true;
+                }
+            }
+            return false;
+        };
+        auto FrameCell=[](const FPart& Piece) {
+            return Piece.Finish==TEXT("brick")&&!Piece.Facing.IsEmpty()&&!Piece.Outline.IsEmpty();
+        };
+        FWallMembers Bricks,Separate;
+        for(auto* M:Hanging) {
+            auto& Piece=Parts.FindChecked(M);
+            if(Storey(Piece)!=Lowest) continue;
+            if(OnPier(Piece)) {Piece.Kind=FPart::Retained;continue;}
+            (FrameCell(Piece)?Bricks:Separate).Add(M);
+        }
+        // A bed between storeys is still bonded. Only take resolved
+        // cells whose sole remaining path is through this falling row.
+        TArray<int,TInlineAllocator<4>> JoinedRows;
+        if(!Bricks.IsEmpty()) {
+            FWallMembers Backed,Upper;
+            for(const auto& [M,Piece]:Parts) {
+                if(Piece.Site!=SiteId) continue;
+                if(Piece.Kind==FPart::Retained) {
+                    if(Piece.Masonry()) Backed.Add(M);
+                } else if(Piece.Kind==FPart::Hanging&&!Bricks.Contains(M)&&!Separate.Contains(M)) {
+                    if(Storey(Piece)>Lowest&&(FrameCell(Piece)||Piece.Glazing())&&!OnPier(Piece)) Upper.Add(M);
+                    else if(Piece.Masonry()) Backed.Add(M);
+                }
+            }
+            FollowCuts(*this,Backed,Upper);
+            const int First=Bricks.Num();
+            FollowCuts(*this,Bricks,Upper);
+            // The persistent joint uses byte-sized cell indices.
+            if(Bricks.Num()>255) Bricks.SetNum(First,EAllowShrinking::No);
+            for(int i=Bricks.Num()-1;i>=First;--i) {
+                const auto& Part=Parts.FindChecked(Bricks[i]);
+                JoinedRows.AddUnique(Storey(Part));
+                if(Part.Glazing()) {
+                    Separate.Add(Bricks[i]);
+                    Bricks.RemoveAtSwap(i,EAllowShrinking::No);
+                }
+            }
+            if(!JoinedRows.IsEmpty()) {
+                HeldRow.Append(Backed);
+                HeldRow.Append(Upper);
+            }
+        }
         // A fire escape remains at its windows until the anchors on
         // that level pull out. Do not release upper floors in advance.
         for(auto& [M,Fixture]:Parts) {
             if(Fixture.Site!=SiteId||Fixture.Kind!=FPart::Prop||!Fixture.FireEscape()) continue;
             const int Level=FMath::FloorToInt((Fixture.Center.Z-Base.Z-410.)/(940./3.));
-            if(Level!=Lowest) continue;
+            if(Level!=Lowest&&!JoinedRows.Contains(Level)) continue;
             const bool Supported=HeldRow.ContainsByPredicate([&](UPrimitiveComponent* Bay) {
                 const auto& Panel=Parts[Bay];
-                if(!Panel.Angle.Vector().Equals(Fixture.Angle.Vector(),.0001)) return false;
+                if(Panel.Deck()||!Panel.Masonry()||Panel.Outline.Num()<3||
+                   Storey(Panel)!=Level||!Panel.Angle.Vector().Equals(Fixture.Angle.Vector(),.0001)) return false;
                 const double Along=Panel.Angle.UnrotateVector(Fixture.Center-Panel.Center).Y;
                 if(FMath::Abs(Along)>=.5*(Fixture.Size.Y+Panel.Size.Y)) return false;
                 if(Fixture.Finish!=TEXT("EscapeLanding")) return true;
-                if(!Panel.Masonry()||Panel.Outline.Num()<3) return false;
                 // StreetDetail's five plates have two bolt rows. Test each
                 // pin at the facade face, 66 cm behind the landing origin
                 // (946 - 880). Glass cannot keep a fastener in its socket.
@@ -1242,38 +1387,19 @@ void FStreet::FailureFront()
             if(!Supported) Unbolt(M,Fixture);
         }
         if(Hanging.IsEmpty()) continue;
-        int Released=0;
-        FWallMembers Bricks;
-        for(auto* M:Hanging) {
-            auto& Piece=Parts[M];
-            if(Storey(Piece)!=Lowest) continue;
-            bool Attached=false;
-            if(!Piece.Deck()&&Piece.Size.Z>80) {
-                for(V Seat:Seats) if(V::Dist2D(Piece.Center,Seat)<405) {
-                    // A pier only supports the wall if its upright still exists.
-                    for(const auto& Pair:Parts) {
-                        auto& Post=Pair.Value;
-                        if(Post.Site==SiteId&&Post.Kind==FPart::Post&&Post.Size.Z>Post.Size.X&&
-                            V::Dist2D(Post.Center,Seat)<40&&FMath::Abs(Piece.Center.Z-Post.Center.Z)<60) {Attached=true;break;}
-                    }
-                    if(Attached) break;
-                }
-            }
-            if(Attached) {Piece.Kind=FPart::Retained;continue;}
-            if(Piece.Finish==TEXT("brick")&&!Piece.Facing.IsEmpty()&&!Piece.Outline.IsEmpty())
-                Bricks.Add(M);
-            else if(Piece.Deck()&&!Piece.Outline.IsEmpty()&&!Seats.IsEmpty()) {
+        const int Released=Bricks.Num()+Separate.Num();
+        for(auto* M:Separate) {
+            const auto& Piece=Parts.FindChecked(M);
+            if(Piece.Deck()&&!Piece.Outline.IsEmpty()&&!Seats.IsEmpty()) {
                 TArray<V,TInlineAllocator<2>> Local;
                 for(auto* Support:Uprights) {
                     V Point;
                     if(DeckSeat(Piece,Parts.FindChecked(Support),Point)) Local.Add(Point);
                 }
                 LoseBearing(M,Local);
-            } else LoseBearing(M,Seats);
-            ++Released;
+            } else if(Storey(Piece)!=Lowest) LoseBearing(M,{});
+            else LoseBearing(M,Seats);
         }
-        // Only released bricks from this row participate. Glass, a
-        // standing pier or a hole cannot bridge two separate groups.
         while(!Bricks.IsEmpty()) {
             FWallMembers Island;
             Island.Add(Bricks.Pop(EAllowShrinking::No));
