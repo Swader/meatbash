@@ -1319,7 +1319,12 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         // volume scales with the cube root of the compression ratio.
         // Query the wider recess before allowing any material into it.
         const double Horizon=1.62*FMath::Pow(1.-FMath::Clamp(LostVolume,.0,.35),-1./3.);
-        const double BroadRadius=(Horizon+.07)*Scale;
+        // Survey the highest loaded ridge as well as the neutral
+        // shell. Keep the original overlap padding around both.
+        const double ShoulderLoad=FMath::SmoothStep(.04,.54,double(Squeeze));
+        const double Survey=Horizon+(Mobile&&!Enveloped?
+            ShoulderLoad*FRefillThickness::RecessLimit*FRefillThickness::Layer(1.):0.);
+        const double BroadRadius=(Survey+.07)*Scale;
         // A foreleg can reach past the pressure field of the chest.
         // Include its entire contact region in the scene query. Keep
         // the original limits on each local pressure solve.
@@ -1527,7 +1532,23 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                             const V Axis=HookTrack.Start.InverseTransformVectorNoScale(Turn.Axis/Turn.S);
                                             Deviation*=FMath::Min(1.,(Axis^Out).Size()+1.e-10);
                                         }
-                                        if(HookSide-Deviation>.012*Scale+.31) {
+                                        // On a rolling face a single chord can spend more
+                                        // clearance than the whole gap. Bisect only an
+                                        // uncertain arc. Halving the time step quarters
+                                        // the same acceleration bound. A sampled contact
+                                        // or any unresolved interval keeps the ankle held.
+                                        const double Margin=.012*Scale+.31;
+                                        double Room=HookSide;
+                                        if(Turn.Rigid) for(int Steps=2;Steps<=16&&Room>Margin&&Room-Deviation<=Margin;Steps*=2) {
+                                            for(int h=1;h<Steps&&Room>Margin;h+=2) {
+                                                const double T=double(h)/Steps;
+                                                const V Sample=HookTrack.At(T).InverseTransformPositionNoScale(
+                                                    FMath::Lerp(HookOldWorld,Toe.Target,T));
+                                                Room=FMath::Min(Room,Gap+((Sample-Probe)|Out));
+                                            }
+                                            Deviation*=.25;
+                                        }
+                                        if(Room-Deviation>Margin) {
                                             Toe.Embedded=false;
                                             ClearHooks.Add({Rigid,FitMember,k});
                                         }
@@ -1670,7 +1691,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                             } else for(const auto& Corner:Stone->Outline) Include(Corner);
                         }
                         const double Stop=FMath::Max(.07,Limit-(Gap/Scale-Bounds.Depth));
-                        const double Cushion=(Under||RollingStock)?.011:.092+.086*Compression;
+                        const double Cushion=(Under||RollingStock)?.011:FRefillThickness::Layer(Compression);
                         Planes.Add({Axis,Stop,Cushion,Patch});
                         Planes.Last().Crown=Bearing;
                         if(Bearing>0.) Planes.Last().Rim=FMath::Max(.07,(Gap-.24-TravelToCore)/Scale);
@@ -1733,7 +1754,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
             const V Half=Chip.Dimensions()*(.5/Scale)+V(.38/Scale);
             V Axis;
             FBearingPatch Main;
-            if(Main.Block(At-Center,Angle,Half,Horizon,Axis))
+            if(Main.Block(At-Center,Angle,Half,Survey,Axis))
                 Planes.Add({Axis,Main.Depth,.023,Patches.Add(Main)});
             for(auto& Toe:Toes) if(Toe.Seated) {
                 FBearingPatch Patch;
@@ -1766,7 +1787,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         // just as they can a broken mast. Seat each caught
                         // face on its own anatomical side of the steel.
                         RecordShaft(A+Center,B+Center,FExposedBar::Radius/Scale,true);
-                    if(Contact.Shaft(A,B,(FExposedBar::Radius+.8)/Scale,Horizon,Direction))
+                    if(Contact.Shaft(A,B,(FExposedBar::Radius+.8)/Scale,Survey,Direction))
                         Planes.Add({Direction,Contact.Depth,.047,Patches.Add(Contact)});
                     if(Mobile) for(auto& Toe:Toes) if(Toe.Seated) {
                         const V Ankle=Toe.Local-Center;
@@ -2037,7 +2058,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         // original rays of this posed animal. A nearer actual contact
         // still wins. The sole and the open tendon rim remain bound.
         const double Nucleus=.94*Radius()/Scale;
-        const double BearingLoad=FMath::SmoothStep(.04,.54,double(Squeeze))*ResidualPressure;
+        const double BearingLoad=ShoulderLoad*ResidualPressure;
         const double RestRadius=Transfer?FMath::Pow(3.*D.RestVolume/(4.*PI),1./3.):0.;
         TArray<V> Relief;
         if(Transfer) {
@@ -2442,7 +2463,8 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                 // Redistribute the soft margin within the hard face,
                 // using this animal's own volume as the neutral radius.
                 const V Sculpt=D.P[i]-V(-.04,0.,1.08);
-                const double Recess=FMath::Clamp((RestRadius-Sculpt.Size())*2.,-.56,.56);
+                const double Recess=FMath::Clamp((RestRadius-Sculpt.Size())*2.,
+                    -FRefillThickness::RecessLimit,FRefillThickness::RecessLimit);
                 // A tangent slide seats the whole patch at the same
                 // height. Keep the most compressed part close to the
                 // face and carry the excess out along the shoulder.

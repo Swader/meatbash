@@ -250,6 +250,8 @@ struct FFlood
         // This is a marker in Froth, never a second source of air.
         FVector2f PrintAt=FVector2f::ZeroVector;
         float PrintAir=0.f,FirstWet=0.f;
+        // Initial downward speed of the loaded water and sheet, cm/s.
+        float PrintSpeed=0.f;
         // Splitting at a cell face reduces the covered area. Drainage
         // also reduces the density within that area.
         float PrintSurvival=1.f;

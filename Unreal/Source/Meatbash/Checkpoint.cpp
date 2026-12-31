@@ -2,6 +2,7 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "Misc/Crc.h"
+#include "Misc/ScopeExit.h"
 
 FString FStreet::SavePath() const
 {
@@ -23,7 +24,7 @@ bool FStreet::ArchiveSlot() const
 
 namespace
 {
-constexpr uint32 CheckpointVersion=0x4D420038;
+constexpr uint32 CheckpointVersion=0x4D42003A;
 struct FBodyState
 {
     V P,Velocity,Spin;
@@ -103,21 +104,50 @@ struct FRecord
         auto& Bed=Joint.GetValue();
         if(Magic<0x4D420038u||P.Kind!=FPart::Loose||P.Finish!=TEXT("brick")||
             Body.P.ContainsNaN()||Body.R.ContainsNaN()||Body.Velocity.ContainsNaN()||Body.Spin.ContainsNaN()) return false;
-        // The second cell shares material, thickness and axes. Neither
-        // shape slots nor a second copy of the rigid motion are stable IDs.
-        auto& Other=Bed.Other;
-        if(Ar.IsLoading()) {
-            Other.Kind=FPart::Loose;
-            Other.Finish=P.Finish;
-            Other.Site=P.Site;
-            Other.Size.X=P.Size.X;
-            Other.BulkDensity=P.BulkDensity;
+        // A 038 pair has one implicit link to member zero. Every offset
+        // is in that same frame. Rebind the cooked shape IDs on spawn.
+        const bool Tree=Magic>=0x4D420039u;
+        if(!Ar.IsLoading()&&(Bed.Links.IsEmpty()||Bed.Links.Num()>254||(!Tree&&Bed.Links.Num()!=1))) return false;
+        uint8 Count=Ar.IsLoading()?1:uint8(Bed.Links.Num());
+        Ar<<Bed.Seat;
+        if(Tree) Ar<<Count;
+        if(Ar.IsError()||!Count||Count>254||Bed.Seat.ContainsNaN()||!Bed.Seat.GetRotation().IsNormalized()||
+           !Bed.Seat.GetScale3D().Equals(V::OneVector)) return false;
+        if(Ar.IsLoading()) Bed.Links.SetNum(Count);
+        for(int i=0;i<Count;++i) {
+            auto& Link=Bed.Links[i];
+            // 038 and 039 each carry exactly one earlier bearing.
+            // A 03A return path can have several, and a member can
+            // also connect to the pivot exclusively via later cells.
+            if(Magic>=0x4D42003A) {
+                if(!Ar.IsLoading()&&Link.Beds.Num()>i+1) return false;
+                uint8 Size=uint8(Link.Beds.Num());
+                Ar<<Size;
+                if(Ar.IsError()||Size>i+1) return false;
+                if(Ar.IsLoading()) Link.Beds.SetNum(Size);
+                for(auto& Edge:Link.Beds) Ar<<Edge.Parent<<Edge.Wear;
+            } else {
+                if(Ar.IsLoading()) Link.Beds.Add({0,0.f});
+                if(Link.Beds.Num()!=1) return false;
+                auto& Edge=Link.Beds[0];
+                if(Tree) Ar<<Edge.Parent;
+                if(Ar.IsError()||Edge.Parent<0||Edge.Parent>i) return false;
+            }
+            auto& Other=Link.Other;
+            if(Ar.IsLoading()) {
+                Other.Kind=FPart::Loose;
+                Other.Finish=P.Finish;
+                Other.Site=P.Site;
+                Other.Size.X=P.Size.X;
+                Other.BulkDensity=P.BulkDensity;
+            }
+            Ar<<Link.Offset;
+            if(Magic<0x4D42003A) Ar<<Link.Beds[0].Wear;
+            Ar<<Other.Size.Y<<Other.Size.Z<<Other.UV<<Other.Wear;
+            if(Ar.IsError()||Link.Offset.ContainsNaN()) return false;
+            Ar<<Other.Outline<<Other.TornEdges;
+            if(Ar.IsError()||!Other.SerializeScars(Ar)) return false;
         }
-        Ar<<Bed.Seat<<Bed.Offset<<Bed.Wear<<Other.Size.Y<<Other.Size.Z<<Other.UV<<Other.Wear;
-        if(Ar.IsError()||Bed.Seat.ContainsNaN()||!Bed.Seat.GetRotation().IsNormalized()||
-           !Bed.Seat.GetScale3D().Equals(V::OneVector)||Bed.Offset.ContainsNaN()) return false;
-        Ar<<Other.Outline<<Other.TornEdges;
-        if(Ar.IsError()||!Other.SerializeScars(Ar)) return false;
         if(Ar.IsLoading()) Bed.Place(P);
         return Bed.Fits(P);
     }
@@ -251,16 +281,29 @@ bool CheckBrick037(FStreet& Source)
 }
 
 
+bool SameStoredBrick(const FPart& Piece,const FPart& Reference)
+{
+    if(Piece.Kind!=Reference.Kind||Piece.Site!=Reference.Site||Piece.Finish!=Reference.Finish||
+       Piece.Wear!=Reference.Wear||Piece.Size!=Reference.Size||Piece.Outline!=Reference.Outline||
+       Piece.UV!=Reference.UV||Piece.Scars.Num()!=Reference.Scars.Num()||
+       Piece.TornEdges!=Reference.TornEdges||Piece.BulkDensity!=Reference.BulkDensity) return false;
+    for(int32 i=0;i<Piece.Scars.Num();++i)
+        if(Piece.Scars[i].Joules!=Reference.Scars[i].Joules||
+           Piece.Scars[i].Local!=Reference.Scars[i].Local) return false;
+    return true;
+}
+
 // A 038 joint sits between ordinary records. Verify the archive and
 // the moving body's two material faces, including the open quadrant.
 bool CheckBrick038(FStreet& Source)
 {
     constexpr uint32 Version=0x4D420038u;
     FRecord Low=BrickRecord(false),Pair=Low,High=BrickRecord(true);
-    auto& Joint=Pair.Joint.Emplace();
-    Joint.Seat=FTransform(Low.Part.Angle,Low.Part.Center);
+    auto& PairBed=Pair.Joint.Emplace();
+    PairBed.Seat=FTransform(Low.Part.Angle,Low.Part.Center);
+    auto& Joint=PairBed.Links.AddDefaulted_GetRef();
     Joint.Offset=FVector2D(-72.,136.);
-    Joint.Wear=.5625f;
+    Joint.Beds.Add({0,.5625f});
     Joint.Other=High.Part;
     Joint.Other.Kind=FPart::Loose;
     Joint.Other.MarkCourse(V(-12.,0.,0.),81.);
@@ -309,7 +352,7 @@ bool CheckBrick038(FStreet& Source)
     Short.Append(Bytes.GetData(),int32(End-1));
     if(!Refuses(Short)||!Rejects(Joint.Offset,FVector2D(-72.,137.))||
        !Rejects(Joint.Offset,FVector2D(-72.,135.))||!Rejects(Joint.Offset,FVector2D(-152.,136.))||
-       !Rejects(Joint.Wear,-.5f)||!Rejects(81.,0.)) return false;
+       !Rejects(Joint.Beds[0].Wear,-.5f)||!Rejects(81.,0.)) return false;
 
     FMemoryReader In(Bytes);
     FRecord Before,Restored,After;
@@ -318,18 +361,11 @@ bool CheckBrick038(FStreet& Source)
        !Transfer(In,After)||!In.AtEnd()||After.Joint.IsSet()||
        Before.Part.Scars.Num()!=2||After.Part.Kind!=FPart::FallingSpan||
        !After.Part.BearingKnown||!After.Part.Center.Equals(High.Part.Center)) return false;
-    const auto& Read=Restored.Joint.GetValue();
-    auto Match=[](const FPart& Piece,const FPart& Reference) {
-        if(Piece.Kind!=Reference.Kind||Piece.Site!=Reference.Site||Piece.Finish!=Reference.Finish||
-           Piece.Wear!=Reference.Wear||Piece.Size!=Reference.Size||Piece.Outline!=Reference.Outline||
-           Piece.UV!=Reference.UV||Piece.Scars.Num()!=Reference.Scars.Num()) return false;
-        for(int32 i=0;i<Piece.Scars.Num();++i)
-            if(Piece.Scars[i].Joules!=Reference.Scars[i].Joules||
-               Piece.Scars[i].Local!=Reference.Scars[i].Local) return false;
-        return true;
-    };
-    if(!Match(Restored.Part,Low.Part)||!Match(Read.Other,Joint.Other)||!Read.Seat.Equals(Joint.Seat)||
-       Read.Offset!=Joint.Offset||Read.Wear!=Joint.Wear) return false;
+    const auto& ReadBed=Restored.Joint.GetValue();
+    if(ReadBed.Links.Num()!=1||ReadBed.Links[0].Beds[0].Parent!=0||!ReadBed.Seat.Equals(PairBed.Seat)) return false;
+    const auto& Read=ReadBed.Links[0];
+    if(!SameStoredBrick(Restored.Part,Low.Part)||!SameStoredBrick(Read.Other,Joint.Other)||
+       Read.Offset!=Joint.Offset||Read.Beds[0].Wear!=Joint.Beds[0].Wear) return false;
 
     auto Rig=MakeUnique<FStreet>(Source.Pawn);
     Rig->Materials=Source.Materials;
@@ -384,7 +420,7 @@ bool CheckBrick038(FStreet& Source)
         V BedPoint=At;
         const double Bed=FPart::SharedCut(Restored.Part,Jamb,0.,BedPoint);
         const double Unit=Jamb.Size.X*Jamb.CourseHeight()*Rig->Tune.BrickBonds*Rig->Tune.BendScale(Jamb);
-        const double Due=Bed*Unit*(1.-Read.Wear),Course=FMath::Sqrt(Jamb.Area())*Unit-Jamb.DamagedWork(At);
+        const double Due=Bed*Unit*(1.-Read.Beds[0].Wear),Course=FMath::Sqrt(Jamb.Area())*Unit-Jamb.DamagedWork(At);
         // This would cut the jamb if the bed were free. Independently price
         // the differential as the change of point compliance on detachment.
         const double Work=Course+.5*Due;
@@ -426,6 +462,181 @@ bool CheckBrick038(FStreet& Source)
     Rig->Parts.GetKeys(Released);
     for(auto* Body:Released) Rig->Remove(Body);
     return Good&&Rig->Parts.IsEmpty()&&Rig->BrickJoints.IsEmpty();
+}
+
+// Divide the 038 jamb across its middle. The tip is carried by member
+// one but its offset is still measured from the sill, member zero.
+bool CheckBrick039(FStreet& Source)
+{
+    constexpr uint32 Version=0x4D420039u;
+    FRecord Island=BrickRecord(false);
+    const auto High=BrickRecord(true);
+    auto& Bed=Island.Joint.Emplace();
+    Bed.Seat=FTransform(Island.Part.Angle,Island.Part.Center);
+    Bed.Shape={7,9,8}; // Transient slots must never cross the archive.
+    for(int i=0;i<2;++i) {
+        auto& Link=Bed.Links.AddDefaulted_GetRef();
+        Link.Beds.Add({i,i?.8125f:.1875f});
+        Link.Offset=FVector2D(-72.,88.+96.*i);
+        auto& Cell=Link.Other;
+        Cell=High.Part;
+        Cell.Kind=FPart::Loose;
+        Cell.Size.Z=96.;
+        Cell.UV.G*=.5f;
+        if(i) Cell.Outline.Last().Y=.5;
+        else {
+            Cell.Outline={{0,0},{1,0},{1,1},{0,1}};
+            Cell.UV.A+=Cell.UV.G;
+            Cell.Wear=.25f;
+        }
+        Cell.TornEdges.Add(i);
+        Cell.MarkCourse(V(12.,0.,0.),81.+i);
+    }
+    Bed.Place(Island.Part);
+    auto Transfer=[&](FArchive& Ar,FRecord& Item) {
+        Item.Header(Ar,Version);
+        return !Ar.IsError()&&Item.MasonryFields(Ar,Version)&&!Ar.IsError();
+    };
+    TArray<uint8> Bytes;
+    FMemoryWriter Out(Bytes);
+    if(!Transfer(Out,Island)) return false;
+    // Measure both boundaries with real records. Corrupt the count and
+    // the final link in the input, without relaxing writer validation.
+    FRecord Prefix=Island;
+    Prefix.Joint.Reset();
+    TArray<uint8> Bound;
+    FMemoryWriter Mark(Bound);
+    if(!Transfer(Mark,Prefix)) return false;
+    Mark<<Bed.Seat;
+    const int64 CountAt=Mark.Tell();
+    Prefix=Island;
+    Prefix.Joint->Links.SetNum(1);
+    Prefix.Joint->Shape.Reset();
+    Mark.Seek(0);
+    if(!Transfer(Mark,Prefix)) return false;
+    const int64 TipAt=Mark.Tell();
+    auto Refuses=[&](const TArray<uint8>& Data) {
+        FRecord Trial;
+        FMemoryReader In(Data);
+        return !Transfer(In,Trial);
+    };
+    auto Rejects=[&](int64 At,auto Value) {
+        auto Broken=Bytes;
+        FMemoryWriter Edit(Broken);
+        Edit.Seek(At);
+        Edit<<Value;
+        return !Edit.IsError()&&Broken.Num()==Bytes.Num()&&Refuses(Broken);
+    };
+    TArray<uint8> Short;
+    Short.Append(Bytes.GetData(),Bytes.Num()-1);
+    const int64 OffsetAt=TipAt+sizeof(int32);
+    if(!Refuses(Short)||!Rejects(CountAt,uint8(0))||!Rejects(CountAt,uint8(255))||
+       !Rejects(TipAt,int32(-1))||!Rejects(TipAt,int32(2))||!Rejects(TipAt,int32(0))||
+       !Rejects(OffsetAt,FVector2D(-72.,183.))||!Rejects(OffsetAt,FVector2D(-72.,185.))||
+       !Rejects(OffsetAt+sizeof(FVector2D),1.f)) return false;
+    FRecord Restored;
+    FMemoryReader In(Bytes);
+    if(!Transfer(In,Restored)||!In.AtEnd()||!Restored.Joint||!Restored.Joint->Shape.IsEmpty()) return false;
+    auto Rig=MakeUnique<FStreet>(Source.Pawn);
+    Rig->Materials=Source.Materials;
+    Rig->RubbleContact=Source.RubbleContact;
+    Rig->Tune=Source.Tune;
+    Rig->Player.Body=Source.Player.Body;
+    auto* M=Restored.Spawn(*Rig);
+    if(!M) return false;
+    ON_SCOPE_EXIT {Rig->Remove(M);};
+    const auto* Read=Rig->BrickJoints.Find(M);
+    const auto& B=Island.Body;
+    const V Normal=B.R.Vector();
+    const double Kg=Island.Part.Kilograms()+High.Part.Kilograms();
+    const V Hub=(Island.Part.MassCenter()*Island.Part.Kilograms()+High.Part.MassCenter()*High.Part.Kilograms())/Kg;
+    const V Com=B.P+B.R.RotateVector(Bed.Seat.InverseTransformPosition(Hub));
+    if(!Read||Read->Links.Num()!=2||Read->Shape.Num()!=3||!Read->Seat.Equals(Bed.Seat)||
+       Rig->Parts.Num()!=1||!M->IsSimulatingPhysics()||!M->IsGravityEnabled()||
+       !M->GetComponentLocation().Equals(B.P,.01)||!M->GetComponentRotation().Equals(B.R,.01)||
+       FMath::Abs(M->GetMass()-Kg)>.01||!M->GetCenterOfMass().Equals(Com,.02)||
+       !M->GetPhysicsLinearVelocity().Equals(B.Velocity,.01)||!M->GetPhysicsAngularVelocityInRadians().Equals(B.Spin,.001))
+        return false;
+    auto Ray=[&](V At){return Rig->Trace(At+Normal*64.,At-Normal*64.,2.);};
+    for(int i=0;i<3;++i) {
+        const auto& Cell=i?Read->Links[i-1].Other:Rig->Parts.FindChecked(M);
+        const auto& Original=i?Bed.Links[i-1].Other:Island.Part;
+        if(i&&(Read->Links[i-1].Beds[0].Parent!=i-1||Read->Links[i-1].Offset!=Bed.Links[i-1].Offset||
+           Read->Links[i-1].Beds[0].Wear!=Bed.Links[i-1].Beds[0].Wear)) return false;
+        const V C=B.P+B.R.RotateVector(Bed.Seat.InverseTransformPosition(Original.Center));
+        if(!SameStoredBrick(Cell,Original)||!Cell.Center.Equals(C,.01)||!Cell.Angle.Equals(B.R,.01)) return false;
+        const auto Hit=Ray(C);
+        const V Face=C+Normal*12.;
+        if(!Hit.IsValidBlockingHit()||Hit.GetComponent()!=M||Hit.ElementIndex!=Read->Shape[i]||
+           !Hit.ImpactPoint.Equals(Face,.1)||!M->GetPhysicsLinearVelocityAtPoint(Face).Equals(B.Velocity+(B.Spin^(Face-Com)),.05))
+            return false;
+    }
+    return !Ray(B.P+B.R.RotateVector(V(0.,62.,133.))).bBlockingHit;
+}
+
+// Opposite corners arrive first. The diagonal is not a bond. Each
+// later cell has two support paths with different accumulated damage.
+bool CheckBrickLoop(FStreet& Source)
+{
+    FRecord Square=BrickRecord(false);
+    auto& Base=Square.Part;
+    Base.Size=V(24.,80.,80.);
+    Base.Outline={{0,0},{1,0},{1,1},{0,1}};
+    Base.Scars.Reset();
+    auto& Joint=Square.Joint.Emplace();
+    Joint.Seat=FTransform(Base.Angle,Base.Center);
+    Joint.Links.Add({Base,FVector2D(80.,80.),{}});
+    Joint.Links.Add({Base,FVector2D(80.,0.),{{0,.125f},{1,.25f}}});
+    Joint.Links.Add({Base,FVector2D(0.,80.),{{0,.625f},{1,.8125f}}});
+    Joint.Place(Base);
+    auto Transfer=[](FArchive& Ar,FRecord& Item) {
+        Item.Header(Ar,CheckpointVersion);
+        return !Ar.IsError()&&Item.MasonryFields(Ar,CheckpointVersion)&&!Ar.IsError();
+    };
+    TArray<uint8> Bytes;
+    FMemoryWriter Out(Bytes);
+    if(!Transfer(Out,Square)) return false;
+    FRecord Restored;
+    FMemoryReader In(Bytes);
+    if(!Transfer(In,Restored)||!In.AtEnd()||!Restored.Joint||!Restored.Joint->Shape.IsEmpty()) return false;
+    auto Rig=MakeUnique<FStreet>(Source.Pawn);
+    Rig->Materials=Source.Materials;
+    Rig->RubbleContact=Source.RubbleContact;
+    Rig->Tune=Source.Tune;
+    Rig->Player.Body=Source.Player.Body;
+    auto* M=Restored.Spawn(*Rig);
+    if(!M) return false;
+    ON_SCOPE_EXIT {Rig->Remove(M);};
+    const auto* Read=Rig->BrickJoints.Find(M);
+    const auto& B=Square.Body;
+    if(!Read||Read->Links.Num()!=3||Read->Shape.Num()!=4||!Read->Links[0].Beds.IsEmpty()||
+       !M->IsSimulatingPhysics()||FMath::Abs(M->GetMass()-4.*Base.Kilograms())>.01||
+       !M->GetCenterOfMass().Equals(B.P+B.R.RotateVector(V(0.,40.,40.)),.02)||
+       !M->GetPhysicsLinearVelocity().Equals(B.Velocity,.01)||!M->GetPhysicsAngularVelocityInRadians().Equals(B.Spin,.001))
+        return false;
+    for(int i=1;i<=2;++i) {
+        const auto& Edges=Read->Links[i].Beds;
+        if(Edges.Num()!=2) return false;
+        for(int j=0;j<2;++j) if(Edges[j].Parent!=j||Edges[j].Wear!=Joint.Links[i].Beds[j].Wear) return false;
+    }
+    // Locate the last pair of bonds by writing the same three-cell
+    // corner. Reject missing, duplicate, self and exhausted beds.
+    FRecord Partial=Square;
+    Partial.Joint->Links.Pop();
+    TArray<uint8> Prefix;
+    FMemoryWriter Short(Prefix);
+    if(!Transfer(Short,Partial)) return false;
+    const int64 End=Short.Tell();
+    auto Rejects=[&](int64 At,auto Value) {
+        auto Invalid=Bytes;
+        FMemoryWriter Edit(Invalid);
+        Edit.Seek(End+At);
+        Edit<<Value;
+        FRecord Trial;
+        FMemoryReader Input(Invalid);
+        return !Edit.IsError()&&!Transfer(Input,Trial);
+    };
+    return Rejects(0,uint8(4))&&Rejects(1,int32(1))&&Rejects(9,int32(3))&&Rejects(13,1.f);
 }
 
 // The three lower bays are the last supports for one hanging bay.
@@ -1106,6 +1317,18 @@ void FStreet::Load()
             UE_LOG(LogTemp,Error,TEXT("Mixed 038 brick joint changed damage, shape or motion, or accepted corrupt material"));
         } else {
             UE_LOG(LogTemp,Display,TEXT("Mixed 038 brick joint restored one moving body, two faces and a clear opening, rejected six corrupt records"));
+        }
+        if(!CheckBrick039(*this)) {
+            ChecksOK=false;
+            UE_LOG(LogTemp,Error,TEXT("A 039 course changed a bed, shape or motion, or accepted an invalid link"));
+        } else {
+            UE_LOG(LogTemp,Display,TEXT("039 course restored three moving cells, both beds and a clear corner, rejected nine corrupt records"));
+        }
+        if(!CheckBrickLoop(*this)) {
+            ChecksOK=false;
+            UE_LOG(LogTemp,Error,TEXT("A loop lost a path or its wear, or accepted corrupt material"));
+        } else {
+            UE_LOG(LogTemp,Display,TEXT("03A ring restored four moving cells and four joints and rejected four corrupt paths"));
         }
         if(!CheckBearingResume(*this)) {
             ChecksOK=false;

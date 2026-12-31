@@ -297,6 +297,68 @@ static bool CheckSeatedRefill()
     return Valid;
 }
 
+// A closed mantle between two seats. The raised flank was measured
+// on the brute sculpt. Both open diameters can spend the full stroke.
+// Check a block and a rod just beyond the neutral reach as well.
+static bool CheckRefillRidge(double Target)
+{
+    constexpr double Horizon=1.62,Depth=.73,Ridge=.9496;
+    const V Zero=V::ZeroVector;
+    const double Rest=FMath::Pow(3.*Target/(4.*PI),1./3.);
+    const FRefillOutlet Outlet(Zero,1.,0.);
+    const TArray<int32> Faces{0,3,2,1,2,3,0,4,3,1,3,4,0,5,4,1,4,5,0,2,5,1,5,2};
+    bool Valid=true;
+    for(int Rate:{24,60,120}) for(int Barrier:{0,1,2,3}) {
+        const double Stop=Barrier==3?1.595:1.645;
+        const double Stroke=(1.37+1.91+2.63)/Rate;
+        TArray<V> Shape{V(0.,0.,Depth),V(0.,0.,-Depth),V(Ridge,0.,0.),V(0.,Rest,0.),V(-Ridge,0.,0.),V(0.,-Rest,0.)};
+        TArray<V> Flow{Zero,Zero};
+        bool Clear=true;
+        for(int i=2;i<6;++i) {
+            const V At=Shape[i],Axis=At.GetSafeNormal();
+            const auto Layer=FRefillThickness::Loaded(At,1.+2.*(Rest-At.Size()),1.);
+            const V Drive=Outlet.Refill(At,Axis,Zero,Zero,Zero,1.,1.);
+            const bool Blocked=Barrier&&i%2==0;
+            double Limit=3.,Margin=0.;
+            if(Blocked) {
+                FBearingPatch Patch;
+                V Normal=Zero;
+                const V Mid=Axis*(Stop+.05);
+                const bool Hit=Barrier!=2?
+                    Patch.Block(Mid,FQuat::Identity,V(.05,.4,.4),Horizon+.1,Normal):
+                    Patch.Shaft(Mid-V::UpVector*.4,Mid+V::UpVector*.4,.05,Horizon+.1,Normal);
+                if(!Hit||!Normal.Equals(Axis,1.e-7)) return false;
+                Limit=Patch.Depth;
+                Margin=(Barrier!=2?.023:.047)*Layer.At(Normal);
+            }
+            auto Slide=[&](V Start,V Step){return Step-Axis*FMath::Max(0.,((Start+Step)|Axis)-Limit);};
+            auto Fit=[&](V Delta,const FRefillThickness& Profile) {
+                const double H=Delta|Axis;
+                return H<=Limit-Margin?1.:FMath::Min(1.,Profile.Clip(Axis,H,Limit,Margin));
+            };
+            V Prior=Zero;
+            for(int j=0;j<Rate;++j) {
+                const V Step=Layer.Advance(At,Prior,Drive,Stroke,Horizon,Axis,Slide,Fit);
+                Clear&=V::Dist(Prior,Step)<=Stroke+1.e-6&&((At+Step)|Axis)<=Limit+1.e-7;
+                Prior=V(FVector3f(Step));
+            }
+            const double Height=(At+Prior)|Axis;
+            const double Expected=Blocked?Stop-.5*Margin:Horizon+.178*2.*FMath::Max(0.,At.Size()-Rest);
+            Clear&=FMath::Abs(Height-Expected)<1.e-6;
+            Flow.Add(Prior);
+        }
+        double Loss=0.;
+        const double Tension=FScan::Pressurize(Shape,Flow,Faces,Zero,Target,0.,1.,&Loss);
+        const double Bulk=((Shape[2]-Shape[4])|((Shape[3]-Shape[5])^(Shape[0]-Shape[1])))/6.;
+        const double Rise=.5*(V::Dist(Shape[2],Shape[4])-V::Dist(Shape[3],Shape[5]));
+        UE_LOG(LogTemp,Display,TEXT("Refill ridge %d Hz barrier %d rise %.6f tension %.6f bulk %.7f loss %.7f clear %d"),
+            Rate,Barrier,Rise,Tension,Bulk,Loss,int(Clear));
+        Valid&=Clear&&Tension>0.&&FMath::Abs(Bulk-(1.-Loss)*Target)<1.e-6&&
+            (Barrier||(Rise>.03&&Loss<1.e-7&&Tension<1.));
+    }
+    return Valid;
+}
+
 // A pair of free oblique fibres must not narrow as the mantle
 // refills through a tall slot. Tilt the same chamber to exercise
 // the cross terms, and verify a low roof, broad bay and closed vise.
@@ -3739,6 +3801,49 @@ void FStreet::Verify(bool Write)
                 TEXT("A released window course prepares independent hulls before publishing its first support"));
             Require(SameBays&&PrismCount>=BayCooks&&OnBay>0&&ThroughGlass>0,
                 TEXT("Grouped window supports keep the serial hulls, box seats, inertia and open sight lines"));
+        }
+        // Project angular momentum about a known point on the lower bed.
+        // The clipped head tilts the principal axes within the wall. Use
+        // the actual open masonry prisms as an independent inertia check.
+        {
+            auto TiltRig=MakeUnique<FStreet>(Pawn);
+            TiltRig->Materials=Materials;
+            TiltRig->RubbleContact=RubbleContact;
+            TiltRig->Tune=Tune;
+            TiltRig->Tune.BearingSlip=9.f;
+            FPart TiltBay=Elevation;
+            TiltBay.Kind=FPart::Hanging;
+            TiltBay.Site=TiltRig->Sites.AddDefaulted();
+            TiltBay.Center=V(1710.,1710.,34200.);
+            TiltBay.Size.Y=275.;
+            TiltBay.UV.R=1.f/6;
+            TiltBay.Outline={{0,0},{1,0},{1,.5},{.5,1},{0,1}};
+            for(int Side:{-1,1,0}) {
+                TiltBay.Angle=Rot(0.,Side*37.,0.);
+                auto* TiltBody=TiltRig->Add(TiltBay);
+                const V TiltSeat=TiltBay.Center+TiltBay.Angle.RotateVector(V(-22.,-36.,-156.));
+                const bool Fastened=!TiltBody->IsSimulatingPhysics();
+                TiltRig->LoseBearing(TiltBody,MakeArrayView(&TiltSeat,Side?1:0));
+                const auto& ReleasedBay=TiltRig->Parts.FindChecked(TiltBody);
+                const V Omega=TiltBody->GetPhysicsAngularVelocityInRadians();
+                const V Drift=TiltBody->GetPhysicsLinearVelocity();
+                const V Lever=ReleasedBay.MassCenter()-TiltSeat;
+                const V BearingAxis=(Up^Lever).GetSafeNormal();
+                const double BayKg=ReleasedBay.Kilograms();
+                const double Expected=Side?BayKg*Lever.Size2D()*FMath::Sqrt(2.*Tune.Gravity*TiltRig->Tune.BearingSlip):0.;
+                const double Carried=BearingAxis|(ReleasedBay.Moment(Omega)+(Lever^(Drift*BayKg)));
+                const double Slip=(Drift-(Omega^Lever)).Size();
+                UE_LOG(LogTemp,Display,TEXT("Bay pivot %d omega %.6f target %.3f measured %.3f seat %.6f"),
+                    Side,Omega|BearingAxis,Expected,Carried,Slip);
+                Require(Fastened&&TiltBody->IsSimulatingPhysics()&&ReleasedBay.Kind==FPart::FallingSpan&&
+                    ReleasedBay.WindowSolids().Num()==4&&FMath::Abs(TiltBody->GetMass()-BayKg)<.01&&
+                    TiltBody->GetCenterOfMass().Equals(ReleasedBay.MassCenter(),.02)&&Slip<.01&&
+                    (Side?Expected>0.&&FMath::Abs(Carried-Expected)<.001*Expected:
+                        Drift.IsNearlyZero()&&Omega.IsNearlyZero()),
+                    TEXT("A clipped window turns about its last seat with the incoming angular momentum and drops from rest without a seat"));
+                TiltRig->RigidReceivers.Remove(TiltBody);
+                TiltRig->Remove(TiltBody);
+            }
         }
         FStreetTuning Tied=Tune;
         Tied.BearingSlip=0;
@@ -9124,6 +9229,9 @@ void FStreet::Verify(bool Write)
                         TEXT("Changing mesh focus preserves the submerged return at the same wet surface points"));
                 }
                 SeamPool->CatchCrests();
+                extern bool CheckGasReturn(const FFlood&,FStreet&,int,int);
+                Require(CheckGasReturn(*SeamPool,*PacketRig,CatchHz,CatchSide),
+                    TEXT("The foam rises above the depressed liquid without reversing the first downward stroke of the falling column"));
                 // Raise the receiver above even the youngest parcel. Both pools
                 // retain the same paid air. Only one knows where the tip landed.
                 if(SeamPool->FallingFilm.Num()==1) {
@@ -12331,6 +12439,72 @@ void FStreet::Verify(bool Write)
             Driver->Body->DestroyComponent();
         }
     };
+    auto CheckRepairReturns=[&](int32 RepairSite) {
+        const auto& Shop=Sites[RepairSite];
+        UPrimitiveComponent* Start[4]{};
+        UPrimitiveComponent* End[4]{};
+        int Panels=0,Painted=0;
+        double Area=0.,Mass=0.;
+        for(const auto& [Panel,Wall]:Parts) {
+            if(Wall.Site!=RepairSite||Wall.Kind!=FPart::Wall||
+               (Wall.Finish!=Shop.Front&&Wall.Finish!=TEXT("brick"))) continue;
+            const int Side=(FMath::RoundToInt(Wall.Angle.Yaw/90.)%4+4)%4;
+            const V Out=Rot(0,90*Side,0).Vector(),Along=Up^Out;
+            const bool StreetSide=Side==0||Side==3;
+            ++Panels;
+            Area+=Wall.Area();
+            Mass+=Wall.Kilograms();
+            if(FMath::IsNearlyEqual(Wall.Size.Z,410.,.001)) {
+                if(!StreetSide||((Wall.Center-Shop.Center)|Along)<0.) Start[Side]=Panel;
+                if(!StreetSide||((Wall.Center-Shop.Center)|Along)>0.) End[Side]=Panel;
+            }
+            // Read the published exterior in world coordinates. A tighter
+            // bounding box must not move the printed door or its surround.
+            auto* SkinPanel=Cast<Skin>(Panel);
+            const auto* Face=SkinPanel?SkinPanel->GetProcMeshSection(0):nullptr;
+            if(!Face||(StreetSide?Wall.Finish!=Shop.Front:Wall.Finish!=TEXT("brick"))||
+               SkinPanel->GetMaterial(0)!=Surface(Wall.Finish)||FMath::Abs(Wall.Size.X-24.)>.001) continue;
+            int Samples=0;
+            bool Aligned=true;
+            const FTransform Pose=Panel->GetComponentTransform();
+            for(const auto& Vertex:Face->ProcVertexBuffer) {
+                if((Pose.TransformVectorNoScale(Vertex.Normal)|Out)<.999) continue;
+                const V Local=Pose.TransformPosition(Vertex.Position)-Shop.Center;
+                const FVector2D Expected((868.-(Local|Along))/1736.,1.-Local.Z/410.);
+                Aligned&=FMath::Abs((Local|Out)-880.)<.01&&Vertex.UV0.Equals(Expected,.00001);
+                ++Samples;
+            }
+            Painted+=Aligned&&Samples>=4;
+        }
+        // Unwrap the perimeter at the centre of the 24 cm wall, less two shutters.
+        const double Due=4.*1736.*410.-2.*890.*410.*(.952-.04);
+        Require(Panels==10&&FMath::Abs(Area-Due)<.01&&FMath::Abs(Mass-Due*24.*.0016)<.01,
+            TEXT("The four repair walls retain their full masonry area and mass outside the two door openings"));
+        Require(Painted==10,TEXT("All repair faces and party walls retain their world-space atlas coordinates"));
+        auto Seat=[&](UPrimitiveComponent* Panel,V At,V Normal) {
+            FHitResult Hit;
+            return Panel&&Panel->LineTraceComponent(Hit,At+Normal*32.,At-Normal*5.,FCollisionQueryParams{})&&
+                Hit.ImpactPoint.Equals(At,.01)&&(Hit.ImpactNormal|Normal)>.999&&
+                Parts.FindChecked(Panel).Outline.Num()>=3&&Parts.FindChecked(Panel).ClosestOnPrism(At).Equals(At,.01);
+        };
+        for(int Side=0;Side<4;++Side) {
+            auto* Through=End[Side];
+            auto* Return=Start[(Side+1)%4];
+            const V Out=Rot(0,Side*90.,0).Vector(),Along=Up^Out;
+            // Trace the two actual solids independently so even a buried
+            // cut end must meet the back face at the same plane.
+            bool Closed=true;
+            for(double Z:{1.,409.}) for(double Depth:{857.,879.}) {
+                const V Bed=Shop.Center+Out*856.+Along*Depth+Up*Z;
+                Closed&=Seat(Through,Bed,-Out)&&Seat(Return,Bed,Out);
+            }
+            const V Corner=Shop.Center+Along*880.+Up*205.;
+            const bool Reach=Seat(Through,Corner+Out*879.,Along)&&Seat(Return,Corner+Out*855.,Along);
+            UE_LOG(LogTemp,Display,TEXT("Repair turn %d bed %d reach %d painted %d area %.2f mass %.3f"),
+                Side,int(Closed),int(Reach),Painted,Area,Mass);
+            Require(Closed&&Reach,TEXT("Each repair corner meets through its full depth and both faces reach the outside edge"));
+        }
+    };
     // The diner has a matching pair of short fittings on the other
     // side of the road. Exercise the actual edge and its steel backing.
     // Load the small steel fitting itself, then remove the bearing
@@ -12363,6 +12537,7 @@ void FStreet::Verify(bool Write)
                     AtFitting(PlateCentre).GetComponent()==Tap.GetComponent(),
                     TEXT("A knock on the steel plate loads the local door once without losing either fitting"));
                 if(DirectPin) {
+                    CheckRepairReturns(RepairIndex);
                     const FPart* Backing=nullptr;
                     int Matches=0;
                     for(const auto& [Panel,Piece]:Parts) if(Piece.Site==RepairIndex&&Piece.Kind==FPart::Wall&&
@@ -12628,6 +12803,51 @@ void FStreet::Verify(bool Write)
         const auto Beside=Trace(Ray-V(0.,900.,0.),Ray+Along-V(0.,900.,0.));
         if(StrikeRail) {
             OpenBuilding(Diner);
+            // The diner's south and east elevations are brick. Both street
+            // elevations change gauge at the top of the display.
+            const auto& Cafe=Sites[Diner];
+            for(double Level:{285.,287.}) {
+                UPrimitiveComponent* First[4]{};
+                UPrimitiveComponent* Last[4]{};
+                int Windows=0;
+                double StreetSpan=0.,BrickSpan=0.;
+                for(const auto& [Panel,Wall]:Parts) {
+                    if(Wall.Site!=Diner||Wall.Kind!=FPart::Wall||
+                       (Wall.Finish!=Cafe.Front&&Wall.Finish!=TEXT("brick"))) continue;
+                    const V Delta=Wall.Center-Cafe.Center;
+                    if(FMath::Abs(Delta.Z-Level)>=.5*Wall.Size.Z) continue;
+                    const int Face=(FMath::RoundToInt(Wall.Angle.Yaw/90.)%4+4)%4;
+                    const double Across=Delta|(Up^Wall.Angle.Vector());
+                    if(Across-.5*Wall.Size.Y<-800.) First[Face]=Panel;
+                    if(Across+.5*Wall.Size.Y>800.) Last[Face]=Panel;
+                    const double Width=Wall.Area()/Wall.Size.Z;
+                    (Wall.Finish==Cafe.Front?StreetSpan:BrickSpan)+=Width;
+                    if(Wall.Glazing()&&Wall.Outline.Num()==4&&FMath::Abs(Width-Wall.Size.Y)<.001&&
+                       FMath::Abs(Wall.UV.B*1736.-(868.+Across-.5*Width))<.001&&
+                       FMath::Abs(Wall.UV.R*1736.-Width)<.001) ++Windows;
+                }
+                Require(FMath::Abs(StreetSpan-3472.)<.01&&FMath::Abs(BrickSpan-3472.)<.01&&
+                    Windows==(Level<286.?6:0),TEXT("Diner turns preserve each material and six uncut pane frames"));
+                auto Half=[&](int Face){return Level<286.&&(Face==1||Face==2)?2.5:12.;};
+                auto Touch=[](UPrimitiveComponent* Panel,V At,V Normal) {
+                    FHitResult Hit;
+                    return Panel&&Panel->LineTraceComponent(Hit,At+Normal*26.,At-Normal*2.,FCollisionQueryParams{})&&
+                        Hit.ImpactPoint.Equals(At,.01)&&(Hit.ImpactNormal|Normal)>.999;
+                };
+                for(int Face=0;Face<4;++Face) {
+                    const int Next=(Face+1)%4;
+                    const V N=Rot(0,Face*90.,0).Vector(),T=Up^N;
+                    const V Turn=Cafe.Center+N*(868.-Half(Face))+T*868.+Up*Level;
+                    bool Met=true;
+                    for(double Depth:{1.-Half(Next),Half(Next)-1.}) {
+                        const V Bed=Turn+T*Depth;
+                        Met&=Touch(Last[Face],Bed,-N)&&Touch(First[Next],Bed,N);
+                    }
+                    UE_LOG(LogTemp,Display,TEXT("Diner turn %d z %.0f joint %d panes %d street %.2f party %.2f"),
+                        Face,Level,int(Met),Windows,StreetSpan,BrickSpan);
+                    Require(Met,TEXT("Diner returns share their actual thickness just above and below the transom"));
+                }
+            }
             const auto Strike=Trace(Ray,Ray+Along);
             TGuardValue<FCreature> SaveClimber(Scout,FCreature{});
             const V Perch(826.,-1300.,58.5),Ankle=Perch+Up*4.;
@@ -15535,10 +15755,11 @@ void FStreet::Verify(bool Write)
                     BraceJamb.Outline={{0.,0.},{1.,0.},{1.,1.},{.25,1.},{0.,.75}};
                     BraceJamb.Center+=Up*3.;
                     ShieldFace=JambFirst?BraceJamb:BraceSill;
-                    BracePair.Other=JambFirst?BraceSill:BraceJamb;
-                    BracePair.Offset=JambFirst?FVector2D(72.,-136.):FVector2D(-72.,136.);
+                    auto& BraceLink=BracePair.Links.AddDefaulted_GetRef();
+                    BraceLink.Other=JambFirst?BraceSill:BraceJamb;
+                    BraceLink.Offset=JambFirst?FVector2D(72.,-136.):FVector2D(-72.,136.);
                     BracePair.Seat=FTransform(ShieldFace.Angle,ShieldFace.Center);
-                    BracePair.Wear=0.f;
+                    BraceLink.Beds.Add({0,0.f});
                     BracePair.Place(ShieldFace);
                 };
                 // Hold the exposed jamb at the same off-centre material point.
@@ -15667,8 +15888,8 @@ void FStreet::Verify(bool Write)
                     const auto PlateHit=PlateRig->Trace(Puncher.StrokePoint(Puncher.Power,0.),Puncher.StrokePoint(Puncher.Power,1.),
                         Width,Puncher.Body);
                     if(PairedGuard) {
-                        const FPart& BraceJamb=JambFirst?ShieldFace:BracePair.Other;
-                        const FPart& BraceSill=JambFirst?BracePair.Other:ShieldFace;
+                        const FPart& BraceJamb=JambFirst?ShieldFace:BracePair.Links[0].Other;
+                        const FPart& BraceSill=JambFirst?BracePair.Links[0].Other:ShieldFace;
                         Require(PlateHit.IsValidBlockingHit()&&PlateHit.GetComponent()==GuardPanelBody&&
                             PlateHit.ElementIndex==(JambFirst?0:1)&&BraceJamb.ClosestOnPrism(PalmSite).Equals(PalmSite,.1)&&
                             FMath::Abs(V::Dist(BraceSill.ClosestOnPrism(PalmSite),PalmSite)-93.)<.1&&
@@ -18980,8 +19201,9 @@ void FStreet::Verify(bool Write)
             // same previously planted pose and all three real hull paths.
             for(bool ArchSqueeze:{false,true}) for(int ArchSide:{0,1}) {
                 V EmptyToe=V::ZeroVector;
-                for(int ArchCase:{0,1,2,3,4,5,6}) {
+                for(int ArchCase:{0,1,2,3,4,5,6,7}) {
                     const bool ArchTurn=ArchCase>=5,ArchSpin=ArchCase==6;
+                    const bool ArchRoll=ArchCase==7;
                     if(ArchTurn&&ArchSqueeze) continue;
                     const bool ArchFixed=ArchCase==4;
                     if(ArchFixed&&!ArchSqueeze) continue;
@@ -19045,7 +19267,19 @@ void FStreet::Verify(bool Write)
                     // its normal, moving the rim tangentially by its arc length.
                     // The initial face leaves 2 cm under the nearest toe.
                     constexpr double ArchTwist=PI/4.;
-                    if(ArchTurn) {
+                    if(ArchRoll) {
+                        // Swing round the outside of the shin. The centre
+                        // advances by the rim's arc length so the broad
+                        // face cannot drive through the chest on the way.
+                        const FQuat RollStart=ArchBlock.Angle.Quaternion()*FQuat(Up,.5*PI);
+                        const double RollLead=.5*PI*ArchRadius;
+                        double RollLift=RollLead;
+                        for(V Point:ArchWalker.Pose) RollLift=FMath::Max(RollLift,
+                            ((PivotPoint-ArchSpace.TransformPosition(Point))|ArchIn)+.5*ArchBlock.Size.X+2.);
+                        const V RollFrom=ArchWalker.Pos()+ChestTowardToe*(1.05*ArchRadius+RollLead)-ArchIn*RollLift;
+                        ArchSteel->SetWorldLocationAndRotation(RollFrom,
+                            RollStart,false,nullptr,ETeleportType::TeleportPhysics);
+                    } else if(ArchTurn) {
                         const V ArchStart=ArchBlock.Center+ChestTowardToe*(ArchSideGap-2.)-ArchIn*(ArchRadius*ArchTwist);
                         const FQuat Turned=FQuat(ChestTowardToe,ArchSpin?(ArchSide?-ArchTwist:ArchTwist):0.)*
                             ArchBlock.Angle.Quaternion();
@@ -19107,23 +19341,25 @@ void FStreet::Verify(bool Write)
                         ArchContinuous=ArchWalker.SkinStep+1==Frame&&ArchTrack.Continuous;
                         if(ArchTurn) {
                             CrossesChord=false;
-                            const FLimbMotion ArchMotion(ArchTrack.Start,ArchTrack.End);
+                            FLimbMotion ArchMotion(ArchTrack.Start,ArchTrack.End);
+                            if(ArchRoll) {
+                                ArchMotion.Start.NormalizeRotation();
+                                ArchMotion.End.NormalizeRotation();
+                            }
                             // The animal stays in place. Check the real prior joint.
                             // Deform uses the lifted pad pivot for the hook test.
                             const V ArchPivot=ArchBegin.TransformPosition(ArchPrior[ArchSide].TransformPositionNoScale(
                                 ArchLocal+Up*(.115-ArchLocal.Z)));
                             const V ArchFrom[]={ArchTrack.Start.InverseTransformPositionNoScale(ArchPivot)};
                             const V ArchTo[]={ArchTrack.End.InverseTransformPositionNoScale(PivotPoint)};
-                            VisitContactHulls(ArchSteel->BodyInstance,[&](const auto& Hull,const FTransform& ArchBasis,const FBox&) {
+                            VisitContactHulls(ArchSteel->BodyInstance,[&](const auto& Hull,const FTransform& ArchBasis,const FBox& ArchHullBox) {
                                 Chaos::FVec3 ArchOut;
                                 const double Gap=Hull.PhiWithNormal(ArchTo[0],ArchOut);
-                                // The same support normal in world space at both ends
-                                // stays fixed throughout shortest-arc rotation. Signed
-                                // distance to this plane is linear along every toe chord.
+                                // Only the transverse roll changes the world normal.
                                 ArchContinuous&=ArchTrack.Step==Frame&&ArchSpace.Equals(ArchBegin)&&ArchPivot.Equals(PivotPoint,.001)&&
                                     FMath::Abs(ArchTrack.Start.GetRotation().GetNormalized().AngularDistance(
-                                        ArchTrack.End.GetRotation().GetNormalized())-(ArchSpin?ArchTwist:0.))<.0001&&
-                                    ArchTrack.Start.TransformVectorNoScale(ArchOut).Equals(ChestTowardToe,.0001)&&
+                                        ArchTrack.End.GetRotation().GetNormalized())-(ArchRoll?.5*PI:ArchSpin?ArchTwist:0.))<.0001&&
+                                    ArchTrack.Start.TransformVectorNoScale(ArchOut).Equals(ArchRoll?ArchIn:ChestTowardToe,.0001)&&
                                     ArchTrack.End.TransformVectorNoScale(ArchOut).Equals(ChestTowardToe,.0001)&&
                                     ArchBasis.InverseTransformPositionNoScale(PivotPoint).Equals(ArchTo[0],.001);
                                 ArchRoom=Gap+FMath::Min(.0,(ArchFrom[0]-ArchTo[0])|ArchOut);
@@ -19135,6 +19371,46 @@ void FStreet::Verify(bool Write)
                                 FBox ArchBounds(ForceInit);
                                 double ArchRadius2=0.;
                                 ArchWhole=ArchRoom-.125*ArchMotion.ChordBend(ArchFrom,ArchTo,ArchBounds,ArchRadius2);
+                                if(ArchRoll) {
+                                    const double RollAngle=ArchMotion.Start.GetRotation().AngularDistance(ArchMotion.End.GetRotation());
+                                    const double RollTravel=V::Distance(ArchMotion.Start.GetLocation(),ArchMotion.End.GetLocation());
+                                    // For remaining angle a, the rim reaches R sin(a) <= R a
+                                    // back toward the core. Bound it over the recorded sweep.
+                                    const V RollSweep=ArchMotion.Start.GetLocation()-ArchMotion.End.GetLocation();
+                                    const double RollCore=((ArchMotion.End.GetLocation()-ArchWalker.Pos())|ChestTowardToe)-
+                                        ArchRadius-.5*ArchBlock.Size.X+FMath::Min(0.,(RollSweep|ChestTowardToe)-ArchRadius*RollAngle);
+                                    Require(RollCore>ArchMargin&&(RollSweep|ArchIn)+.5*ArchBlock.Size.X*RollAngle<0.,
+                                        TEXT("The rolling rim clears the chest and never advances past the final shin contact"));
+                                    // Bound the lost distance between samples independently.
+                                    // A fixed point in the moving frame has second derivative
+                                    // bounded by angle^2 * radius + 2 * angle * translation.
+                                    double RollRoom=DBL_MAX;
+                                    auto RollClearance=[&](V ArchSite) {
+                                        const double ReachCm=FMath::Max(V::Distance(ArchSite,ArchMotion.Start.GetLocation()),
+                                            V::Distance(ArchSite,ArchMotion.End.GetLocation()));
+                                        const double BendAllowance=(RollAngle*RollAngle*ReachCm+2.*RollAngle*RollTravel)/(8.*16.*16.);
+                                        for(int n=0;n<=16;++n)
+                                            RollRoom=FMath::Min(RollRoom,(ArchMotion.At(n/16.).InverseTransformPosition(ArchSite)|ArchOut)-ArchLipPlane-BendAllowance);
+                                    };
+                                    RollClearance(ArchPivot);
+                                    for(V Printed:ArchPrint) RollClearance(ArchBegin.TransformPosition(Printed));
+                                    // Same rotations and endpoint. Start the centre on the
+                                    // opposite side so that it passes through the pivot.
+                                    FLimbMotion ArchIntercept=ArchMotion;
+                                    ArchIntercept.Start.SetLocation(2.*ArchPivot-ArchIntercept.End.GetLocation());
+                                    const V CrossingFrom[]={ArchIntercept.Start.InverseTransformPosition(ArchPivot)};
+                                    Chaos::FVec3 RollGauge;
+                                    const double OutsideCm=Hull.PhiWithNormal(CrossingFrom[0],RollGauge);
+                                    const double InsideCm=Hull.PhiWithNormal(ArchIntercept.At(.5).InverseTransformPosition(ArchPivot),RollGauge);
+                                    FSkinPlane ContactPlane;
+                                    const bool Bypassed=!ArchMotion.Hold(Hull,ArchHullBox,ArchFrom,ArchTo,ContactPlane);
+                                    const bool ArchCaught=ArchIntercept.Hold(Hull,ArchHullBox,CrossingFrom,ArchTo,ContactPlane);
+                                    UE_LOG(LogTemp,Display,TEXT("Arch roll %d whole %.3f clear %.3f bypass %d intercept %.3f to %.3f caught %d"),
+                                        ArchSide,ArchWhole,RollRoom,int(Bypassed),OutsideCm,InsideCm,int(ArchCaught));
+                                    Require(OutsideCm>ArchMargin&&InsideCm<-.1&&Gap>ArchMargin&&ArchCaught&&Bypassed&&
+                                        ArchWhole<ArchMargin&&RollRoom>ArchMargin,
+                                        TEXT("Only the intercepted ankle enters the rotating plate between two clear endpoints"));
+                                }
                             });
                         }
                     }
@@ -19189,7 +19465,8 @@ void FStreet::Verify(bool Write)
                         UE_LOG(LogTemp,Display,TEXT("Turning arch %d spin %d prior %.3f hit %.3f final %.3f normal %.3f whole %.3f limit %.3f sole %.3f to %.3f peak %.3f stroke %.3f continuous %d free %d chord %d"),
                             ArchSide,int(ArchSpin),ArchPriorGap,BareGap,ArchFinal,ArchRoom,ArchWhole,ArchMargin,
                             ArchFirst,ArchEndRoom,ArchPeak,ArchStroke,int(ArchContinuous),int(!ArchPad.Support.IsValid()),int(CrossesChord));
-                        Require(ArchContinuous&&!ArchPad.Support.IsValid()&&ArchRoom>ArchMargin&&FMath::Abs(ArchFirst-2.)<.02&&
+                        Require(ArchContinuous&&!ArchPad.Support.IsValid()&&ArchRoom>ArchMargin&&
+                            (ArchRoll?(ArchFirst>ArchMargin&&ArchPriorGap>1.95):FMath::Abs(ArchFirst-2.)<.02)&&
                             CrossesChord&&ArchPriorGap>.31&&BareGap<-.1&&ArchFinal>=-.25&&
                             ArchEndRoom>.31&&ArchPeak<=ArchStroke,
                             TEXT("A turning plate can catch a shin without pulling any clear toe through its face"));
@@ -42003,6 +42280,7 @@ void FStreet::Verify(bool Write)
             Require(CheckSeatedRefill(),TEXT("A loaded flank reaches the same stationary soft lip at each rate and releases within one stroke"));
             Require(CheckFlankRate(),TEXT("An oblique refill has one shear loss and the same endpoint at every step rate"));
             Require(CheckBraceRim(),TEXT("Shoulder drive continues past a finite support and only its covered fibres turn under load"));
+            Require(CheckRefillRidge(LoadScan(TEXT("brute"))[0].RestVolume),TEXT("A free muscle ridge retains its contour at full bulk and still stops on a narrow bearing"));
             Require(CheckSlabFlanks(),TEXT("A tall slot accepts displaced mantle without pulling its free sides together at the same volume"));
             Require(CheckLoadedTissueCells(),TEXT("A sustained pressure pulse leaves the grid upright and preserves impulse, torque and kinetic work"));
             Require(CheckChipWeld(NewObject<Skin>(Pawn)),TEXT("A turning chip holds a shorter clear weld only where the other loaded edge would cut it"));
@@ -48806,6 +49084,73 @@ void FStreet::Verify(bool Write)
                     (FromCover?Hidden<=Hertz/10:!Hidden),
                     TEXT("The rear shoulder and the foot stay in sight as a moving coach closes the lane"));
             }
+            // Barricade, frame 24. Beside the mid roof the whole
+            // centre plane clears, but the near lower quadrant does not.
+            TruckRig->Player.Body->SetWorldLocation(TruckHead,false,nullptr,ETeleportType::TeleportPhysics);
+            RumpSkin->SetWorldLocation(TruckHead);
+            VanPanel->SetWorldScale3D(V(9.80,2.52,2.86));
+            VanPanel->SetWorldLocation(TruckHead+V(174.,-310.5,40.5),false,nullptr,ETeleportType::TeleportPhysics);
+            VanPanel->SetPhysicsLinearVelocity(V::ZeroVector);
+            for(int Hertz:{24,60}) {
+                const Rot CabIntent(-7.,90.,0.);
+                const V CabEdge=TruckHead-V(0.,62.2254,62.2254);
+                const V CabStart=TruckHead+V(-91.52,-307.0,338.72);
+                const V CabLane=TruckHead+V(-91.52,-274.342,369.188);
+                const auto CabLens=FCollisionShape::MakeSphere(StreetLens::ProbeRadius(88.));
+                auto CabSees=[&](V Eye,V Spot) {
+                    return !World->LineTraceTestByChannel(Eye,Spot,ECC_Visibility,CabCheck);
+                };
+                auto CabPath=[&](V FromCab,V ToCab) {
+                    FHitResult CabBarrier;
+                    return !World->SweepSingleByChannel(CabBarrier,FromCab,ToCab,FQuat::Identity,ECC_Camera,CabLens,CabCheck);
+                };
+                const V CabPivot=StreetLens::Shoulder(TruckHead,88.);
+                bool CabPlane=true;
+                for(double CabX:{-48.4,0.,48.4}) for(double CabZ:{-35.2,0.,35.2})
+                    CabPlane&=CabSees(CabStart,TruckHead+V(CabX,0.,CabZ));
+                Require(CabPlane&&!CabSees(CabStart,CabEdge)&&CabPath(CabPivot,CabStart)&&
+                    CabSees(CabLane,TruckHead)&&CabSees(CabLane,CabEdge)&&CabPath(CabPivot,CabLane)&&CabPath(CabStart,CabLane),
+                    TEXT("The coach roof hides a nearby flank below nine clear rays with room for a higher swept view"));
+                TruckRig->View=CabIntent;
+                TruckRig->Lens=Rot(-46.6,90.,0.);
+                TruckRig->OrbitTrim=39.6;
+                TruckRig->ArmFraction=.29;
+                TruckRig->Camera=CabStart;
+                auto* CabCeiling=PrepareShape(TEXT("Cube"),TEXT("iron"),TruckHead+Up*390.,
+                    V(1100.,1100.,20.),Rot::ZeroRotator);
+                TruckRig->Solid(CabCeiling,false);
+                const bool CabClosed=CabPath(CabPivot,CabStart)&&!CabPath(CabPivot,CabLane);
+                TruckRig->OrbitCamera(1.f/Hertz,540.,V::ZeroVector);
+                Require(CabClosed&&TruckRig->Camera.Equals(CabStart,.1)&&TruckRig->View.Equals(CabIntent,.001),
+                    TEXT("A low ceiling keeps the first clear coach view when no higher lane is safe"));
+                CabCeiling->DestroyComponent();
+                double CabSpeed=0.,CabTilt=0.,CabMargin=DBL_MAX;
+                bool CabClear=true,CabShown=false;
+                for(int Beat=0;Beat<Hertz/3;++Beat) {
+                    const V Before=TruckRig->Camera;
+                    const double OldPitch=TruckRig->Lens.Pitch;
+                    TruckRig->OrbitCamera(1.f/Hertz,540.,V::ZeroVector);
+                    const V Eye=TruckRig->Camera;
+                    const auto Look=TruckRig->Lens;
+                    const bool CabExposed=CabSees(Eye,CabEdge);
+                    CabClear&=CabSees(Eye,TruckHead)&&CabPath(Before,Eye)&&CabPath(CabPivot,Eye)&&!InCoach(Eye)&&
+                        TruckRig->View.Equals(CabIntent,.001)&&FMath::Abs(Look.Yaw-CabIntent.Yaw)<.001&&(!CabShown||CabExposed);
+                    CabShown|=CabExposed;
+                    CabSpeed=FMath::Max(CabSpeed,V::Dist(Before,Eye)*Hertz);
+                    CabTilt=FMath::Max(CabTilt,FMath::Abs(Look.Pitch-OldPitch)*Hertz);
+                    const V Local=Look.UnrotateVector(TruckHead-Eye);
+                    const double Gate=FMath::Tan(FMath::DegreesToRadians(StreetLens::OrbitFOV(Local,88.)*.5));
+                    for(auto Mark:RumpPose) {
+                        const V Spot=Local+Look.UnrotateVector(Mark);
+                        CabMargin=FMath::Min3(CabMargin,Spot.X*Gate-FMath::Abs(Spot.Y),Spot.X*Gate*9./16.-FMath::Abs(Spot.Z));
+                    }
+                }
+                UE_LOG(LogTemp,Display,TEXT("Cab rim %d Hz shown %d clear %d room %.2f speed %.1f tilt %.2f"),
+                    Hertz,CabShown,CabClear,CabMargin,CabSpeed,CabTilt);
+                Require(CabShown&&CabClear&&CabMargin>=0.&&CabSpeed<=1800.&&CabTilt<=120.01,
+                    TEXT("The exposed side of the coach clears the near flank and keeps the foot, shoulder and mouse bearing"));
+            }
+            VanPanel->SetWorldScale3D(V(9.80,2.98,3.10));
             // After recoil, the rear shoulder can already be closer
             // than a radius in the aiming direction. The coach leaves
             // a clear chord beside it, with asphalt below the kerb.
@@ -70781,6 +71126,96 @@ void FStreet::Verify(bool Write)
         }
         Require(Leaves==3&&Released==1&&Seams&&FMath::Abs(Difference)<.001&&UVError<1.e-6,
             TEXT("A torn roll-up shutter sheds only the struck slats and retains its scan, steel mass and guides"));
+        // The other wall. Reproduce the low strike and move the actual
+        // hardware through the inverse travel of the detached strip.
+        const auto ShutterBay=Shop.GarageDoor(V::ForwardVector);
+        const auto BayRows=ShutterBay.TearDoor(Shop.Center+V(886.5,389.09,75.73),1.14/.32);
+        bool RoomForDoor=false;
+        if(BayRows.Num()==2&&BayRows[0].Kind==FPart::Wall&&BayRows[1].Kind==FPart::Loose) {
+            auto* TornBand=CastChecked<Skin>(Add(BayRows[1]));
+            const V EndSweep(-8.,.348,-.64);
+            auto GateBlocked=[&](V GateAt,V GateSize) {
+                const auto GateBox=FCollisionShape::MakeBox(GateSize*.5);
+                FHitResult GateTouch;
+                return TornBand->BodyInstance.OverlapTest(GateAt,FQuat::Identity,GateBox)||
+                    TornBand->BodyInstance.Sweep(GateTouch,GateAt,GateAt-EndSweep,FQuat::Identity,GateBox,false);
+            };
+            const bool RailL=GateBlocked(Shop.Center+V(889.,-98.,199.),V(18.,16.,394.));
+            const bool RailR=GateBlocked(Shop.Center+V(889.,808.,199.),V(18.,16.,394.));
+            const bool AtSill=GateBlocked(Shop.Center+V(887.,355.,13.),V(15.,900.,15.));
+            const bool AtRoll=GateBlocked(BayRows[0].Center,BayRows[0].Size);
+            const bool AtSkin=GateBlocked(Shop.Center+V(883.5,389.09,75.73),V(2.));
+            RoomForDoor=!RailL&&!RailR&&!AtSill&&!AtRoll&&AtSkin&&OpenSeams(*TornBand,1)==0;
+            UE_LOG(LogTemp,Display,TEXT("Torn door guides %d %d sill %d row %d solid %d"),
+                RailL,RailR,AtSill,AtRoll,AtSkin);
+            Remove(TornBand);
+        }
+        Require(RoomForDoor,TEXT("The torn low rows can leave both guides and the sill while the struck face stays solid"));
+        // Same nine rows in all trials. Probe both faces of the cooked
+        // strip and independently measure the steel that drew in at the ends.
+        auto RollStrike=[&](double AcrossRoll,double IncomingRoll,bool BackedRoll) {
+            TGuardValue<float> RollLocks(Tune.ShutterTear,.32f);
+            FPart TestCurtain=ShutterBay;
+            TestCurtain.Site=-8527;
+            TestCurtain.Center+=Up*1800.;
+            const V RollAt=Shop.Center+V(883.5,355.,1875.73);
+            FHitResult RollHit;
+            RollHit.Component=Add(TestCurtain);
+            RollHit.ImpactNormal=V::ForwardVector;
+            RollHit.ImpactPoint=RollAt+V(3.,AcrossRoll,0.);
+            if(BackedRoll) {
+                FPart RollStop;
+                RollStop.Site=TestCurtain.Site;RollStop.Kind=FPart::Prop;RollStop.Finish=TEXT("iron");
+                RollStop.Center=RollAt-V(12.,0.,0.);RollStop.Size=V(4.,550.,110.);
+                Add(RollStop);
+            }
+            Impact(RollHit,-V::ForwardVector*IncomingRoll,1.14f,100.);
+            TArray<UPrimitiveComponent*> RollParts;
+            double RollDepth=-1.,RollFar=-1.,RollError=DBL_MAX,RollSteel=TestCurtain.Kilograms();
+            int RollLoose=0;
+            bool RollClosed=false;
+            for(auto& [RollBody,RollPart]:Parts) if(RollPart.Site==TestCurtain.Site) {
+                RollParts.Add(RollBody);
+                if(!RollPart.RollingDoor()) continue;
+                RollSteel-=RollPart.Kilograms();
+                if(!RollBody->IsSimulatingPhysics()) continue;
+                ++RollLoose;
+                auto* RollMesh=CastChecked<Skin>(RollBody);
+                bool BothFaces=true;
+                auto RollProbe=[&](double WhereRoll,double& ResultRoll) {
+                    FHitResult RollFace;
+                    const V FromRoll=RollAt+V(3.,WhereRoll,0.);
+                    if(RollMesh->LineTraceComponent(RollFace,FromRoll+V(8.,0.,0.),FromRoll-V(110.,0.,0.),
+                        FCollisionQueryParams{})) ResultRoll=FromRoll.X-RollFace.ImpactPoint.X;
+                    FHitResult Back;
+                    BothFaces&=RollMesh->LineTraceComponent(Back,FromRoll-V(110.,0.,0.),FromRoll+V(8.,0.,0.),
+                        FCollisionQueryParams{})&&FMath::Abs(FromRoll.X-Back.ImpactPoint.X-ResultRoll-6.)<.05;
+                };
+                RollProbe(AcrossRoll,RollDepth);
+                RollProbe(-AcrossRoll,RollFar);
+                const double RollPitch=TestCurtain.Size.Z/27.;
+                double RollHalf=0.;
+                for(const auto& RollPoint:RollMesh->GetProcMeshSection(0)->ProcVertexBuffer)
+                    RollHalf=FMath::Max(RollHalf,FMath::Abs(RollPoint.Position.Y));
+                // The crest of the corrugation adds 2.97 cm at the mitre.
+                const double RollIn=.5*TestCurtain.Size.Y-RollPitch+2.97-RollHalf;
+                const double WebRun=RollPart.Size.Z;
+                RollError=FMath::Abs(FMath::Sqrt(FMath::Square(WebRun-RollIn)+FMath::Square(RollDepth))-WebRun);
+                RollClosed=BothFaces&&OpenSeams(*RollMesh,1)==0&&FMath::Abs(RollMesh->GetMass()-RollPart.Kilograms())<.01;
+            }
+            for(auto* RollBody:RollParts) Remove(RollBody);
+            UE_LOG(LogTemp,Display,TEXT("Roll crease %.0f %.0f backed %d dent %.3f opposite %.3f length error %.4f cm"),
+                AcrossRoll,IncomingRoll,BackedRoll,RollDepth,RollFar,RollError);
+            Require(RollLoose==1&&RollClosed&&FMath::Abs(RollSteel)<.001&&RollError<.05&&FMath::Abs(RollFar)<.05,
+                TEXT("The torn strip keeps its mass, developed length, sealed steel and undisturbed opposite wing"));
+            return RollDepth;
+        };
+        const double RollHard=RollStrike(88.,1510.,false),RollOther=RollStrike(-88.,1510.,false);
+        const double RollSoft=RollStrike(88.,1100.,false),RollBlocked=RollStrike(88.,1510.,true);
+        const double RollLever=RollStrike(240.,1510.,false);
+        Require(RollHard>RollLever&&RollLever>0.&&RollHard>RollSoft&&RollSoft>0.&&
+            FMath::Abs(RollHard-RollOther)<.05&&FMath::Abs(RollBlocked)<.05,
+            TEXT("An inward hit creases the steel on the struck side in proportion to work and stops at backing"));
     }
     bool ClayArrests=true;
     Require(CheckClayElbow(ClayArrests,Write),TEXT("A turning brick pair preserves both hull IDs, the clear corner and the two courses' mass properties"));

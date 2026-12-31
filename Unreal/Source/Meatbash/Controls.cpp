@@ -1753,13 +1753,25 @@ void FStreet::OrbitCamera(float Dt,double Back,V Motion)
             const double Side=(Camera-Root)|Right;
             const V Bias=Right*FMath::Clamp(Side,-1.04*R,1.04*R);
             const double Range=FMath::Min(Back,4.85*R);
+            // A roof can expose the whole centre plane yet hide the
+            // lower flank on the camera side of the core.
+            const V LowFlank=Root-(Dir(Ray)+Up).GetSafeNormal()*R;
+            bool PastRoof=false;
+            FHitResult RoofBlock;
             for(double Fall=32.;Fall<=74.;Fall+=6.) {
                 const V RoofEye=Pivot+Bias-Rot(-Fall,Framing.Yaw,0.).Vector()*Range;
                 if(!Sweep(RoofEye).Equals(RoofEye,.01)||
                     World->LineTraceTestByChannel(RoofEye,Root,ECC_Visibility,Query)) continue;
+                // Keep the first clear centre if a higher lane is
+                // covered or the eye cannot cross to it.
+                if(PastRoof&&(World->LineTraceTestByChannel(RoofEye,LowFlank,ECC_Visibility,Query)||
+                    World->SweepSingleByChannel(RoofBlock,Camera,RoofEye,FQuat::Identity,ECC_Camera,Probe,Query))) continue;
                 HighEye=RoofEye;
                 LiftingEye=true;
-                break;
+                if(PastRoof||Held||Departing||Recoiling) break;
+                if(!World->LineTraceSingleByChannel(RoofBlock,RoofEye,LowFlank,ECC_Visibility,Query)||
+                   RoofBlock.GetComponent()!=Screen.GetComponent()) break;
+                PastRoof=true;
             }
         }
     }

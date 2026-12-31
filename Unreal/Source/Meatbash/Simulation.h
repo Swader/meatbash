@@ -1191,6 +1191,17 @@ struct FPart
     static TArray<FRelease> Release(const TArray<FPart>& Pieces,V Hit,V Normal,double Lost,V Travel,V Turn,double Crush=0.,
         V Drive=V::ZeroVector);
 };
+
+// Principal integrals in the prism's local axes. Several prisms in
+// one wall share those axes even when the wall turns in flight.
+struct FFragmentMass {
+    V Pivot,X,Y,Z;
+    double Kg;
+    explicit FFragmentMass(const FPart& Piece);
+    void Join(const FFragmentMass& Other,const Rot& Angle);
+    static V Solve(V First,V Second,V Third,V Torque);
+    V Transform(const Rot& Angle,V World,bool Inverse) const;
+};
 struct FSite
 {
     V Center,Size;
@@ -1386,14 +1397,19 @@ struct FStreet
     int32 ReviewEnd() const {return 49+ReviewRate()*ReviewSeconds();}
     void RecordMix();
     TMap<UPrimitiveComponent*,FPart> Parts;
-    // Parts holds member zero. A joined body has one pose and one
-    // extra local prism. Shape indices are rebound after registration.
+    // Parts owns cell zero. Store every mortar bed once at the higher
+    // of its two cell indices. Offsets use cell zero's frame.
     struct FBrickJoint {
-        FPart Other;
+        struct FBed {int Parent; float Wear;};
+        struct FLink {
+            FPart Other;
+            FVector2D Offset=FVector2D::ZeroVector;
+            TArray<FBed,TInlineAllocator<1>> Beds;
+        };
+        TArray<FLink> Links;
         FTransform Seat=FTransform::Identity;
-        FVector2D Offset=FVector2D::ZeroVector;
-        float Wear=0.f;
-        int Shape[2]={INDEX_NONE,INDEX_NONE};
+        TArray<int> Shape;
+        const FPart& Cell(const FPart& First,int Index) const {return Index?Links[Index-1].Other:First;}
         void Place(const FPart& First);
         bool Fits(const FPart& First) const;
         bool Bind(Skin* Hull);
@@ -1480,6 +1496,7 @@ struct FStreet
     UPrimitiveComponent* SnapFork(UPrimitiveComponent* Tree,V Point,V Force,double* HeldFraction=nullptr);
     void Sidewalk(V C,Batch* Grade);
     Skin* DoorMesh(const FPart& Piece,bool Collision);
+    void CreaseDoor(FPart& Strip,const FHitResult& Hit,V Velocity,double Kg,double Work,double Surplus);
     Skin* AwningMesh(const FPart& Piece);
     struct FCanvasMotion {
         static constexpr int Cols=9,Rows=8;
@@ -2509,10 +2526,13 @@ struct FStreet
     TArray<Skin*,TInlineAllocator<8>> PrepareWalls(TConstArrayView<FPart> Pieces);
     void CookBays(TConstArrayView<UBodySetup*> Setups);
     void Remove(UPrimitiveComponent* Object);
+    // Joined ranges within the release list each represent one body.
+    struct FBondedRange {int Start,Count; UPrimitiveComponent* Body;};
     void ReleasePieces(UPrimitiveComponent* M,const FPart& Slab,const FHitResult& H,const TArray<FPart>& Pieces,
-        V Travel,V Turn,double Speed,TConstArrayView<FPart> Panes,V Drive=V::ZeroVector);
+        V Travel,V Turn,double Speed,TConstArrayView<FPart> Panes,V Drive=V::ZeroVector,
+        TConstArrayView<FBondedRange> Groups={});
     bool BreakLoose(UPrimitiveComponent* M,const FHitResult& Contact,double Speed,V Delta,double Approach=0.,double StrikeJ=0.,
-        TOptional<V> PaidTurn={});
+        TOptional<V> PaidTurn={},TConstArrayView<int> Partition={});
     void Unbolt(UPrimitiveComponent* Object,FPart& Part);
     bool LoadCanopy(UPrimitiveComponent* Object,V Foot,double Force);
     bool ResolveTrim(FHitResult& Hit);

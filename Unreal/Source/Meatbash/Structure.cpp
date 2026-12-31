@@ -263,9 +263,10 @@ void FStreet::LoseBearing(UPrimitiveComponent* M,TConstArrayView<V> Seats)
     // The last pier or pair of piers carries the inner edge. Gravity
     // turns a released course about the closest point on its lower bed.
     // The bearing cannot pull it sideways if the last pier is gone.
-    const V Mass=M->GetCenterOfMass();
     V Spin=V::ZeroVector,Velocity=V::ZeroVector;
     if(!Seats.IsEmpty()&&Tune.BearingSlip>0) {
+        const auto Basis=M->BodyInstance.GetMassSpaceToWorldSpace();
+        const V Mass=Basis.GetLocation();
         const V Bearing=Seats.Num()==1?Flat(Seats[0]):FMath::ClosestPointOnSegment(Flat(Mass),Flat(Seats[0]),Flat(Seats[1]));
         V Pivot=Bearing+Up*(Mass.Z-.5*Part.Size.Z);
         if(Part.HasWindows()) {
@@ -288,7 +289,9 @@ void FStreet::LoseBearing(UPrimitiveComponent* M,TConstArrayView<V> Seats)
         // Parallel-axis theorem, using the solver's actual compound inertia.
         const V Arm=Mass-Pivot;
         const V Axis=Up^Dir(Arm);
-        const double Radius2=Arm.SizeSquared()+(Axis|M->ScaleByMomentOfInertia(Axis))/Part.ContactMass;
+        // A clipped bay's principal axes can turn within the wall.
+        const V LocalAxis=Basis.InverseTransformVectorNoScale(Axis);
+        const double Radius2=Arm.SizeSquared()+(LocalAxis|(M->BodyInstance.GetBodyInertiaTensor()*LocalAxis))/Part.ContactMass;
         const double FreeSpeed=FMath::Sqrt(2.*Tune.Gravity*Tune.BearingSlip);
         Spin=Axis*(FreeSpeed*Arm.Size2D()/FMath::Max(1.,Radius2));
         Velocity=Spin^Arm;
@@ -415,14 +418,23 @@ void FStreet::CheckWallSupport(const FPart& Cut)
         FWallMembers Island;
         Island.Add(Free.Pop(EAllowShrinking::No));
         FollowCuts(*this,Island,Free);
-        if(Island.Num()==2) {
+        if(Island.Num()>=2&&Island.Num()<=255) {
             FPart First=Parts.FindChecked(Island[0]);
+            First.Kind=FPart::Loose;
             FBrickJoint Bed;
-            Bed.Other=Parts.FindChecked(Island[1]);
-            First.Kind=Bed.Other.Kind=FPart::Loose;
             Bed.Seat=FTransform(First.Angle,First.Center);
-            const V Gap=Bed.Seat.InverseTransformPosition(Bed.Other.Center);
-            Bed.Offset=FVector2D(Gap.Y,Gap.Z);
+            // A corner can have both a head joint and a bed joint.
+            // Retain every shared edge, including the return path.
+            for(int i=1;i<Island.Num();++i) {
+                auto& Link=Bed.Links.AddDefaulted_GetRef();
+                Link.Other=Parts.FindChecked(Island[i]);
+                Link.Other.Kind=FPart::Loose;
+                const V Gap=Bed.Seat.InverseTransformPosition(Link.Other.Center);
+                Link.Offset=FVector2D(Gap.Y,Gap.Z);
+                V At=Link.Other.Center;
+                for(int j=0;j<i;++j) if(FPart::SharedCut(Bed.Cell(First,j),Link.Other,0.,At)>.001)
+                    Link.Beds.Add({j,0.f});
+            }
             if(auto* Pair=Add(First,V::ZeroVector,V::ZeroVector,nullptr,nullptr,nullptr,&Bed)) {
                 const FFractureBond Hooked(*this,Island.Contains(Anchor)?Anchor:nullptr);
                 for(auto* Member:Island) {

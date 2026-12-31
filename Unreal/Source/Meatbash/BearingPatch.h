@@ -202,8 +202,11 @@ struct FRefillOutlet {
 // projected onto a disk, the area mean of cos^2(theta) is 1/2.
 // Redistribute that thickness without changing its area mean.
 struct FRefillThickness {
+    static constexpr double RecessLimit=.56;
+    static constexpr double Layer(double Compression) {return .092+.086*Compression;}
     double Rim=1.,Axial=0.;
     FVector Fibre=FVector::ZeroVector;
+    double Ridge=0.;
     double At(const FVector& Axis) const {
         return Axial>0.?Rim-Axial*FMath::Square(Fibre|Axis):Rim;
     }
@@ -214,7 +217,10 @@ struct FRefillThickness {
         // Share the strain between them instead of taking the full
         // normal displacement out of each radial strip.
         const double Lateral=.5*Load;
-        return {Rest*(1.+.5*Lateral),Rest*Lateral/Square,Ray};
+        // The same relief that reduces the recess behind a loaded
+        // ridge remains available at the free edge of the survey.
+        const double Rise=Load>0.?Layer(1.)*FMath::Clamp(1.-Rest,.0,RecessLimit):0.;
+        return {Rest*(1.+.5*Lateral),Rest*Lateral/Square,Ray,Rise};
     }
     const FVector* Demand=nullptr;
     double Clip(const FVector& Normal,double H,double Limit,double Margin) const {
@@ -231,6 +237,9 @@ struct FRefillThickness {
         // The loaded fibre must spend its stroke in an available
         // direction. A fixed slab can arrest the normal part first.
         const FVector Offered=Slide(Current,Refill);
+        // Grant reach only. The slide, fitted stroke and common
+        // pressure still determine how much tissue actually moves.
+        Horizon+=Ridge;
         const FVector Head=(Current+Offered).GetClampedToMaxSize(Horizon);
         FRefillThickness Profile=*this;
         Profile.Demand=&Head;

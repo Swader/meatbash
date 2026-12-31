@@ -9,13 +9,15 @@
 // repair photograph the seams run from v=.04 to v=.952 in 27 pitches.
 namespace {
 constexpr double DoorPitch=410.*(.952-.04)/27.;
+constexpr double DoorDepth=6., DoorGauge=.24;
+constexpr double UpperLip=DoorPitch*.24,LowerLip=DoorPitch*.18;
 }
 FPart FSite::GarageDoor(V Normal) const
 {
     FPart P;
     P.Kind=FPart::Wall; P.Finish=TEXT("roller");
     P.Angle=Normal.Rotation();
-    P.Size=V(6.,890.,27.*DoorPitch);
+    P.Size=V(DoorDepth,890.,27.*DoorPitch);
     P.Center=Center+Normal*883.5+(Up^Normal)*355.+Up*(410.*.504);
     P.UV=FLinearColor(890.f/1736.f,.912f,778.f/1736.f,.04f);
     return P;
@@ -29,20 +31,67 @@ Skin* FStreet::DoorMesh(const FPart& Piece,bool Collision)
     Door->bUseComplexAsSimpleCollision=false;
     const V Half=Piece.Size*.5;
     const int Count=FMath::RoundToInt32(Piece.Size.Z/DoorPitch);
+    // Y and Z measure the unrolled steel for mass and the photograph.
+    // Only torn rows have extra depth. Keep the centre span in place and
+    // turn the captured ends into the bay, mitred at the corrugation.
+    const double Setback=Half.X-.5*DoorDepth;
+    const double Tab=Setback>0.?DoorPitch:0.;
+    const double Bend=Half.Y-Tab;
+    // The lower edge carries the four fold lines in material coordinates.
+    // A flat or older curtain has no interior fold lines.
+    TArray<double,TInlineAllocator<4>> Crease;
+    if(Tab>0.) for(auto P:Piece.Outline) if(P.Y==0.&&P.X>0.&&P.X<1.)
+        Crease.Add((P.X-.5)*Piece.Size.Y);
+    const double Depth=2.*Setback;
+    const double Reach=Crease.Num()==4?Crease[1]-Crease[0]:0.;
+    const double Mitre=Reach>Depth&&Depth>0.?Depth/(Reach+FMath::Sqrt(Reach*Reach-Depth*Depth)):0.;
+    const double Draw=Depth*Mitre; // Reach minus its projected length.
+    struct FLine {double Y; FVector2D Centre,Across;};
+    TArray<FLine,TInlineAllocator<8>> Lines;
+    if(Tab>0.) Lines.Add({-Half.Y,{-Tab,-Bend+Draw},{0.,-1.}});
+    Lines.Add({-Bend,{0.,-Bend+Draw},{1.,Tab>0.?-1.:0.}});
+    if(Mitre>0.) {
+        Lines.Add({Crease[0],{0.,Crease[0]+Draw},{1.,Mitre}});
+        Lines.Add({Crease[1],{-Depth,Crease[1]},{1.,Mitre}});
+        Lines.Add({Crease[2],{-Depth,Crease[2]},{1.,-Mitre}});
+        Lines.Add({Crease[3],{0.,Crease[3]-Draw},{1.,-Mitre}});
+    }
+    Lines.Add({Bend,{0.,Bend-Draw},{1.,Tab>0.?1.:0.}});
+    if(Tab>0.) Lines.Add({Half.Y,{-Tab,Bend-Draw},{0.,1.}});
+    const int Last=Lines.Num()-1;
+    auto Form=[&](V At,int Index) {
+        if(Tab>0.) {
+            const auto XY=Lines[Index].Centre+Lines[Index].Across*At.X;
+            At.X=XY.X+Setback;
+            At.Y=XY.Y;
+            // Fold just the disconnected interlocks down to the gauge.
+            const double Lip=At.Z>0.?UpperLip:LowerLip;
+            const double Over=FMath::Abs(At.Z)+Lip-Half.Z;
+            if(Over>0.) At.Z-=FMath::Sign(At.Z)*Over*(1.-DoorGauge/Lip);
+        }
+        return At;
+    };
     TArray<V> P,N;
     TArray<FVector2D> UV;
     TArray<int32> I;
-    auto Quad=[&](V A,V B,V C,V D) {
-        const V Out=((C-A)^(B-A)).GetSafeNormal();
+    auto Face=[&](V A,V B,V C,V D,int L,int R) {
         const int Base=P.Num();
-        for(V At:{A,B,C,D}) {
-            P.Add(At);N.Add(Out);
-            UV.Emplace(1.-Piece.UV.B-(.5+At.Y/Piece.Size.Y)*Piece.UV.R,
+        auto Vertex=[&](V At,int Index) {
+            P.Add(Form(At,Index));
+            UV.Emplace(1.-Piece.UV.B-(.5+Lines[Index].Y/Piece.Size.Y)*Piece.UV.R,
                 Piece.UV.A+(.5-At.Z/Piece.Size.Z)*Piece.UV.G);
-        }
+        };
+        Vertex(A,L); Vertex(B,R); Vertex(C,R); Vertex(D,L);
+        const V Out=((P[Base+2]-P[Base])^(P[Base+1]-P[Base])).GetSafeNormal();
+        N.Append({Out,Out,Out,Out});
         I.Append({Base,Base+1,Base+2,Base,Base+2,Base+3});
     };
-    const V Width=V::RightVector*Half.Y, Gauge=V::ForwardVector*.24;
+    auto Quad=[&](V A,V B,V C,V D) {
+        if(A.Y==B.Y) return Face(A,B,C,D,A.Y<0.?0:Last,A.Y<0.?0:Last);
+        for(int i=0;i<Last;++i)
+            Face(A,B,C,D,A.Y<B.Y?i:Last-i,A.Y<B.Y?i+1:Last-i-1);
+    };
+    const V Width=V::RightVector*Half.Y, Gauge=V::ForwardVector*DoorGauge;
     V A(-2.74,0,Half.Z);
     Quad(A-Width-Gauge,A+Width-Gauge,A+Width,A-Width);
     for(int k=0;k<Count;k++) {
@@ -62,9 +111,18 @@ Skin* FStreet::DoorMesh(const FPart& Piece,bool Collision)
     Door->CreateMeshSection(0,P,I,N,UV,{},{},false);
     Door->SetMaterial(0,Surface(Piece.Finish));
     if(Collision) {
-        TArray<V> Hull;
-        for(int x:{-1,1}) for(int y:{-1,1}) for(int z:{-1,1}) Hull.Add(Half*V(x,y,z));
-        Door->SetCollisionConvexMeshes({Hull});
+        TArray<TArray<V>> Hulls;
+        auto Band=[&](int Left) {
+            auto& Hull=Hulls.AddDefaulted_GetRef();
+            for(int x:{-1,1}) for(int j:{Left,Left+1}) for(int z:{-1,1})
+                Hull.Add(Form(V(x*.5*DoorDepth,Lines[j].Y,z*Half.Z),j));
+        };
+        if(Tab==0.) Band(0);
+        else {
+            for(int j=1;j<Last-1;++j) Band(j);
+            Band(0); Band(Last-1);
+        }
+        Door->SetCollisionConvexMeshes(Hulls);
     }
     return Door;
 }
@@ -86,12 +144,63 @@ TArray<FPart> FPart::TearDoor(V At,double Work) const
         Sheet.UV.A+=UV.G*Begin/Count;
         Sheet.UV.G=UV.G*(End-Begin)/Count;
         Sheet.Wear=0;
-        if(Released) Sheet.Kind=Loose;
+        if(Released) {
+            Sheet.Kind=Loose;
+            // Each failed end lock takes a slat pitch with it. Record the
+            // formed depth so saved strips rebuild the same three hulls.
+            Sheet.Size.X=DoorPitch+.5*DoorDepth;
+            Sheet.Center-=Angle.Vector()*(.5*(Sheet.Size.X-DoorDepth));
+        }
     };
     Rows(0,First,false);
     Rows(First,First+Open,true);
     Rows(First+Open,Count,false);
     return Pieces;
+}
+
+// Bend the freed rows inwards at the strike, preserving the length
+// along the neutral surface, the steel area and the scan.
+void FStreet::CreaseDoor(FPart& Strip,const FHitResult& Hit,V Velocity,double Kg,double Work,double Surplus)
+{
+    const V N=Strip.Angle.Vector();
+    const V Mid=Strip.Center+N*(.5*(Strip.Size.X-DoorDepth));
+    const V Arm=Strip.Angle.UnrotateVector(Hit.ImpactPoint-Mid);
+    const double Span=Strip.Size.Y,Height=Strip.Size.Z;
+    const double Run=FMath::Min(Height,.5*Span-FMath::Abs(Arm.Y)-2.*DoorPitch-DoorDepth);
+    const double Closing=-(Velocity|N);
+    if(Run<=DoorDepth||Closing<=0.) return;
+    const double Mass=Strip.Kilograms(),Reduced=Mass*Kg/(Kg+Mass);
+    const V J=Strip.Angle.UnrotateVector(Velocity)*Reduced;
+    const V L=Arm^J;
+    // Reserve the translational and rotational work for the same
+    // point impulse, estimated on the unbent strip.
+    const double SpinJ=.00005*12./Mass*(
+        L.X*L.X/(Span*Span+Height*Height)+L.Y*L.Y/(Height*Height+DoorDepth*DoorDepth)+
+        L.Z*L.Z/(Span*Span+DoorDepth*DoorDepth));
+    const double Available=FMath::Min(Work-.00005*J.SizeSquared()/Mass,.00005*Reduced*Closing*Closing)-SpinJ;
+    if(Available<=0.) return;
+    // Four plastic hinges across the 0.9 mm steel. The rib
+    // profile has a mean lever of 16 mm about its median.
+    const double Moment=240.e6*.0009*.016*(.01*Height);
+    const double Angle=FMath::Min(.25*PI,Available*Surplus/(4.*Moment));
+    double Depth=Run*FMath::Sin(Angle);
+    if(Depth<=Strip.Size.X-DoorDepth) return;
+    // Keep the relieved lips clear of the sill and test the full
+    // raised web against anything already standing inside the bay.
+    const V Centre=Mid+Strip.Angle.RotateVector(V(0.,Arm.Y,.5*(LowerLip-UpperLip)));
+    const V Half(.5*DoorDepth,Run+DoorPitch+DoorDepth,.5*(Height-LowerLip-UpperLip)+DoorGauge);
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(ShutterFold),false);
+    Query.AddIgnoredComponent(Hit.GetComponent());
+    FHitResult Stop;
+    if(World->SweepSingleByChannel(Stop,Centre,Centre-N*Depth,Strip.Angle.Quaternion(),ECC_Visibility,
+            FCollisionShape::MakeBox(Half),Query)) Depth=Stop.Distance-DoorGauge;
+    if(Depth<=Strip.Size.X-DoorDepth) return;
+    // Mark hinge positions as collinear vertices in material space.
+    const double A=.5+(Arm.Y-DoorPitch-Run)/Span,B=.5+(Arm.Y-DoorPitch)/Span;
+    const double C=.5+(Arm.Y+DoorPitch)/Span,D=.5+(Arm.Y+DoorPitch+Run)/Span;
+    Strip.Outline={{0,0},{A,0},{B,0},{C,0},{D,0},{1,0},{1,1},{D,1},{C,1},{B,1},{A,1},{0,1}};
+    Strip.Size.X=DoorDepth+Depth;
+    Strip.Center=Mid-N*(.5*Depth);
 }
 
 // Facade parts belong to the same building as its floor plates. Power and

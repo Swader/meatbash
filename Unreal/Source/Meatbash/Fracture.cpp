@@ -693,47 +693,62 @@ static double FaceCentroid(TConstArrayView<Point> Patch,Point& Mid,V* Second=nul
 
 // Integrate the same prisms as the collision body, including open
 // windows and recessed panes. Accumulate in the piece's local frame.
-struct FFragmentMass {
-    V Pivot,X,Y,Z;
-    explicit FFragmentMass(const FPart& Piece) {
-        double Volume=0.;
-        V Sum=V::ZeroVector,Diags=V::ZeroVector,Pairs=V::ZeroVector;
-        auto Products=[](V D) {return V(D.X*D.Y,D.X*D.Z,D.Y*D.Z);};
-        auto Prism=[&](const FPart& P) {
-            Point Mid(.5,.5);
-            V Second(1./3.,1./3.,.25);
-            const double Area=P.Outline.IsEmpty()?1.:FaceCentroid(P.Outline,Mid,&Second);
-            const double W=Area*P.Size.X*P.Size.Y*P.Size.Z;
-            const V D=Piece.Angle.UnrotateVector(P.Center-Piece.Center)+
-                V(0.,Mid.X-.5,Mid.Y-.5)*P.Size;
-            Volume+=W;
-            Sum+=D*W;
-            Diags+=(D*D+P.Size*P.Size*V(1./12.,Second.X-Mid.X*Mid.X,Second.Y-Mid.Y*Mid.Y))*W;
-            Pairs+=(Products(D)+V(0.,0.,(Second.Z-Mid.X*Mid.Y)*P.Size.Y*P.Size.Z))*W;
-        };
-        if(Piece.HasWindows()) for(const auto& P:Piece.WindowSolids()) Prism(P);
-        if(Volume<=0.) Prism(Piece);
-        check(Volume>0.);
-        const V Mid=Sum/Volume;
-        Pivot=Piece.Center+Piece.Angle.RotateVector(Mid);
-        const double Kg=Piece.Kilograms();
-        const V Cov=(Diags/Volume-Mid*Mid)*Kg;
-        const V Off=(Products(Mid)-Pairs/Volume)*Kg;
-        X=V(Cov.Y+Cov.Z,Off.X,Off.Y);
-        Y=V(Off.X,Cov.X+Cov.Z,Off.Z);
-        Z=V(Off.Y,Off.Z,Cov.X+Cov.Y);
-    }
-    static V Solve(V First,V Second,V Third,V Torque) {
-        const V Row=Second^Third;
-        const double Det=First|Row;
-        check(Det>0.);
-        return (Row*Torque.X+(Third^First)*Torque.Y+(First^Second)*Torque.Z)/Det;
-    }
-    V Transform(const Rot& Angle,V World,bool Inverse) const {
-        const V A=Angle.UnrotateVector(World);
-        return Angle.RotateVector(Inverse?Solve(X,Y,Z,A):X*A.X+Y*A.Y+Z*A.Z);
-    }
-};
+FFragmentMass::FFragmentMass(const FPart& Piece)
+{
+    double Volume=0.;
+    V Sum=V::ZeroVector,Diags=V::ZeroVector,Pairs=V::ZeroVector;
+    auto Products=[](V D) {return V(D.X*D.Y,D.X*D.Z,D.Y*D.Z);};
+    auto Prism=[&](const FPart& P) {
+        Point Mid(.5,.5);
+        V Second(1./3.,1./3.,.25);
+        const double Area=P.Outline.IsEmpty()?1.:FaceCentroid(P.Outline,Mid,&Second);
+        const double W=Area*P.Size.X*P.Size.Y*P.Size.Z;
+        const V D=Piece.Angle.UnrotateVector(P.Center-Piece.Center)+
+            V(0.,Mid.X-.5,Mid.Y-.5)*P.Size;
+        Volume+=W;
+        Sum+=D*W;
+        Diags+=(D*D+P.Size*P.Size*V(1./12.,Second.X-Mid.X*Mid.X,Second.Y-Mid.Y*Mid.Y))*W;
+        Pairs+=(Products(D)+V(0.,0.,(Second.Z-Mid.X*Mid.Y)*P.Size.Y*P.Size.Z))*W;
+    };
+    if(Piece.HasWindows()) for(const auto& P:Piece.WindowSolids()) Prism(P);
+    if(Volume<=0.) Prism(Piece);
+    check(Volume>0.);
+    const V Mid=Sum/Volume;
+    Pivot=Piece.Center+Piece.Angle.RotateVector(Mid);
+    Kg=Piece.Kilograms();
+    const V Cov=(Diags/Volume-Mid*Mid)*Kg;
+    const V Off=(Products(Mid)-Pairs/Volume)*Kg;
+    X=V(Cov.Y+Cov.Z,Off.X,Off.Y);
+    Y=V(Off.X,Cov.X+Cov.Z,Off.Z);
+    Z=V(Off.Y,Off.Z,Cov.X+Cov.Y);
+}
+
+void FFragmentMass::Join(const FFragmentMass& Other,const Rot& Angle)
+{
+    // Parallel-axis theorem for two groups in a common frame.
+    const V Gap=Angle.UnrotateVector(Other.Pivot-Pivot);
+    const double Share=Other.Kg/(Kg+Other.Kg);
+    const double Reduced=Kg*Share;
+    X+=Other.X+Reduced*(V::ForwardVector*Gap.SizeSquared()-Gap*Gap.X);
+    Y+=Other.Y+Reduced*(V::RightVector*Gap.SizeSquared()-Gap*Gap.Y);
+    Z+=Other.Z+Reduced*(Up*Gap.SizeSquared()-Gap*Gap.Z);
+    Pivot+=(Other.Pivot-Pivot)*Share;
+    Kg+=Other.Kg;
+}
+
+V FFragmentMass::Solve(V First,V Second,V Third,V Torque)
+{
+    const V Row=Second^Third;
+    const double Det=First|Row;
+    check(Det>0.);
+    return (Row*Torque.X+(Third^First)*Torque.Y+(First^Second)*Torque.Z)/Det;
+}
+
+V FFragmentMass::Transform(const Rot& Angle,V World,bool Inverse) const
+{
+    const V A=Angle.UnrotateVector(World);
+    return Angle.RotateVector(Inverse?Solve(X,Y,Z,A):X*A.X+Y*A.Y+Z*A.Z);
+}
 
 V FPart::Moment(V Omega,bool Inverse) const
 {
@@ -1028,6 +1043,35 @@ TArray<FPart> FPart::PunchPlate(V Hit,double Radius,FRandomStream& Noise) const
     }
     auto Pieces=Layer.Cells(Anchors);
     if(Pieces.IsEmpty()) return Pieces;
+    if(Kind==Wall&&Finish==TEXT("brick")&&Facing.IsEmpty()&&BulkDensity==0.) {
+        // Every prism might later become a free body. Its true mass must
+        // meet the 2 kg minimum before it can share a compound inertia.
+        const double Whole=Layer.Area(),Minimum=2.*Whole/Layer.Kilograms();
+        for(;;) {
+            double Covered=0.;
+            int Small=INDEX_NONE;
+            for(int i=0;i<Pieces.Num();++i) {
+                const double Face=Pieces[i].Area();
+                Covered+=Face;
+                if(Small==INDEX_NONE&&Face<Minimum) Small=i;
+            }
+            if(Small==0||FMath::Abs(Covered-Whole)>.001) return {};
+            if(Small==INDEX_NONE) break;
+            // Each clipped cell contains its centroid. Its nearest site
+            // owns that cell, even when some outer sites missed the wall.
+            const V D=Layer.Angle.UnrotateVector(Pieces[Small].MassCenter()-Layer.Center);
+            const Point Inside=Bounds*.5+Point(D.Y,D.Z);
+            int Seed=0;
+            for(int i=1;i<Anchors.Num();++i)
+                if((Anchors[i]-Inside).SizeSquared()<(Anchors[Seed]-Inside).SizeSquared()) Seed=i;
+            if(!Seed) return {};
+            // Reclip from the original polygon. Only the undersized
+            // region can change hands. Never enlarge an unpaid hole.
+            Anchors.RemoveAt(Seed,1,EAllowShrinking::No);
+            Pieces=Layer.Cells(Anchors);
+            if(Pieces.IsEmpty()||Pieces[0].Area()>PI*Radius*Radius) return {};
+        }
+    }
     Pieces[0].Kind=Loose;
     if(Kind==Wall&&(!Facing.IsEmpty()||CastWall())) {
         for(int i=1;i<Pieces.Num();i++) {

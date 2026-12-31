@@ -3529,16 +3529,15 @@ static TOptional<FCrestEntry> CrestEntry(const FFlood& Pool,const FFlood::FBreak
     return FCrestEntry{Run,At,Entry,Water,Close,Age,ColumnSpeed,Bank?Receiver:Carried,Bank};
 }
 
-int FFlood::CrestWash(FBreaker& Lip,V Tip,int Cell,float Dt)
+struct FCrestPress {
+    double Depth,Column,Radius,Speed,Sigma,Rate,Lift;
+    FWaveMotion Wave;
+};
+
+static FCrestPress EntryPress(const FFlood::FBreaker& Lip,const FCrestEntry& Hit,double Gravity)
 {
-    const auto Hit=CrestEntry(*this,Lip,Tip,Cell,Dt);
-    if(!Hit.IsSet()) return INDEX_NONE;
-    const auto& [Run,At,Entry,Water,Close,Age,Down,Carried,Bank]=*Hit;
-    if(!Bank) {
-        Lip.FirstWet=float(Age);
-        Lip.PrintAt=FVector2f(float(Entry.X),float(Entry.Y));
-        Lip.PrintAir=FMath::Max(0.f,Lip.ReturnedAir(Carried)-Froth[Carried]);
-    }
+    const auto& Water=Hit.Water;
+    const double Down=Hit.Down;
     const double Depth=Water.Level-Water.Floor;
     // Integrate the linear supply from the centre to each rim. Use
     // an equal-area footprint and share normal momentum with the pool.
@@ -3551,6 +3550,21 @@ int FFlood::CrestWash(FBreaker& Lip,V Tip,int Cell,float Dt)
     // speeds add, from both phase change and translation of the packet.
     const double Rate=Wave.Slip+FMath::Sqrt(3.)*Wave.Group/Sigma;
     const double Lift=FMath::Min3(Down*Column/((Depth+Column)*Rate),SlopeLimit*Sigma/FMath::Sqrt(6.),DraftLimit*Depth);
+    return {Depth,Column,Radius,Speed,Sigma,Rate,Lift,Wave};
+}
+
+int FFlood::CrestWash(FBreaker& Lip,V Tip,int Cell,float Dt)
+{
+    const auto Hit=CrestEntry(*this,Lip,Tip,Cell,Dt);
+    if(!Hit.IsSet()) return INDEX_NONE;
+    const auto& [Run,At,Entry,Water,Close,Age,Down,Carried,Bank]=*Hit;
+    const auto [Depth,Column,Radius,Speed,Sigma,Rate,Lift,Wave]=EntryPress(Lip,*Hit,Gravity);
+    if(!Bank) {
+        Lip.FirstWet=float(Age);
+        Lip.PrintAt=FVector2f(float(Entry.X),float(Entry.Y));
+        Lip.PrintAir=FMath::Max(0.f,Lip.ReturnedAir(Carried)-Froth[Carried]);
+        Lip.PrintSpeed=float(Rate*Lift);
+    }
     const double Clock=WakeClock(Speed,Radius);
     const double Load=.5*Lift*(Sigma/Radius)*FMath::Exp(-WakeEnergyLoss*Age*Clock);
     for(double Sign:{-1.,1.}) {
@@ -3576,6 +3590,51 @@ int FFlood::CrestWash(FBreaker& Lip,V Tip,int Cell,float Dt)
         }
     }
     return Carried;
+}
+
+// Follow the centre of impact with the uniform receiving current. Both
+// opposed packets move out from this line. Their returning pressure
+// must still depress the centre during these first three observations.
+bool CheckGasReturn(const FFlood& Hit,FStreet& Stage,int Hz,int Side)
+{
+    if(Hit.Sheet||Hit.FallingFilm.Num()!=1||Hit.Bows.Num()!=2||Hit.H[FFlood::Source]<=0.f) return false;
+    auto Pool=MakeUnique<FFlood>(Hit);
+    const auto& Lip=Hit.FallingFilm[0];
+    const V Current=V(Hit.Qx[FFlood::Source],Hit.Qy[FFlood::Source],0.)/Hit.H[FFlood::Source];
+    const double Entry=double(Lip.ReturnedAt)-Lip.FirstWet;
+    const V At=Flat(Lip.TipAt(Entry,Hit.Gravity)-Hit.Origin);
+    const float Dt=1.f/Hz;
+    bool Good=Hit.Gravity*Entry>Lip.Throw.Z&&Current.X*Side>0.;
+    for(int n=0;n<3;++n) {
+        if(n) {
+            Pool->Seconds+=Dt;
+            CarryWakes(*Pool,Dt);
+            Pool->Curl(Dt);
+            Pool->AdvectFoam(Dt);
+        }
+        const double Wet=double(Lip.FirstWet)+n*Dt;
+        const V Centre=At+Current*Wet;
+        const int Cell=Pool->CellAt(Pool->Origin+Centre);
+        if(Cell<0||Pool->FallingFilm.Num()!=1||Pool->Bows.Num()!=2) {Good=false;break;}
+        const auto& Front=Pool->FallingFilm[0];
+        const double Miss=V::Dist2D(Centre,V(Front.PrintAt.X,Front.PrintAt.Y,0.));
+        // Compare the same wet mesh, chop and transported foam at one clock.
+        auto Film=MoveTemp(Pool->FallingFilm);
+        auto Waves=MoveTemp(Pool->Bows);
+        Pool->Draw(Stage);
+        const double FlatZ=Pool->SurfaceZ(Centre,Cell);
+        Pool->Bows=MoveTemp(Waves);
+        Pool->Draw(Stage);
+        const double Liquid=Pool->SurfaceZ(Centre,Cell)-FlatZ;
+        Pool->FallingFilm=MoveTemp(Film);
+        Pool->Draw(Stage);
+        const double Published=Pool->SurfaceZ(Centre,Cell)-FlatZ;
+        UE_LOG(LogTemp,Display,TEXT("Gas return %d Hz side %d step %d wet %.7f miss %.5f liquid %.6f cap %.6f total %.6f cm"),
+            Hz,Side,n,Wet,Miss,Liquid,Published-Liquid,Published);
+        Good&=Miss<.01&&Liquid<0.&&Published>Liquid&&Published<0.;
+    }
+    if(Pool->Sheet) Pool->Sheet->DestroyComponent();
+    return Good;
 }
 
 // Set the pool level from the tip's ballistic drop, then measure the
@@ -4483,7 +4542,7 @@ static float FoamReach(const FFlood& Pool,int k,float Level)
 void FFlood::PrintCrests(bool Breached)
 {
     if(Froth.Num()!=Cells||(Breakers.IsEmpty()&&FallingFilm.IsEmpty()&&SurfacePrints.IsEmpty())) return;
-    struct FStrip {const FBreaker* Lip;V Centre;float Credit;double Elapsed;};
+    struct FStrip {const FBreaker* Lip;V Centre;float Credit,PrintSpeed;double Elapsed;};
     TMap<int,FStrip,TInlineSetAllocator<8>> Strips;
     TMap<int,FVector4f,TInlineSetAllocator<16>> Extra;
     for(auto& Lip:Breakers) {
@@ -4497,7 +4556,10 @@ void FFlood::PrintCrests(bool Breached)
         if(Gain<=0.f) continue;
         if(Hit.IsSet()&&!Hit->Bank) {
             const auto* Existing=Strips.Find(Seat);
-            if(!Existing||Existing->Credit<Gain) Strips.Add(Seat,FStrip{&Lip,Hit->Entry,Gain,Hit->Age});
+            if(!Existing||Existing->Credit<Gain) {
+                const auto Press=EntryPress(Lip,*Hit,Gravity);
+                Strips.Add(Seat,FStrip{&Lip,Hit->Entry,Gain,float(Press.Rate*Press.Lift),Hit->Age});
+            }
         }
         // Only the four quads sharing this knot can change. Overlapping
         // landings on one knot take the same maximum as EndBreaker.
@@ -4544,7 +4606,7 @@ void FFlood::PrintCrests(bool Breached)
         auto* Existing=Strips.Find(Seat);
         const float Credit=FMath::Min(Froth[Seat],Lip.PrintAir)*Active;
         if(!Existing) {
-            Strips.Add(Seat,FStrip{&Lip,Centre,Credit,Elapsed});
+            Strips.Add(Seat,FStrip{&Lip,Centre,Credit,Lip.PrintSpeed,Elapsed});
             return;
         }
         const auto& Prior=*Existing->Lip;
@@ -4552,12 +4614,12 @@ void FFlood::PrintCrests(bool Breached)
         // Only one footprint can shape a knot. Keep the larger surviving
         // share when streaks converge, without pooling older claims.
         if(Lip.Age!=Lip.ReturnedAt) {
-            if(Credit>Existing->Credit) *Existing=FStrip{&Lip,Centre,Credit,Elapsed};
+            if(Credit>Existing->Credit) *Existing=FStrip{&Lip,Centre,Credit,Lip.PrintSpeed,Elapsed};
             return;
         }
         Existing->Credit=FMath::Min(Froth[Seat],Existing->Credit+Lip.PrintAir*Active);
         if(Lip.PrintAir>Prior.PrintAir||(Lip.PrintAir==Prior.PrintAir&&Elapsed>Existing->Elapsed))
-            *Existing=FStrip{&Lip,Centre,Existing->Credit,Elapsed};
+            *Existing=FStrip{&Lip,Centre,Existing->Credit,Lip.PrintSpeed,Elapsed};
     };
     // Combine the first returns sharing a new dose before comparing
     // them with older marks. Pending impacts keep their own footprint.
@@ -4623,7 +4685,11 @@ void FFlood::PrintCrests(bool Breached)
         // when the first contact was between two solver samples.
         const double Into=EntrySpeed(Lip,Gravity,Lip.Age-Patch.Elapsed);
         const double RiseSpeed=FMath::Min(Into,FMath::Sqrt(2.*Gravity*Lip.FeedDepth));
-        const double Height=Patch.Credit*Patch.Elapsed*FMath::Max(.0,RiseSpeed-.5*Gravity*Patch.Elapsed);
+        // Only the water swept down by the combined column can carry
+        // new bubbles. Bound the depth of the aerated layer by that
+        // stroke, keeping the flight time of the incident head.
+        const double Rise=FMath::Max(.0,RiseSpeed-.5*Gravity*Patch.Elapsed);
+        const double Height=Patch.Credit*Patch.Elapsed*FMath::Min(Rise,double(Patch.PrintSpeed));
         // Only a separating crest has a sampled inlet and shared run.
         // Freeze its footprint at first touch even after its cap subsides.
         FVector2D Rim[FBreaker::Bands];

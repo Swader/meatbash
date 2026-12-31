@@ -13297,8 +13297,9 @@ FStreet::FGripChoice FStreet::ChooseLoad() const
         // Use the side of a square of that area for its grip value.
         // A long splinter cannot cover the full width of its box.
         const auto* Joined=BrickJoints.Find(M);
-        const double GripWidth=Part.Outline.IsEmpty()?Part.Size.GetMax():
-            FMath::Sqrt(Part.Area()+(Joined?Joined->Other.Area():0.));
+        double Area=Part.Outline.IsEmpty()?0.:Part.Area();
+        if(Joined) for(const auto& Link:Joined->Links) Area+=Link.Other.Area();
+        const double GripWidth=Part.Outline.IsEmpty()?Part.Size.GetMax():FMath::Sqrt(Area);
         const double Span=GripWidth+(Joined?Part.Size.X:Part.Size.GetMin());
         const V Pivot=M->GetComponentLocation();
         const V Center=Joined?M->Bounds.Origin:Pivot;
