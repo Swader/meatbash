@@ -4,6 +4,8 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Editor 2561 • The rising strike","Windows2553/LostShoulder",5.86,"Living2561/Masonry",5.86,3.04,"The leap on the right reaches the window at 7.67 s. Follow the rear legs during the catch on the sill and the descent past the coach. These are separate runs."],
+["Editor 2560 • The weight above the shop","Niel2137926399197376645",26.3,"Living2560/WindowDrop",3.9,5.3,"The right camera is fixed outside a controlled break. The dark outlines at 4.12 s appear before the masonry separates. Compare the turn, falling units and dust against the surviving wall on the left."],
 ["Windows 2553 • The jump falls short","Living2538/Masonry",5.86,"Windows2553/LostShoulder",5.86,3.04,"The feet leave the ground at 6.21 s on the right. The player runs into the fascia and never reaches the window that breaks on the left."],
 ["Windows 2553 • Skin trapped in the wreckage","Windows2534/FailedEscape",18.28,"Windows2553/FailedEscape",18.28,6.6,"The piles differ. Watch the red triangles extend across the street at 19.38 s on the right. The player gets out of the building, but the tissue stays attached to the display."],
 ["Windows 2553 • Entry and throw","Windows2534/Breach",3.23,"Windows2553/Breach",3.23,7.88,"Look for the hand at the edge of the cabinet. On the right the camera pulls outside, making it hard to see what the cabinet rests against."],

@@ -138,6 +138,20 @@ A broken storey used to hold a landing if the surviving wall overlapped it in pl
 
 [FailureFront](Source/Meatbash/Structure.cpp) now tests both rows of bolts on all five plates against the remaining masonry, including the openings in the windows. The [checkpoint test](Evidence/Living2560/Read.log) keeps the landing on a sill with three bolts in brick. Moving the same length of bearing above the window leaves the brick attached and drops the steel. This checks whether any bolt still has a socket. It does not measure bending, pullout force or the load one bolt can carry.
 
+### When a window bay shears diagonally
+
+An intact bay, a lower half and an upper half each got the same vote in the floor support test. In the [earlier replay](Evidence/Living2562/Read.log), the top of the lower half stopped 110.73 cm below the slab. The foot of the upper half hung 109.81 cm above its seat. Either half alone still held the slab and all eight pieces of a punched floor.
+
+[FailureFront](Source/Meatbash/Structure.cpp) now checks whether the window bay spans the storey before it counts that support. A sloping bay starts at its own bed. Measuring its movement from a flat floor plane incorrectly dropped a bay after a 41 cm descent. The [checkpoint replay](Evidence/Living2565/Read.log) keeps that case seated before and after reload. The same test with either sheared half releases the whole slab and all eight sections. The two remaining supports miss the load line by 92.5 cm.
+
+### What keeps the shop standing
+
+The [fixed exterior camera](Evidence/Living2560/WindowDrop.mp4#t=3.92) shows a controlled failure. The test resolves a sill before the two column strikes. It does not show the player's view. At 4.21 s five pieces of the window surround weighing 10,384 kg move as one body. Their first break at 5.25 s produces sections of 5,100 and 5,284 kg. The first joint takes 978 J from a 2,391 J hit. Compare the clean dark outlines around the windows just after 4.1 s to the [reference at 26.5 s](Saved/ReferenceReview/Niel2137926399197376645.mp4#t=26.5). Our masonry outlines appear before the joints open. The [mesh test](Evidence/Living2565/Read.log) found gaps up to 7.44 cm at the front of a bonded bed and 9.51 cm at the rear.
+
+A [separate run without rendering](Evidence/Living2561/WindowAudit.log) shows where the load goes. Over frames 102–125 the concrete floor presses down through the five sections. Two 24 cm transoms carry much of the upward reaction. One of them receives about 221 kN on average from a 9 mm pane. The solver includes position correction in this reaction. The floor then causes the first split, with 208 J spent out of 682 J at frame 126. The two runs reach the same first split time with different contact work and different pieces.
+
+[Testing the same points after the change](Evidence/Living2566/Read.log) gives zero separation on both faces at all six joints. When the centre jamb comes out, four joints stay flush and the exposed edge has up to 5.61 cm of material missing. The number of collision prisms still drops from five to four.
+
 ## What changes first
 
 1. **Find the last support.** In [CheckBearingResume](Source/Meatbash/Checkpoint.cpp) compare one upper bay resting on three lower bays with the identical bay and all three seats moved to the opposite wall. Leave out the slab, header and returns. The first bay stays. The second must begin falling within 0.5 s. Preserve the existing case where a slab can span opposite walls. Test an adjacent unsupported bay beside a supported one at the same height.
