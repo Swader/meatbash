@@ -4,6 +4,14 @@ import path from 'node:path'
 const root=path.resolve(import.meta.dirname,'../Evidence')
 const reference='../Saved/ReferenceReview/'
 const pairs=[
+["Windows 2553 • The jump falls short","Living2538/Masonry",5.86,"Windows2553/LostShoulder",5.86,3.04,"The feet leave the ground at 6.21 s on the right. The player runs into the fascia and never reaches the window that breaks on the left."],
+["Windows 2553 • Skin trapped in the wreckage","Windows2534/FailedEscape",18.28,"Windows2553/FailedEscape",18.28,6.6,"The piles differ. Watch the red triangles extend across the street at 19.38 s on the right. The player gets out of the building, but the tissue stays attached to the display."],
+["Windows 2553 • Entry and throw","Windows2534/Breach",3.23,"Windows2553/Breach",3.23,7.88,"Look for the hand at the edge of the cabinet. On the right the camera pulls outside, making it hard to see what the cabinet rests against."],
+["Windows 2553 • After the glide","Windows2534/Controls",10.05,"Windows2553/Controls",10.05,1.88,"Compare the shoulder as the membrane recedes. The landing on the right passed the crossing and surface tests in all 288 poses."],
+["Windows 2553 • Loss of a leg","Windows2534/Cover",7.12,"Windows2553/Cover",7.12,3.9,"Follow the forefoot at 8.52 s after the guard breaks and check what the lamp and awning cover as the camera moves."],
+["Windows 2553 • A giant in a narrow street","Windows2534/MissedShoulder",3.41,"Windows2553/Titan",3.41,4.52,"The paths differ. Even on the right, the giant hides the market, then the opposite building hides the left shoulder. It is hard to see what broke."],
+["Windows 2553 • The crest","Windows2534/Surge",2.32,"Windows2553/Surge",2.32,2.24,"Watch the near-right ridge disappear at 3.00–3.17 s. Driftwood still makes the direction of the flow clear."],
+["Windows 2553 • Redirecting the rival","Windows2534/Counter",0.48,"Windows2553/Counter",0.48,7.63,"The throw into the taxi reads clearly. Compare the player’s rear legs at 5.63–6.41 s, then check how the passing coach hides the rival."],
 ["Editor 2552 • Beside the bus","Living2549/MissedWindow",7.44,"Living2552/MissedWindow",7.44,1.49,"The same coach crosses the landing. The bodies move slightly differently. On the right the camera clears the grille but still loses the feet and the street at 8.6 s. Both runs missed the first sash."],
 ["Editor 2542 • A rejected view beside the rail","Living2538/Masonry",6.04,"Living2542/Masonry",6.04,2.77,"The extra lift on the right brought the pier into the frame for six samples before takeoff. The railing hides most of it. Both strikes released 767 kg. We kept the steadier approach."],
 ["Editor 2538 • Matched window strike","Living2530/Masonry",6.37,"Living2538/Masonry",6.37,2.52,"The pilot strikes the same point at 7.67 s. The rising fist and fragments obscure the opening. The player's back hides the largest outward brick near the landing."],
