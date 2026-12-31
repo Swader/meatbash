@@ -868,6 +868,115 @@ bool CheckBearingResume(FStreet& Source)
     Valid&=!OneWall&&Balanced&&!OtherWall;
     UE_LOG(LogTemp,Display,TEXT("Isolated bay bed %.2f cm near %d far %d"),Bed,int(NearBay),int(FarBay));
     Valid&=NearBay&&!FarBay&&Rig->Parts.IsEmpty();
+    {
+        // Two opposing bays already span the centre in XY bounds, but
+        // their shared diagonal misses the gravity line. Only the third
+        // masonry head closes the triangle under this uncut slab.
+        auto LowerBay=[&](int Side,int Column) {
+            FPart Bay=Wall;
+            Bay.Finish=TEXT("loft1");
+            Bay.Angle.Yaw=Side>0?0.:180.;
+            Bay.Size.Y=Wall.Size.Y/6.;
+            Bay.Center=Tower.Center+V(Side*858.,Side*(Column-2.5)*Bay.Size.Y,410.+.5*Rise);
+            Bay.UV=FLinearColor(1.f/6.f,1.f/3.f,Column/6.f,2.f/3.f);
+            Bay.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+            return Bay;
+        };
+        const FPart A=LowerBay(1,0),B=LowerBay(-1,2),C=LowerBay(1,5);
+        TArray<FPart> Panes;
+        const auto FrameCells=C.WindowFrame(&Panes);
+        if(FrameCells.Num()!=4||Panes.Num()!=1) return false;
+        FPart Sash=Panes[0];
+        Sash.Kind=FPart::Wall;
+        Sash.GlazedBays=0; // ResolveBay publishes the glass separately.
+        auto ReleaseSeat=[&](const FPart& Piece) {
+            auto* Body=Rig->Add(Piece);
+            Rig->LoseBearing(Body,{});
+            return Body;
+        };
+        auto* First=ReleaseSeat(A);
+        auto* Second=ReleaseSeat(B);
+        const V Across=(Up^(B.Center-A.Center)).GetSafeNormal();
+        const double Clear=FMath::Abs((Deck.Center-A.Center)|Across)-.5*(A.Size|Across.GetAbs());
+        const bool Bracket=(First->Bounds.GetBox()+Second->Bounds.GetBox()).IsInsideOrOnXY(Deck.Center);
+        const bool Two=StaysUp(Deck);
+        auto* Glass=ReleaseSeat(Sash);
+        const double Gap=Deck.Center.Z-.5*Deck.Size.Z-Glass->Bounds.GetBox().Max.Z;
+        const bool Pane=StaysUp(Deck);
+        Valid&=Glass->IsSimulatingPhysics()&&Rig->Parts.FindChecked(Glass).Glazing();
+        Rig->Remove(Glass);
+        auto* Whole=ReleaseSeat(C);
+        const bool Three=StaysUp(Deck);
+        UE_LOG(LogTemp,Display,TEXT("Glass prop bounds %d margin %.2f height %.2f gap %.2f two %d sash %d three %d"),
+            int(Bracket),Clear,Sash.Size.Z,Gap,int(Two),int(Pane),int(Three));
+        Valid&=Bracket&&Clear>0.&&V::Dist2D(A.Center*.3+B.Center*.5+C.Center*.2,Deck.Center)<.001&&
+            FMath::IsNearlyEqual(Sash.Size.Z,.614*Rise,.01)&&Gap>40.&&!Two&&!Pane&&Three;
+        Rig->Remove(Whole);
+        // Resolve C before releasing it. The two remaining bays cannot
+        // carry the deck on their own. Its third reaction must come from
+        // one intact surround at C, regardless of which cell is slot zero.
+        TGuardValue<FString> Facade(Tower.Top,C.Finish);
+        auto JoinedSupport=[&](double Drop) {
+            ON_SCOPE_EXIT {
+                TArray<UPrimitiveComponent*> ClearFrame;
+                Rig->Parts.GenerateKeyArray(ClearFrame);
+                for(auto* Member:ClearFrame) if(Member!=First&&Member!=Second) Rig->Remove(Member);
+            };
+            for(auto Cell:FrameCells) {
+                Cell.Kind=FPart::Hanging;
+                Rig->Add(Cell);
+            }
+            Rig->Failing.Add(0);
+            Rig->FailureFront();
+            if(Rig->BrickJoints.Num()!=1||Rig->Parts.Num()!=3) return false;
+            auto* Group=Rig->BrickJoints.CreateConstIterator().Key();
+            const FTransform Home=Group->GetComponentTransform();
+            const V Position=Home.GetLocation()-Up*Drop;
+            if(Drop>0.) Group->SetWorldLocation(Position,false,nullptr,ETeleportType::TeleportPhysics);
+            auto ValidAssembly=[&]() {
+                const auto* FrameJoint=Rig->BrickJoints.Find(Group);
+                if(!FrameJoint||FrameJoint->Links.Num()!=3||FrameJoint->Shape.Num()!=4||!FrameJoint->Seat.Equals(Home,.001)||
+                   !Group->IsSimulatingPhysics()||!Group->GetComponentLocation().Equals(Position,.01)||
+                   !Group->GetPhysicsLinearVelocity().IsNearlyZero(.01)) return false;
+                const auto& RootCell=Rig->Parts.FindChecked(Group);
+                int Slots=0,Beds=0;
+                for(int i=0;i<4;++i) {
+                    const auto& Cell=FrameJoint->Cell(RootCell,i);
+                    const auto Offset=i?FrameJoint->Links[i-1].Offset:FVector2D::ZeroVector;
+                    const V Rest=FrameJoint->Seat.TransformPosition(V(0.,Offset.X,Offset.Y));
+                    const int Slot=FrameCells.IndexOfByPredicate([&](const FPart& Old) {
+                        return Rest.Equals(Old.Center,.001)&&Cell.Facing==Old.Facing&&Cell.UV==Old.UV&&Cell.Outline==Old.Outline;
+                    });
+                    if(Slot==INDEX_NONE) return false;
+                    Slots|=1<<Slot;
+                    if(i) Beds+=FrameJoint->Links[i-1].Beds.Num();
+                }
+                return Slots==15&&Beds==4;
+            };
+            if(!ValidAssembly()) return false;
+            const bool Live=StaysUp(Deck);
+            FRecord Record{Rig->Parts.FindChecked(Group),FBodyState(Group)};
+            Record.Joint=Rig->BrickJoints.FindChecked(Group);
+            TArray<uint8> Bytes;
+            FMemoryWriter Out(Bytes);
+            Record.Header(Out,CheckpointVersion);
+            if(Out.IsError()||!Record.MasonryFields(Out,CheckpointVersion)||Out.IsError()) return false;
+            Rig->Remove(Group);
+            FMemoryReader In(Bytes);
+            FRecord Loaded;
+            Loaded.Header(In,CheckpointVersion);
+            if(In.IsError()||!Loaded.MasonryFields(In,CheckpointVersion)||In.IsError()||!In.AtEnd()||!Loaded.Joint) return false;
+            Group=Loaded.Spawn(*Rig);
+            if(!Group||!ValidAssembly()) return false;
+            const bool Restored=StaysUp(Deck);
+            UE_LOG(LogTemp,Display,TEXT("Joined prop drop %.1f cm live %d restored %d"),Drop,int(Live),int(Restored));
+            return Live==(Drop==0.)&&Restored==Live;
+        };
+        Valid&=JoinedSupport(0.);
+        Valid&=JoinedSupport(43.);
+        Rig->Remove(Second);Rig->Remove(First);
+        Valid&=Rig->Parts.IsEmpty()&&Rig->Failing.IsEmpty();
+    }
     if(Ring) {
         // The surviving beds straddle both coordinates of the load, but
         // all three lie behind one diagonal, even at full wall thickness.
@@ -909,6 +1018,32 @@ bool CheckBearingResume(FStreet& Source)
             RingKg,*(Load-Deck.Center).ToCompactString(),Margin,int(Bounds.IsInsideOrOnXY(Load)));
         Valid&=Bounds.IsInsideOrOnXY(Load)&&Margin<-.5*Wall.Size.X*FMath::Abs(Out.X);
         CheckRing(false);
+
+        // Even the outer corners of the three live bays miss the
+        // uncut slab's gravity line on the same side of this diagonal.
+        double Reach=-DBL_MAX;
+        FBox Combined(ForceInit);
+        for(auto* Member:Seats) {
+            const FPart& Bay=Rig->Parts.FindChecked(Member);
+            Valid&=Bay.Kind==FPart::FallingSpan&&Bay.BearingKnown&&!Bay.Glazing()&&
+                Member->IsSimulatingPhysics()&&Member->GetPhysicsLinearVelocity().Z>-190.;
+            const FBox Box=Member->Bounds.GetBox();
+            Combined+=Box;
+            Reach=FMath::Max(Reach,((Box.GetCenter()-Deck.Center)|Out)+(Box.GetExtent()|Out.GetAbs()));
+        }
+        Valid&=Rig->Parts.Num()==3&&Combined.IsInsideOrOnXY(Deck.Center)&&Reach<0.;
+        const bool OffsetHeld=StaysUp(Deck);
+        // Move only the first east bay. Now positive reactions at the
+        // three head centres balance the same load in both directions.
+        Rig->Remove(Seats[0]);
+        Seats.RemoveAt(0);
+        SeatAt(1.,500.);
+        const V Resultant=.3*Seats[0]->GetComponentLocation()+.5*Seats[1]->GetComponentLocation()+
+            .2*Seats[2]->GetComponentLocation();
+        const bool CentredHeld=StaysUp(Deck);
+        UE_LOG(LogTemp,Display,TEXT("Whole deck reach %.3f cm box %d offset %d centred %d miss %.4f cm"),
+            Reach,int(Combined.IsInsideOrOnXY(Deck.Center)),int(OffsetHeld),int(CentredHeld),V::Dist2D(Resultant,Deck.Center));
+        Valid&=Rig->Parts.Num()==3&&V::Dist2D(Resultant,Deck.Center)<.001&&!OffsetHeld&&CentredHeld;
         for(auto* Member:Seats) Rig->Remove(Member);
         Valid&=Rig->Parts.IsEmpty()&&Rig->Failing.IsEmpty();
     }

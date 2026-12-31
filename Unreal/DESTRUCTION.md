@@ -49,6 +49,41 @@ The [mirrored window tests](Evidence/Living2531/Write.log) swap a neighbouring g
 
 After the two upper pieces fall, the sill can still hold the pane. [Removing the slab](Evidence/Living2532/Write.log) used to leave a floating obstacle when the sill dropped and the sash stayed fixed. [The next check](Evidence/Living2534/Write.log) requires both parts to become moving bodies and verifies the mass of the pane. The rail and pane each need an edge on surviving masonry. A bay hidden behind an intact facade contributes only the solid intervals of its window frame.
 
+### When a storey falls past an opened window
+
+A sweep can resolve a window into glass, a sill, two jambs and a head before anything breaks. In [the first comparison](Evidence/Living2544/Write.log), a trace across the sill left the 1,185 kg head hanging for one support update. All four brick sections then fell independently. An identical untouched window opposite released at once. Neither had received a blow.
+
+[The same comparison](Evidence/Living2549/Write.log) now releases 4,888 kg of masonry in one body with four shapes and four mortar joints. Each piece keeps the texture crop from its original wall. The glass falls separately. With no remaining pier the assembly starts at rest. With one off-centre pier and 9 cm of configured slip it turns at 0.304 rad/s. The independent check integrates angular momentum over the four prisms and compares it with the moving body at release.
+
+A [192 cm pane](Evidence/Living2546/Read.log) could act as a third bearing under a floor even with 49 cm of air above it. In the [load and reload test](Evidence/Living2549/Read.log), two opposing walls and the pane cannot carry the floor. Adding the third brick surround holds it up. Dropping that surround 43 cm releases it. The joint's original transform survives a reload. This checks one storey and a whole slab.
+
+### When all bearings sit on one side
+
+The [diagonal test](Evidence/Living2550/Read.log) leaves three bays standing. Their combined bounding box contains the centre of the floor, but the nearest corner of any individual bearing is still 87.1 cm behind a diagonal through that centre. The floor stayed up. [The next run](Evidence/Living2551/Read.log) releases it. Moving a single bay restores balance. The same three bearings can then carry the load in shares of 30%, 50% and 20%.
+
+A whole floor still requires three active reactions. The support test checks whether the floor centre lies inside a triangle formed by the individual footprints of the surviving piers, posts, retained panels and moving bearings. Each footprint uses its own bounds. The check is conservative around irregular cuts and assumes a rigid slab. A punched slab uses its actual remaining edges and mass centre.
+
+### When a corner of the floor breaks away
+
+The bottom of a revealed wall has the same tipping test as a ground joint. [SlabEdges](Source/Meatbash/Structure.cpp) clips the masonry to the height of the deck and intersects that span with each surviving outer edge. It projects the resulting intervals onto the sill. The model uses the width of those intervals times the wall thickness as the bearing area. A tie to an upper floor, a bearing on a separate level or a solid neighbouring bay still counts as a rigid support. Those are approximations. The test does not model a hanging floor.
+
+The four connected pieces around the broken window weigh 1,478.4 kg together. Their centre of mass is 53.57 cm along the 100 cm sill. With just 10 cm of floor left at the edge, they used to stay fixed under a 6,313 N·m overturning moment, despite a 330 N·m mortar limit. [That failure](Evidence/Living2536/Write.log) occurred with both orientations of the window. The [next test](Evidence/Living2537/Write.log) measures the reactions at the actual floor elevation. Each row also runs with the wall mirrored.
+
+| Floor left under the sill | Mortar tension | Overturning moment | Capacity | Result |
+| --- | ---: | ---: | ---: | --- |
+| 100 cm | 0.15 MPa | Weight inside the support | 33,000 N·m | Stands |
+| 40 cm | 0.15 MPa | 1,966 N·m | 5,280 N·m | Stands |
+| 40 cm | 0.01 MPa | 1,966 N·m | 352 N·m | Four pieces fall together |
+| 10 cm | 0.15 MPa | 6,313 N·m | 330 N·m | Four pieces fall together |
+
+These are immediate checks of shape count, mass and release. A free group can still rest against a floor. A separate motion test must establish that it turns and splits.
+
+### Where the mortar opens
+
+[CrushWall](Source/Meatbash/Fracture.cpp) applies the release pressure at the closest point on each vertical mortar joint of the facing. The work available to open the joint scales with that pressure squared. The facing, its bedding and the backing keep their own cuts. Sliding a punch across a fixed plug with the same random seed used to [open 147 cm on the left and 77 cm on the right](Evidence/Living2535/Write.log) at all three positions. [A hit to the left](Evidence/Living2536/Write.log) now opens 118 and 47 cm. A hit to the right opens 47 and 62 cm. The test checks the area, mass and texture position throughout.
+
+Compare [the earlier strike](Evidence/Living2530/Masonry.mp4#t=7.20) with [the pressure trial](Evidence/Living2536/Masonry.mp4#t=7.16). Contact centres differ by about 3 mm. The fired face kept about 168 kg across 29 pieces, down from 38. The largest piece still weighed about 16 kg. In [the trial log](Evidence/Living2536/Masonry.log) the player obscures 63 of 65 rays to that piece during the first half second. The rays test the centre and four inset rim points each frame. They cannot measure the opacity of the dust. Astra 6.3 scored both takes 7.5/10 for gameplay and 5.5/10 for cinematic realism. Neither shows a major section breaking up on landing like the [reference at 26–30 s](https://x.com/nieltenghu/status/2137926399197376645).
+
 ### When two feet turn away from one another
 
 The combined mass centre can be inside the base while both halves turn outwards. For a single connecting seam, project its slope to the pavement. Weight the two moments about the outer toes by the opposite distances to the intersection. This removes the shared shear force. Compare the result against the tensile moment along the actual seam. After one side breaks away, a strip formerly supported at both ends has only one joint left. Check it again.

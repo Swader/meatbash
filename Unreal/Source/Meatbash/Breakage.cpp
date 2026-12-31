@@ -3454,8 +3454,9 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
     // A window reveal sits on the rim of a real 23 cm slab. Its
     // bottom is at slab centre, with a 2 cm setback to the inside face.
     // Crash the narrow post between the sill and the two upper cells.
-    auto CheckReveal=[&](int Side,bool Post,int BayEdge) {
+    auto CheckReveal=[&](int Side,bool Post,int BayEdge,double Width=100.,float Pull=.15f) {
         auto Room=PierRoom();
+        Room->Tune.BedTension=Pull;
         ON_SCOPE_EXIT {
             TArray<UPrimitiveComponent*> Clear;
             Room->Parts.GenerateKeyArray(Clear);
@@ -3525,18 +3526,37 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
             Lip.Angle=(Deck.Angle.Quaternion()*Rot(90.,0.,0.).Quaternion()).Rotator();
             Lip.Size=V(23.,1668.,1668.);
             Lip.Outline={{0.,0.},{1.,0.},{1.,.5},{0.,.5}};
+            // Bite back the outer edge, leaving only this length of
+            // bearing beneath the sill. The mass above it is identical.
+            if(Width<100.) {
+                const double End=.5+Side*Width/1668.;
+                for(auto& Corner:Lip.Outline) if((Corner.X-.5)*Side>0.) Corner.X=End;
+            }
             auto* Bearing=Room->Add(Lip);
             Room->CheckWallSupport(Deck);
-            if(!Bearing||!PiersStanding(*Room,5)) return false;
-            Room->Remove(Bearing);
-            FPart Short=Lip;
-            Short.Center-=Normal*2.;
-            if(!Room->Add(Short)) return false;
-            Room->CheckWallSupport(Lip);
+            if(!Bearing) return false;
+            const double Kg=Foot.Kilograms()+Return.Kilograms()+Head.Kilograms()+JambTop.Kilograms();
+            double Moment=0.;
+            const FPart* Section[]={&Foot,&Return,&Head,&JambTop};
+            for(const auto* Part:Section)
+                Moment+=Part->Kilograms()*Side*FacingCourse.UnrotateVector(Part->MassCenter()-Root).Y;
+            const double Demand=(Moment-Kg*Width)*980.;
+            const double Capacity=.5*Width*Width*44.*10000.*Pull;
+            UE_LOG(LogTemp,Display,TEXT("Clay floor toe side %d width %.1f centre %.2f torque %.2f limit %.2f groups %d"),
+                Side,Width,Moment/Kg,Demand*.0001,Capacity*.0001,Room->BrickJoints.Num());
+            if((Demand>Capacity)!=(Width==10.||Pull==.01f)) return false;
+            if(Demand<=Capacity) {
+                if(!PiersStanding(*Room,5)) return false;
+                Room->Remove(Bearing);
+                FPart Short=Lip;
+                Short.Center-=Normal*2.;
+                if(!Room->Add(Short)) return false;
+                Room->CheckWallSupport(Lip);
+            }
             if(Room->Parts.Num()!=2||Room->BrickJoints.Num()!=1) return false;
             for(const auto& [Body,Bed]:Room->BrickJoints)
                 if(Bed.Shape.Num()!=4||!Body->IsSimulatingPhysics()||
-                   FMath::Abs(Body->GetMass()-Foot.Kilograms()-Return.Kilograms()-Head.Kilograms()-JambTop.Kilograms())>.01) return false;
+                   FMath::Abs(Body->GetMass()-Kg)>.01) return false;
             return true;
         }
         if(!Room->Parts.Contains(Base)||Base->IsSimulatingPhysics()||Room->BrickJoints.Num()!=1) return false;
@@ -3565,8 +3585,111 @@ bool FStreet::CheckClayElbow(bool& Balanced,bool Send)
     };
     for(int Side:{-1,1}) {
         for(int BayEdge:{0,1,2}) Valid&=CheckReveal(Side,false,BayEdge);
-        Valid&=CheckReveal(Side,true,0);
+        for(double Width:{100.,40.,10.}) Valid&=CheckReveal(Side,true,0,Width);
+        Valid&=CheckReveal(Side,true,0,40.,.01f);
     }
+    // Two identical first-storey windows lose their last bearing at once.
+    // A trace resolves only the near sill. No impact has paid to open a bed.
+    auto CheckBayFall=[&](bool WithPier) {
+        auto Room=PierRoom();
+        ON_SCOPE_EXIT {
+            TArray<UPrimitiveComponent*> Clear;
+            Room->Parts.GenerateKeyArray(Clear);
+            for(auto* Member:Clear) Room->Remove(Member);
+        };
+        auto& Tower=Room->Sites[0];
+        Tower.Center=Root-Normal*858.;
+        Tower.Top=TEXT("loft2");
+        Tower.Size=V(1760.,1760.,2290.);
+        FPart Bay;
+        Bay.Site=0;Bay.Kind=FPart::Wall;Bay.Finish=Tower.Top;
+        Bay.Angle=FacingCourse;
+        Bay.Size=V(44.,1670./6.,940./3.);
+        Bay.Center=At(-.5*Bay.Size.Y,410.+.5*Bay.Size.Z);
+        Bay.UV=FLinearColor(1.f/6.f,1.f/6.f,2.f/6.f,5.f/6.f);
+        Bay.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+        TArray<FPart> Panes;
+        const auto FrameCells=Bay.WindowFrame(&Panes);
+        if(FrameCells.Num()!=4||Panes.Num()!=1) return false;
+        double MasonryKg=0.;
+        for(const auto& Cell:FrameCells) MasonryKg+=Cell.Kilograms();
+        FPart Opposite=Bay;
+        Opposite.Angle.Yaw+=180.;
+        Opposite.Center-=2.*Flat(Bay.Center-Tower.Center);
+        auto* Control=Room->Add(Opposite);
+        auto* Near=Room->Add(Bay);
+        const V Toe=At(-.5*Bay.Size.Y,440.);
+        auto Touch=Room->Trace(Toe+Normal*80.,Toe-Normal*80.,0.f,Room->Player.Body);
+        if(!Near||!Control||Touch.GetComponent()!=Near||!Room->ResolveBay(Touch,0.f)||
+           !PiersStanding(*Room,6)||!Room->Parts.Contains(Touch.GetComponent())||
+           Room->Parts.FindChecked(Touch.GetComponent()).Finish!=TEXT("brick")) return false;
+        // The column lies beyond the right end of the sill. No upright
+        // remains at this elevation to retain either window.
+        UPrimitiveComponent* LastPier=nullptr;
+        if(WithPier) {
+            Room->Tune.BearingSlip=9.f;
+            FPart Column;
+            Column.Site=0; Column.Kind=FPart::Column; Column.Finish=TEXT("cement");
+            Column.Angle=FacingCourse; Column.Size=V(56.,56.,398.);
+            Column.Center=Tower.Center+FacingCourse.RotateVector(V(611.,611.,199.));
+            LastPier=Room->Add(Column);
+            if(!LastPier) return false;
+        }
+        // Integrate the four original prisms independently of the cooked
+        // body's pivot and inertia. The glass has its own motion.
+        FFragmentMass FrameMass(FrameCells[0]);
+        for(int i=1;i<FrameCells.Num();++i) FrameMass.Join(FFragmentMass(FrameCells[i]),FacingCourse);
+        const V LowerEnd=At(0.,410.)-Normal*(.5*Bay.Size.X);
+        const V Lever=FrameMass.Pivot-LowerEnd;
+        const V BearingAxis=(Up^Lever).GetSafeNormal();
+        const double Due=WithPier?MasonryKg*Lever.Size2D()*FMath::Sqrt(2.*Room->Tune.Gravity*Room->Tune.BearingSlip):0.;
+        Room->Collapse(0);
+        bool SoundFrame=!WithPier||(Room->Parts.Contains(LastPier)&&Room->Parts.FindChecked(LastPier).Kind==FPart::Pier&&
+            !LastPier->IsSimulatingPhysics());
+        // A second front without any intervening contact distinguishes a
+        // late header from permanent loss of the two paths around the pane.
+        for(int Pass=0;Pass<2;++Pass) {
+            if(Pass) Room->FailureFront();
+            const bool Whole=Room->Parts.Contains(Control)&&Control->IsSimulatingPhysics()&&
+                FMath::Abs(Control->GetMass()-MasonryKg)<.01;
+            int Beds=0,Bodies=0,Glass=0; uint32 Cells=0;
+            double MovingKg=0.,FixedKg=0.;
+            for(const auto& [Body,Piece]:Room->Parts) {
+                if(Body==Control||Body==LastPier) continue;
+                if(Piece.Glazing()) {
+                    ++Glass;
+                    SoundFrame&=Body->IsSimulatingPhysics()&&FMath::Abs(Body->GetMass()-Panes[0].Kilograms())<.01;
+                    continue;
+                }
+                ++Bodies;
+                if(Body->IsSimulatingPhysics()) MovingKg+=Body->GetMass();
+                else FixedKg+=Piece.Kilograms();
+                const auto* FrameJoint=Room->BrickJoints.Find(Body);
+                if(!FrameJoint) continue;
+                SoundFrame&=FrameJoint->Fits(Piece)&&FrameJoint->Shape.Num()==4;
+                const V Omega=Body->GetPhysicsAngularVelocityInRadians(),Drift=Body->GetPhysicsLinearVelocity();
+                const double Carried=BearingAxis|(FrameMass.Transform(FacingCourse,Omega,false)+(Lever^(Drift*MasonryKg)));
+                const double Slip=(Drift-(Omega^Lever)).Size();
+                UE_LOG(LogTemp,Display,TEXT("Bay launch pier %d pass %d target %.3f measured %.3f slip %.5f spin %.6f speed %.5f"),
+                    int(WithPier),Pass,Due,Carried,Slip,Omega.Size(),Drift.Size());
+                SoundFrame&=Body->GetCenterOfMass().Equals(FrameMass.Pivot,.02)&&Slip<.01&&
+                    (WithPier?Due>0.&&FMath::Abs(Carried-Due)<.001*Due:Drift.IsNearlyZero()&&Omega.IsNearlyZero());
+                for(const auto& Link:FrameJoint->Links) Beds+=Link.Beds.Num();
+                for(int i=0;i<=FrameJoint->Links.Num();++i) {
+                    const auto& Cell=FrameJoint->Cell(Piece,i);
+                    const int Slot=FrameCells.IndexOfByPredicate([&](const FPart& Old) {
+                        return Cell.Facing==Old.Facing&&Cell.UV==Old.UV&&Cell.Center.Equals(Old.Center,.001)&&Cell.Outline==Old.Outline;
+                    });
+                    if(Slot!=INDEX_NONE) Cells|=1u<<Slot;
+                }
+            }
+            UE_LOG(LogTemp,Display,TEXT("Bay fall %d control %d bodies %d moving %.2f fixed %.2f of %.2f kg beds %d mask %x glass %d"),
+                Pass,int(Whole),Bodies,MovingKg,FixedKg,MasonryKg,Beds,Cells,Glass);
+            SoundFrame&=Whole&&Glass==1&&Bodies==1&&Cells==15&&Beds==4&&FMath::Abs(MovingKg-MasonryKg)<.01;
+        }
+        return SoundFrame;
+    };
+    for(bool WithPier:{false,true}) Valid&=CheckBayFall(WithPier);
     // The full wall balances on the left pier. The projecting cap and
     // its load still have to pass their moment through the short cut.
     auto CheckBridge=[&](int Side,bool Tied,bool GroundTie) {

@@ -517,10 +517,16 @@ TArray<FPart> FPart::Crack(V Hit,double Stop,const FStreetTuning& Settings,FRand
 
 static void KeepCell(const FPart& Parent,TArray<Point> Cell,TArray<FPart>& Pieces);
 
+// The pressure that opens a mortar joint also drives the two leaves apart.
+static double MortarPressure(double Radius)
+{
+    return 1.-.52*FMath::SmoothStep(6.,66.,Radius);
+}
+
 // Cut the outside wythe on mortar measured in the original albedo.
 // Coordinates in the scan increase down and left on the wall. The
 // backing retains its own cracks, so intact masonry can span a joint.
-static TArray<FPart> StripCourses(const FPart& Face,int Copies,double Severity,FRandomStream& Noise)
+static TArray<FPart> StripCourses(const FPart& Face,V Hit,int Copies,double Severity,FRandomStream& Noise)
 {
     using namespace LoftMortar;
     // The backing bonds perpendicular to the outer wythe. After a
@@ -536,7 +542,9 @@ static TArray<FPart> StripCourses(const FPart& Face,int Copies,double Severity,F
     // body. Carry the sliver forward in the same bonded course.
     const double MinArea=FMath::Max(Face.Area()*2.01/Face.Kilograms(),
         Backing?2.*22.*Face.CourseHeight():0.);
-    auto Split=[&](TArray<Point>& Poly,Point Plane,Point Axis) {
+    const V Local=Face.Angle.UnrotateVector(Hit-Face.Center);
+    const Point Contact(Local.Y+.5*Face.Size.Y,Local.Z+.5*Face.Size.Z);
+    auto Split=[&](TArray<Point>& Poly,Point Plane,Point Axis,double HeadDraw=0.) {
         auto Slice=Clip(Poly,Plane,Axis);
         auto Tail=Clip(Poly,Plane,-Axis);
         auto Area=[](const TArray<Point>& Ring) {
@@ -545,6 +553,19 @@ static TArray<FPart> StripCourses(const FPart& Face,int Copies,double Severity,F
             return FMath::Abs(Sum)*.5;
         };
         if(Area(Slice)<MinArea||Area(Tail)<MinArea) return TArray<Point>{};
+        if(!Backing&&HeadDraw>0.) {
+            // Use the nearest point of this finite head joint. Opening
+            // work falls with the square of the local impulse. Keep
+            // the same strength draw, bed cuts and backing fracture.
+            double Low=DBL_MAX,High=-DBL_MAX;
+            for(auto Q:Slice) if(FMath::Abs(Q.X-Plane.X)<.001) {
+                Low=FMath::Min(Low,Q.Y);
+                High=FMath::Max(High,Q.Y);
+            }
+            if(High<=Low) return TArray<Point>{};
+            const Point Near(Plane.X,FMath::Clamp(Contact.Y,Low,High));
+            if(HeadDraw>HeadFailure*FMath::Square(MortarPressure((Near-Contact).Size()))) return TArray<Point>{};
+        }
         Poly=MoveTemp(Tail);
         return Slice;
     };
@@ -553,8 +574,10 @@ static TArray<FPart> StripCourses(const FPart& Face,int Copies,double Severity,F
         // blow opens more of the bed and leaves fewer bonded pairs.
         for(int h=Courses[Index].First;h<Courses[Index+1].First;++h) {
             const double X=Face.Size.Y*((1.-(Heads[h]+.5)/Width-Face.UV.B)/Face.UV.R);
-            if(X<=0.||X>=Face.Size.Y||Noise.FRand()>HeadFailure) continue;
-            auto Stone=Split(Row,Point(X,0.),Point(-1.,0.));
+            if(X<=0.||X>=Face.Size.Y) continue;
+            const double Draw=Noise.FRand();
+            if(Draw>HeadFailure) continue;
+            auto Stone=Split(Row,Point(X,0.),Point(-1.,0.),Draw);
             if(!Stone.IsEmpty()) KeepCell(Face,MoveTemp(Stone),Result);
         }
         KeepCell(Face,MoveTemp(Row),Result);
@@ -608,7 +631,7 @@ TArray<FPart> FPart::CrushWall(V Hit,double Arrest,const FStreetTuning& Settings
     };
     const int Copies=Facing.StartsWith(TEXT("loft"))?FCString::Atoi(*Facing.Right(1)):0;
     if(Copies>0) {
-        Chunks=StripCourses(SkinLayer,Copies,Severity,Noise);
+        Chunks=StripCourses(SkinLayer,Hit,Copies,Severity,Noise);
         if(!Complete(SkinLayer,Chunks)) Chunks.Reset();
     }
     while(Chunks.IsEmpty()&&W*H>1) {
@@ -626,7 +649,7 @@ TArray<FPart> FPart::CrushWall(V Hit,double Arrest,const FStreetTuning& Settings
     // All the fragments still share one release impulse and energy cap.
     for(auto& Section:Core) {
         if(Copies>0&&Severity>.0&&Section.HasBondedPair()) {
-            auto Stones=StripCourses(Section,Copies,Severity,Noise);
+            auto Stones=StripCourses(Section,Hit,Copies,Severity,Noise);
             if(Stones.Num()>1&&Complete(Section,Stones)) {
                 Chunks.Append(MoveTemp(Stones));
                 continue;
@@ -946,7 +969,7 @@ TArray<FPart::FRelease> FPart::Release(const TArray<FPart>& Pieces,V Hit,V Norma
             CoupledMass=MortarContact(Outer,Inner,Seam);
             if(CoupledMass<=0.) continue;
             const V Radial=V::VectorPlaneProject(Seam-Hit,Out);
-            const double Pressure=1.-.52*FMath::SmoothStep(6.,66.,Radial.Size());
+            const double Pressure=MortarPressure(Radial.Size());
             Opening=(Out*(.79*Pressure)+Radial.GetSafeNormal()*.22)*(A.Facing.IsEmpty()?-1.:1.);
         }
         const V Impulse=Opening*(Lost*CoupledMass);
