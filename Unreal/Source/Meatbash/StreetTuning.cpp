@@ -232,11 +232,15 @@ void FStreet::ApplyTuning()
         StockContact->SleepCounterThreshold=FMath::RoundToInt(Tune.StockDelay);
         FChaosEngineInterface::UpdateMaterial(StockContact->GetPhysicsMaterial(),StockContact);
     }
-    if(RubbleContact) {
-        RubbleContact->Friction=Tune.RubbleGrip;
-        RubbleContact->StaticFriction=Tune.RubbleGrip+.12f;
-        RubbleContact->Restitution=Tune.RubbleBounce;
-        FChaosEngineInterface::UpdateMaterial(RubbleContact->GetPhysicsMaterial(),RubbleContact);
+    for(auto* Material:{RubbleContact.Loose,RubbleContact.Bonded}) if(Material) {
+        Material->Friction=Tune.RubbleGrip;
+        Material->StaticFriction=Tune.RubbleGrip+.12f;
+        Material->Restitution=Tune.RubbleBounce;
+        if(Material==RubbleContact.Bonded) {
+            Material->SleepAngularVelocityThreshold=Tune.BondedTurn;
+            Material->SleepCounterThreshold=FMath::RoundToInt(Tune.BondedDelay);
+        }
+        FChaosEngineInterface::UpdateMaterial(Material->GetPhysicsMaterial(),Material);
     }
     UE_LOG(LogTemp,Display,TEXT("Street tuning applied %d settings, gravity %.1f, monster weight %.3f, inertia %.3f, brick %.3f, concrete %.3f, vehicle yield %.2f"),
         SettingCount,World->GetGravityZ(),Tune.MonsterWeight,Tune.MonsterInertia,Tune.BrickBreak,Tune.ConcreteBreak,Tune.CarYield);

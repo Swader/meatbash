@@ -1708,8 +1708,6 @@ float FPart::SpecificGravity() const
     return 2.1f;
 }
 
-static constexpr double LaminateCm=.9;
-
 void FPart::ReleasePanel()
 {
     Kind=Loose;

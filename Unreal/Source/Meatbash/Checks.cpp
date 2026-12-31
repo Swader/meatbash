@@ -2914,6 +2914,33 @@ void FStreet::Verify(bool Write)
         }
         Require(Fits,TEXT("Chaos schedules exactly 120 steps per simulated second at 24, 30, 60 and 120 Hz"));
     }
+    {
+        FPart Sheet;
+        Sheet.Kind=FPart::Loose; Sheet.Finish=TEXT("market_pane");
+        Sheet.Size=V(FPart::LaminateCm,312.,286.);
+        Sheet.Outline={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+        // A 312 x 286 cm test sheet on its bottom edge loses
+        // stability near 16 kN. Turning it sideways lowers the limit.
+        bool Bends=true;
+        for(double Dt:{1./120.,1./240.,.007}) {
+            auto EdgeTest=[&](double Force,int Axis,double Modulus,int Case) {
+                FFoldBearing Edge;
+                const double Push=Force*100.*Dt;
+                const double End=Sheet.Size[Axis]*.5;
+                Edge.PaneEdge(2.,-End,1.,Push*.25,0.);
+                Edge.PaneEdge(2.,-End,1.,Push*.75,0.);
+                Edge.PaneEdge(Case==1?2.+Dt:2.,Case==2?-End:End,Case==3?-.1:-1.,Push*2.,Case==4?-.5:0.);
+                return Edge.BucklingLoad(Sheet,Axis,Modulus,Dt);
+            };
+            const double BelowLimit=EdgeTest(15000.,2,70.,0),AboveLimit=EdgeTest(17000.,2,70.,0);
+            const double Cross=EdgeTest(15000.,1,70.,0);
+            Bends&=BelowLimit==0.&&FMath::Abs(AboveLimit-17000.)<.001&&FMath::Abs(Cross-15000.)<.001&&
+                EdgeTest(17000.,2,80.,0)==0.;
+            for(int Case=1;Case<=4;++Case) Bends&=EdgeTest(220000.,2,70.,Case)==0.;
+            UE_LOG(LogTemp,Display,TEXT("Shop glass %.6f s below %.1f above %.1f across %.1f N"),Dt,BelowLimit,AboveLimit,Cross);
+        }
+        Require(Bends,TEXT("A released window buckles under opposed edge loads in one solver step. Gaps, shear and alternating blows cannot buckle it"));
+    }
     // Recorded opposing impulse and combined penetration at the sign
     // and condenser. Group the same physical load at different rates.
     // The short final interval also occurred in the same charge.
@@ -66955,7 +66982,7 @@ void FStreet::Verify(bool Write)
             FallingMembers++;
             if(P.HasWindows()) WindowWalls++;
             if(P.HasWindows()||P.Finish==TEXT("cement"))
-                GripApplied&=M->GetBodyInstance()->GetSimplePhysicalMaterial()==RubbleContact;
+                GripApplied&=M->GetBodyInstance()->GetSimplePhysicalMaterial()==RubbleContact.Loose;
         }
         Require(LowLanding&&HighLanding&&LowLanding->IsSimulatingPhysics()&&!HighLanding->IsSimulatingPhysics()&&
             FMath::Abs(LowLanding->GetMass()-286.)<.1,TEXT("The failed level drops its iron landing before the upper floors"));

@@ -134,6 +134,30 @@ double FStreet::FFoldBearing::Work(double Travel,double StepDt) const
     return Joules;
 }
 
+// Positive force closes a free sheet along one of its two in-plane
+// axes. Opposed faces must bear at the same instant, on opposite edges.
+void FStreet::FFoldBearing::PaneEdge(double Time,double Offset,double Dot,double NormalImpulse,double Depth)
+{
+    if(Dot*Dot>.5&&Dot*Offset<0.) Add(Time,Dot*NormalImpulse,Depth);
+}
+
+double FStreet::FFoldBearing::BucklingLoad(const FPart& Piece,int Axis,double StiffnessGPa,double StepDt) const
+{
+    if(StepDt<=0.||Steps.IsEmpty()) return 0.;
+    double Reaction=0.;
+    for(const auto& Step:Steps) Reaction=FMath::Max(Reaction,FMath::Min(Step.Push[0],Step.Push[1]));
+    if(Reaction<=0.) return 0.;
+    // Approximate the unsupported laminate by a pin-ended strip of
+    // equal area. I = b t³ / 12. Dimensions in cm, modulus in N/cm².
+    const double Span=Piece.Size[Axis];
+    if(Span<=0.) return 0.;
+    const double Gauge=FMath::Min(Piece.Size.X,FPart::LaminateCm);
+    const double Inertia=Piece.Area()/Span*Gauge*Gauge*Gauge/12.;
+    const double Critical=FMath::Square(UE_DOUBLE_PI/Span)*StiffnessGPa*1.e5*Inertia;
+    const double Force=Reaction*.01/StepDt;
+    return Force>Critical?Force:0.;
+}
+
 void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_Street_CollectContacts);
@@ -362,6 +386,34 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
                 UE_LOG(LogTemp,Display,TEXT("Shelf load f=%d id=%u kind=%s z=%.3f road=%.3f nz=%.3f peak=%.3f lift=%.3f press=%.3f above=%u name=%s"),
                     Frame,Self->GetUniqueID(),*Part->Finish,Height,RoadDepth,RoadNormal,Worst,Lift,Press,
                     Overhead?Overhead->GetUniqueID():0u,Upper?*Upper->Finish:Overhead==Asphalt?TEXT("road"):TEXT("other"));
+            }
+        }
+        // A free pane under a lintel can carry a large load with
+        // almost no closing speed. Resolve compression before the
+        // arrest filter discards those static reactions.
+        if(Rubble&&!Launched&&Self!=Held&&Part->Glazing()&&Part->ContactMass>=FPart::MinSplitMass&&
+           Pairs.Num()>1&&Part->Outline.Num()>=3) {
+            FFoldBearing Edges[2];
+            const auto& Pose=Self->GetComponentTransform();
+            for(int Encoded:Entry.Value) {
+                bool Reverse;
+                const auto& Point=Data[Chaos::FEventManager::DecodeCollisionIndex(Encoded,Reverse)];
+                if(!(Reverse?Point.Proxy1:Point.Proxy2)) continue;
+                const V N=Reverse?-V(Point.Normal):V(Point.Normal);
+                const V Offset=Pose.InverseTransformPosition(Point.Location);
+                const V Axis=Pose.InverseTransformVectorNoScale(N);
+                const double Push=FMath::Abs(V(Point.AccumulatedImpulse)|N);
+                for(int i=1;i<=2;++i)
+                    Edges[i-1].PaneEdge(Point.SolverTime,Offset[i],Axis[i],Push,-Point.PenetrationDepth);
+            }
+            const double EdgeY=Edges[0].BucklingLoad(*Part,1,Tune.PaneStiffness,StepDt);
+            const double EdgeZ=Edges[1].BucklingLoad(*Part,2,Tune.PaneStiffness,StepDt);
+            if(EdgeY>0.||EdgeZ>0.) {
+                FHitResult Fold;
+                Fold.ImpactNormal=Pose.GetUnitAxis(EdgeY>EdgeZ?EAxis::Y:EAxis::Z);
+                Fold.ImpactPoint=Self->GetCenterOfMass();
+                auto& Report=Contacts.Add_GetRef({Self,Fold,V::ZeroVector});
+                Report.Load.BuckleN=FMath::Max(EdgeY,EdgeZ);
             }
         }
         // A carton can cave under a pair of opposed loads without

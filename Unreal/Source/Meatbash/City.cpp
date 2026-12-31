@@ -70,14 +70,23 @@ void FStreet::BuildCity()
     Mucus->Restitution=FMath::Min(.01f,Tune.FleshBounce);
     Mucus->bOverrideRestitutionCombineMode=true;
     Mucus->RestitutionCombineMode=EFrictionCombineMode::Min;
-    RubbleContact=NewObject<UPhysicalMaterial>(Pawn);
-    Pawn->Assets.Add(RubbleContact);
-    RubbleContact->Friction=Tune.RubbleGrip;
-    RubbleContact->StaticFriction=Tune.RubbleGrip+.12f;
-    RubbleContact->Restitution=Tune.RubbleBounce;
-    RubbleContact->SleepLinearVelocityThreshold=6.5f;
-    RubbleContact->SleepAngularVelocityThreshold=.106f;
-    RubbleContact->SleepCounterThreshold=16;
+    // A tall joined wall can still be accelerating about its foot when
+    // a loose brick would come to rest. Keep the two sleep timers separate.
+    auto MasonryMaterial=[&](int RestSteps,float AngularLimit) {
+        auto* Material=NewObject<UPhysicalMaterial>(Pawn);
+        Pawn->Assets.Add(Material);
+        Material->Friction=Tune.RubbleGrip;
+        Material->StaticFriction=Tune.RubbleGrip+.12f;
+        Material->Restitution=Tune.RubbleBounce;
+        Material->SleepLinearVelocityThreshold=6.5f;
+        Material->SleepAngularVelocityThreshold=AngularLimit;
+        Material->SleepCounterThreshold=RestSteps;
+        return Material;
+    };
+    RubbleContact.Loose=MasonryMaterial(16,.106f);
+    // Chaos measures linear drift at the first brick. A sill can be
+    // almost still while the top of the wall sweeps across the street.
+    RubbleContact.Bonded=MasonryMaterial(FMath::RoundToInt(Tune.BondedDelay),Tune.BondedTurn);
     // A slowly settling can has a smaller rolling radius than a slab.
     // Keep every hull live in Chaos so a new impact wakes the stack.
     StockContact=NewObject<UPhysicalMaterial>(Pawn);

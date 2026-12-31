@@ -1053,7 +1053,8 @@ struct FPart
     double SupportDamage(V Velocity,V Normal,double Mass,const FStreetTuning& Settings) const;
     TArray<FVector2D> Outline;
     double Area() const;
-    bool AttachedSpan() const {return Kind==Hanging||Kind==Retained;}
+    bool GroundGirder() const {return Kind==Floor&&Finish==TEXT("iron");}
+    bool AttachedSpan() const {return Kind==Hanging||Kind==Retained||GroundGirder();}
     bool Deck() const {
         return Finish==TEXT("cement")&&((Size.Z<30&&Size.X>1600.)||
             (Size.X<30&&!Outline.IsEmpty()&&FMath::Abs(Angle.Vector().Z)>.997));
@@ -1112,6 +1113,7 @@ struct FPart
     }
     bool RollingDoor() const { return Finish==TEXT("roller"); }
     TArray<FPart> TearDoor(V At,double Work) const;
+    static constexpr double LaminateCm=.9;
     bool Glazing() const {return Size.X<7.&&(Finish==TEXT("sash")||Finish.EndsWith(TEXT("_pane")));}
     // A windowed jamb keeps the elevation name while it falls. Its
     // exposed contact surface is masonry even with glass in the frame.
@@ -1574,6 +1576,8 @@ struct FStreet
         void Add(double StepTime,double AxialImpulse,double Depth);
         void Face(double StepTime,const FQuat& Basis,V Arm,V Normal,V Impulse,double Depth);
         double Work(double Travel,double Dt) const;
+        void PaneEdge(double Time,double Offset,double Dot,double NormalImpulse,double Depth);
+        double BucklingLoad(const FPart& Piece,int Axis,double StiffnessGPa,double StepDt) const;
     };
     struct FContact {
         UPrimitiveComponent* Object;
@@ -1608,6 +1612,7 @@ struct FStreet
         struct FLoad {
             int Shape=INDEX_NONE,Against=INDEX_NONE;
             TArray<FReaction> Points;
+            double BuckleN=0.;
         };
         FLoad Load{};
 
@@ -2062,7 +2067,10 @@ struct FStreet
     FRandomStream Storm{64131};
     class UPhysicalMaterial* FleshContact=nullptr;
     UPhysicalMaterial* Pavement=nullptr;
-    UPhysicalMaterial* RubbleContact=nullptr;
+    struct {
+        UPhysicalMaterial* Loose=nullptr;
+        UPhysicalMaterial* Bonded=nullptr;
+    } RubbleContact;
     UPhysicalMaterial* StockContact=nullptr;
     UPhysicalMaterial* Mucus=nullptr;
     Batch* Drops=nullptr;
