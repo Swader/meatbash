@@ -92,7 +92,7 @@ FIELD = """
     float dil=(1.-smoothstep(.1,.45,h))*smoothstep(.55,.95,m)*Rain;
     col=lerp(col,float3(.17,.03,.024),dil*.6);
     // Powder from broken masonry turns the print into a pale paste.
-    col=lerp(col,float3(.3,.17,.14)*(1.-.35*age),paste*.7);
+    col=lerp(col,float3(.2,.11,.09)*(1.-.35*age),paste*.6);
     col*=1.-.5*crack;
     col*=.88+.24*fine*(1.-wetF);
     float alphaR=cov*(.5+.48*smoothstep(.05,.55,h))*lerp(1.,.45,dil);
@@ -114,7 +114,7 @@ FIELD = """
     float2 ripple=(float2(fine,coarse)-.5)*(1.-wetF)*.25*cov;
     float2 groove=(fine-.5)*crack*float2(.8,-.8);
     float3 WN=normalize(N-U*(grad.x+ripple.x+groove.x)-W*(grad.y+ripple.y+groove.y));
-    float roughWet=lerp(.11,.028,t);
+    float roughWet=lerp(.14,.065,t);
     float roughDry=lerp(.74,.4,t)+.18*crack;
     float rough=lerp(roughDry,roughWet,wetF);
     rough=lerp(rough,.82,paste*.7);

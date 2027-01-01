@@ -192,7 +192,7 @@ void FResidue::Classify(UPrimitiveComponent* Surface,V At,V Normal,int32& Facing
     Glass=false;Anchored=false;Porosity=.6f;
     if(!Surface) return;
     const auto* Part=S.Parts.Find(Surface);
-    if(Part&&Part->Kind==FPart::Loose&&Part->Glazing()) Glass=true;
+    if(Part&&Part->Glazing()) Glass=true;
     else if(Facing>1) {
         // A pane is often one section of a facade mesh. Ask the face once
         // per 40 cm cell of each surface; complex traces are not cheap.
@@ -468,7 +468,7 @@ void FResidue::Evolve(FTile& T,double Dt)
                 A-=Lost;
                 P=FMath::Max(0.,P-Lost*.5);
                 St=FMath::Min(1.,St+Lost*T.Porosity*.22*Tune.ResidueStain);
-                if(Running) Carry[Y*Res+X]+=float(Lost*.6);
+                if(Running) Carry[Y*Res+X]+=float(Lost*.3);
             } else if(T.Facing>1&&M>.55&&A>.42&&Running) {
                 // Fresh, thick residue sags down a wall in a few runs.
                 const double Column=Hash(X,7,uint32(T.Key>>8));
@@ -499,14 +499,21 @@ void FResidue::Evolve(FTile& T,double Dt)
                 const float Moving=Carry[Y*Res+X];
                 if(Moving<=.0002f) continue;
                 int32 TX=X+T.Flow.X,TY=Y+T.Flow.Y;
-                const double Veer=Hash(X,Y+Pass*131,Seed);
-                if(Veer<.14) TX-=1; else if(Veer>.86) TX+=1;
+                // Veer toward the wetter channel beside the path.
+                const double L=Noise((TX-1)*.23,TY*.23,uint32(T.Key>>4)),Rt=Noise((TX+1)*.23,TY*.23,uint32(T.Key>>4));
+                if(FMath::Abs(L-Rt)>.08) TX+=L>Rt?-1:1;
+                else if(Hash(X,Y+Pass*131,Seed)<.1) TX+=(X&1)?1:-1;
                 if(TX<0||TX>=Res||TY<0||TY>=Res) continue;
                 FColor& C=T.Field[TY*Res+TX];
-                const float Keep=Moving*.35f;
+                // Water gathers into a few channels; most of it leaves
+                // the tile. Deposits thin out toward the tile border so a
+                // stream never ends on a straight line.
+                const double Channel=Noise(TX*.23,TY*.23,uint32(T.Key>>4));
+                const float Edge=float(FMath::Clamp(FMath::Min(FMath::Min(TX,Res-1-TX),FMath::Min(TY,Res-1-TY))/10.,0.,1.));
+                const float Keep=Moving*.12f*float(FMath::SmoothStep(.45,.75,Channel))*Edge;
                 C.R=uint8(FMath::Min(255,C.R+FMath::RoundToInt(Keep*255.f)));
-                C.G=255;
-                C.B=uint8(FMath::Min(255,C.B+FMath::RoundToInt(Keep*T.Porosity*60.f)));
+                C.G=uint8(FMath::Max<int32>(C.G,Keep>.002f?200:C.G));
+                C.B=uint8(FMath::Min(255,C.B+FMath::RoundToInt(Keep*T.Porosity*25.f)));
                 Next[TY*Res+TX]+=Moving-Keep;
                 NX0=FMath::Min(NX0,TX);NY0=FMath::Min(NY0,TY);NX1=FMath::Max(NX1,TX);NY1=FMath::Max(NY1,TY);
             }
@@ -988,6 +995,9 @@ void FResidue::Step(float Dt)
     if(Clock>=NextDecals) {
         NextDecals=Clock+.25*Lapse;
         const bool Draw=CVarResidueDraw.GetValueOnGameThread()!=0;
+        // Creating a texture, material and decal costs about 30 us; a
+        // burst of new patches is spread over a few visual updates.
+        int32 Shows=0;
         for(int32 i=Tiles.Num()-1;i>=0;--i) {
             FTile& T=*Tiles[i];
             if(T.Anchored&&!T.Anchor.IsValid()) {T.Retiring=true;T.Fade=1.f;}
@@ -1006,7 +1016,8 @@ void FResidue::Step(float Dt)
                 continue;
             }
             if(Near&&!T.Empty()) {
-                if(!T.Visual) {
+                if(!T.Visual&&Shows<8) {
+                    ++Shows;
                     // Catch up on the weather the patch saw while hidden.
                     if(T.Unpack()&&Clock-T.Updated>1.) Evolve(T,Clock-T.Updated);
                     Show(T);
@@ -1193,7 +1204,7 @@ void FResidue::Scatter(int32 Count)
     int32 Painted=0;
     for(int32 k=0;k<Count*3&&Painted<Count;++k) {
         Heading=Heading.RotateAngleAxis(Rng.FRandRange(-24.f,24.f),Up);
-        if(V::Dist2D(P,Home)>6000.) Heading=FMath::Lerp(Heading,Dir(Home-P),.5).GetSafeNormal();
+        if(V::Dist2D(P,Home)>15000.) Heading=FMath::Lerp(Heading,Dir(Home-P),.5).GetSafeNormal();
         const V Next=P+Heading*Pad*3.1+(Up^Heading)*Pad*((k&1)?.8:-.8);
         FHitResult Ground;
         if(!S.World->LineTraceSingleByChannel(Ground,Next+Up*250.,Next-Up*600.,ECC_Visibility,Params)||Ground.ImpactNormal.Z<.62) {
@@ -1286,7 +1297,7 @@ void FResidue::RouteInput(FInputFrame& I,float Dt)
         } else UE_LOG(LogTemp,Warning,TEXT("Residue route found no shop front behind the awning"));
         FPart Lump;
         Lump.Kind=FPart::Meat;Lump.Finish=TEXT("cut");Lump.Size=V(59,46,41);Lump.Food=18;
-        Lump.Center=RouteFacade+RouteOut*120.+RouteSide*200.+Up*22.;
+        Lump.Center=RouteFacade+RouteOut*110.+RouteSide*230.+Up*22.;
         S.Add(Lump);
         RouteEye=TPair<V,V>(RouteFacade+RouteOut*900.+RouteSide*450.+Up*330.,RouteFacade+RouteOut*200.+Up*60.);
         // A reference swatch beside the route: a fresh slick, a drag and
@@ -1308,9 +1319,17 @@ void FResidue::RouteInput(FInputFrame& I,float Dt)
         // Handprints with runs on the shop glass under the awning and on
         // the pier past its end, where the rain reaches the wall.
         for(const double Along:{360.,1010.}) {
+            // Shop glass ignores visibility traces; look for a pane first.
             FHitResult Wall;
             const V From=RouteFacade+RouteOut*150.+RouteSide*Along+Up*135.;
-            if(!S.World->LineTraceSingleByChannel(Wall,From,From-RouteOut*400.,ECC_Visibility,Params)) continue;
+            TArray<FHitResult> Along3;
+            S.World->LineTraceMultiByObjectType(Along3,From,From-RouteOut*400.,FCollisionObjectQueryParams(FCollisionObjectQueryParams::AllObjects),Params);
+            bool Seated=false;
+            for(const auto& H:Along3) {
+                const auto* Part=H.GetComponent()?S.Parts.Find(H.GetComponent()):nullptr;
+                if(Part&&Part->Glazing()) {Wall=H;Seated=true;break;}
+            }
+            if(!Seated&&!S.World->LineTraceSingleByChannel(Wall,From,From-RouteOut*400.,ECC_Visibility,Params)) continue;
             Swatch.Shape=EShape::Palm;Swatch.Radius=28.;Swatch.Amount=.9;Swatch.Along=Up;Swatch.Seed=uint32(904+Along);
             Swatch.At=Wall.ImpactPoint;Swatch.Normal=Wall.ImpactNormal;Swatch.Surface=Wall.GetComponent();
             Paint(Swatch);
@@ -1329,7 +1348,7 @@ void FResidue::RouteInput(FInputFrame& I,float Dt)
     // Walk in under the awning along the front, feed at the lump, walk
     // back out into the open road.
     const V Legs[]={RouteFacade+RouteOut*100.-RouteSide*260.,RouteFacade+RouteOut*100.+RouteSide*130.,
-                    RouteFacade+RouteOut*100.+RouteSide*480.,RouteFacade+RouteOut*820.+RouteSide*560.};
+                    RouteFacade+RouteOut*230.+RouteSide*520.,RouteFacade+RouteOut*820.+RouteSide*600.};
     auto Go=[&](V Target,double Speed) {
         const V Way=Dir(Target-P);
         I.Move=Way*Speed;
