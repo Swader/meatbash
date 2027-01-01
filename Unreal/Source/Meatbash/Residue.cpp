@@ -7,6 +7,7 @@
 #include "Engine/Engine.h"
 #include "Engine/Texture2D.h"
 #include "HAL/IConsoleManager.h"
+#include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/Compression.h"
 #include "Serialization/MemoryReader.h"
@@ -15,6 +16,10 @@
 
 namespace
 {
+// Debug only: 1 amount/moisture/stain as red/green/blue, 2 powder,
+// 3 the residue with no specular or normal of its own, 4 coverage.
+TAutoConsoleVariable<int32> CVarResidueDebug(TEXT("meatbash.ResidueDebug"),0,
+    TEXT("Residue channel view: 0 off, 1 amount/moisture/stain, 2 powder, 3 unlit-specular, 4 coverage."));
 TAutoConsoleVariable<int32> CVarResidueDraw(TEXT("meatbash.ResidueDraw"),1,
     TEXT("Draw residue tiles. Profiling only: the simulation continues when this is 0."));
 
@@ -85,6 +90,7 @@ struct FResidue::FTile
     UMaterialInstanceDynamic* Material=nullptr;
     FTransform LastBase=FTransform::Identity;
     bool Framed=false;
+    int32 Debug=0;
 
     FTile() {FMemory::Memzero(Open,sizeof(Open));}
     FTransform Base() const {
@@ -158,6 +164,7 @@ FResidue::FResidue(FStreet& InStreet):S(InStreet)
     FParse::Value(FCommandLine::Get(),TEXT("ResidueReview="),ReviewAt);
     // Profiling only: the same take with the residue hidden.
     if(FParse::Param(FCommandLine::Get(),TEXT("ResidueHidden"))) CVarResidueDraw->Set(0);
+    {int32 Debug=0;if(FParse::Value(FCommandLine::Get(),TEXT("ResidueDebug="),Debug)) CVarResidueDebug->Set(Debug);}
     // Load the materials while the street loads, not on the first step.
     if(S.Pawn) Setup();
 }
@@ -280,7 +287,8 @@ static double ShapeAt(FResidue::EShape Shape,double X,double Y,double R,double L
         // grips. Weight sets the amount, so the heel carries most of it.
         const bool Hand=Shape==EShape::Palm;
         auto J=[&](int32 K){return Hash(K,K*7+3,Seed)-.5;};
-        const double WX=X+(Coarse-.5)*.34*R,WY=Y+(Coarse-.5)*.2*R+(Fine-.5)*.06*R;
+        // A hand keeps its outline: fingers and thumb must read on a wall.
+        const double WX=X+(Coarse-.5)*(Hand?.12:.34)*R,WY=Y+(Coarse-.5)*(Hand?.08:.2)*R+(Fine-.5)*.06*R;
         const double HX=(WX+(.1+.12*J(1))*R)/((.6+.16*J(2))*R),HY=(WY-.1*J(3)*R)/((.5+.14*J(4))*R);
         const double Heel=1.-(HX*HX+HY*HY);
         double Best=Heel,Weight=Heel>0.?1.:.5;
@@ -291,20 +299,29 @@ static double ShapeAt(FResidue::EShape Shape,double X,double Y,double R,double L
             const double T=D/(Digits-1.)-.5;
             const double CY=(T*(Hand?1.2:.98)+.12*J(20+D))*R;
             const double CX=((Hand?.82:.66)-(Hand?.44:.16)*FMath::Abs(T)+.14*J(30+D))*R;
-            const double RX=((Hand?.32:.22)+.08*J(40+D))*R,RY=((Hand?.13:.17)+.05*J(50+D))*R;
+            const double RX=((Hand?.42:.22)+.08*J(40+D))*R,RY=((Hand?.105:.17)+(Hand?.02:.05)*J(50+D))*R;
             const double DX=(WX-CX)/RX,DY=(WY-CY)/RY;
             const double Toe=1.-(DX*DX+DY*DY);
             if(Toe>Best) {Best=Toe;Weight=.5+.2*J(60+D);}
         }
+        if(Hand) {
+            // The thumb, splayed off one side of the heel.
+            const double Side=Hash(5,13,Seed)<.5?-1.:1.;
+            const double TX=WX-.18*R,TY=WY-Side*.62*R;
+            const double CA=.77,SA=.64*Side;
+            const double AX=(TX*CA+TY*SA)/(.34*R),AY=(-TX*SA+TY*CA)/(.12*R);
+            const double Thumb=1.-(AX*AX+AY*AY);
+            if(Thumb>Best) {Best=Thumb;Weight=.6;}
+        }
         // Skid: a streaked tongue pushed ahead of the heel.
         const double Skid=(.25+.6*(J(70)+.5))*R;
-        if(WX>-.1*R&&WX<Skid+.5*R) {
+        if(!Hand&&WX>-.1*R&&WX<Skid+.5*R) {
             const double Along=FMath::Clamp((WX+.1*R)/(Skid+.6*R),0.,1.);
             const double Tongue=1.-FMath::Abs(WY-.15*J(71)*R)/((.42-.3*Along)*R);
             if(Tongue>Best) {Best=Tongue;Weight=.55*(1.-.6*Along);}
         }
         // Broken rim: big bites from the coarse noise, fine tearing at the edge.
-        const double Edge=Best+(Coarse-.5)*.75+(Fine-.5)*.5;
+        const double Edge=Best+(Coarse-.5)*(Hand?.3:.75)+(Fine-.5)*(Hand?.3:.5);
         if(Edge<=0.) return 0.;
         const double Lane=Noise(WY/(R*.055)+Seed%61,WX/(R*1.4),Seed+9u);
         const double Fibre=.55+.45*Lane;
@@ -652,6 +669,7 @@ void FResidue::Show(FTile& T)
     T.Visual->SetVisibility(CVarResidueDraw.GetValueOnGameThread()!=0);
     T.Visual->RegisterComponent();
     T.Framed=false;
+    T.Debug=0;
     T.Upload=false;
     T.Shown=true;
 }
@@ -718,6 +736,38 @@ void FResidue::Drip(V From,V Normal,UPrimitiveComponent* Surface,double Radius,d
                 Paint(Bead);
             }
         }
+    }
+}
+
+// A hand or pad on a wall: the press, a stroke where the limb slid as it
+// took the weight, and runs that sag below. Wet flesh always leaves some
+// runs; a fed one leaves long ones.
+void FResidue::WallTouch(V At,V Normal,UPrimitiveComponent* Surface,V Slide,double Radius,double Amount,double Moisture,double Paste,double Load,uint32 Seed,int32 Level)
+{
+    const V Rise=V::VectorPlaneProject(Up,Normal).GetSafeNormal();
+    const V Down=-Rise;
+    FStamp Palm;
+    Palm.At=At;Palm.Normal=Normal;Palm.Surface=Surface;Palm.Along=Rise.IsNearlyZero()?V::VectorPlaneProject(V(1,0,0),Normal).GetSafeNormal():Rise;
+    Palm.Radius=Radius;Palm.Amount=Amount;Palm.Moisture=Moisture;Palm.Paste=Paste;
+    Palm.Shape=EShape::Palm;Palm.Seed=Seed;Palm.Level=Level;
+    Paint(Palm);
+    if(Rise.IsNearlyZero()) return;
+    // The limb skids as it loads: mostly down, partly the way it slid.
+    V Way=V::VectorPlaneProject(Slide,Normal);
+    Way=Way.IsNearlyZero()?Down:(Down+Way.GetSafeNormal()*.45).GetSafeNormal();
+    FStamp Stroke;
+    Stroke.At=At+Down*Radius*.25;Stroke.Normal=Normal;Stroke.Surface=Surface;Stroke.Along=Way;
+    Stroke.Length=Radius*(1.1+1.3*Hash(int32(Seed),41,Seed));Stroke.Radius=Radius*.8;
+    Stroke.Amount=Amount*.85;Stroke.Moisture=Moisture;Stroke.Paste=Paste*.5;
+    Stroke.Shape=EShape::Drag;Stroke.Seed=Seed+17u;Stroke.Level=Level;
+    Paint(Stroke);
+    const double Wet=FMath::Clamp(.35+.6*Load,.35,1.2);
+    const int32 Runs=2+(Load>.6?1:0)+(Load>1.1?1:0);
+    const V Side=(Normal^Way).GetSafeNormal();
+    for(int32 k=0;k<Runs;++k) {
+        const double T=Hash(k,43,Seed),S2=Hash(k,44,Seed)-.5;
+        const V From=At+Way*Stroke.Length*(.2+.8*T)+Side*S2*Radius*1.1+Down*Radius*.3;
+        Drip(From,Normal,Surface,Radius*(.2+.1*Hash(k,45,Seed)),FMath::Min(1.,Amount*Wet*(.8+.4*Hash(k,46,Seed))),Seed+31u+uint32(k),Level);
     }
 }
 
@@ -880,20 +930,25 @@ void FResidue::Track(FCreature& G,FTrail& Trail,float Dt)
             auto* Prior=Trail.Paws.FindByPredicate([&](const FTrail::FContact& C){return C.Index==i;});
             const V Finger=FMath::Abs(Paw.Normal.Z)>.62?Travel:V::VectorPlaneProject(Up,Paw.Normal);
             if(!Prior||Prior->Floor.Get()!=Surface) {
-                FStamp Palm;
-                Palm.At=Paw.Point;Palm.Normal=Paw.Normal;Palm.Surface=Surface;Palm.Along=Finger;
-                Palm.Radius=Pad*1.02;Palm.Amount=Amount(.95);Palm.Moisture=Moisture();
-                Palm.Paste=FMath::Min(1.,Trail.Dust*1.4);Palm.Shape=EShape::Palm;
-                Palm.Seed=Mix(++Trail.Seed);Palm.Level=Level;
-                Paint(Palm);
+                double Used=Amount(.95);
                 if(FMath::Abs(Paw.Normal.Z)<.62) {
+                    // A wall shows the material best: even a hungry hand
+                    // leaves a dark press, and the hand slips against the
+                    // way the body climbs.
+                    Used=FMath::Max(Used,Tune.ResidueAmount*.6*Heavy);
+                    WallTouch(Paw.Point,Paw.Normal,Surface,-Velocity,Pad*1.02,Used,Moisture(),FMath::Min(1.,Trail.Dust*.5),Trail.Load,Mix(++Trail.Seed),Level);
                     int32 Facing;float Porosity;bool Glass,Anchored;
                     Classify(Surface,Paw.Point,Paw.Normal,Facing,Porosity,Glass,Anchored);
-                    (Glass?GlassMark:WallMark)=FMark{Paw.Point,Paw.Normal,Palm.Radius};
-                    // Wet flesh pressed to a wall sags: runs start under the palm.
-                    if(Trail.Load>.35) Drip(Paw.Point-Up*Palm.Radius*.55,Paw.Normal,Surface,Pad*.26,Amount(.7)*FMath::Min(1.2,Trail.Load),Mix(++Trail.Seed),Level);
+                    (Glass?GlassMark:WallMark)=FMark{Paw.Point,Paw.Normal,Pad*1.02};
+                } else {
+                    FStamp Palm;
+                    Palm.At=Paw.Point;Palm.Normal=Paw.Normal;Palm.Surface=Surface;Palm.Along=Finger;
+                    Palm.Radius=Pad*1.02;Palm.Amount=Used;Palm.Moisture=Moisture();
+                    Palm.Paste=FMath::Min(1.,Trail.Dust*1.4);Palm.Shape=EShape::Palm;
+                    Palm.Seed=Mix(++Trail.Seed);Palm.Level=Level;
+                    Paint(Palm);
                 }
-                Trail.Load-=.02*Palm.Amount;
+                Trail.Load-=.02*Used;
                 Held.Add({i,Paw.Point,Paw.Normal,Surface});
             } else {
                 const V Slip=Paw.Point-Prior->Point;
@@ -1011,6 +1066,16 @@ void FResidue::Body(FCreature& G,FTrail& Trail,float Dt)
             const V From=P+Up*(Lift*R);
             if(!S.World->LineTraceSingleByChannel(Side,From,From+Out*R*1.1,ECC_Visibility,Params)||!Fixed(Side)) continue;
             if(FMath::Abs(Side.ImpactNormal.Z)>.62) continue;
+            // A trunk or pole curves away under a rub this wide: a projected
+            // smear would wrap it in a flat band. Only flat faces take it.
+            {
+                const V Across=(Up^Side.ImpactNormal).GetSafeNormal();
+                FHitResult L,Rt;
+                const bool Flat=S.World->LineTraceSingleByChannel(L,From+Across*R*.25,From+Across*R*.25+Out*R*1.3,ECC_Visibility,Params)&&
+                    S.World->LineTraceSingleByChannel(Rt,From-Across*R*.25,From-Across*R*.25+Out*R*1.3,ECC_Visibility,Params)&&
+                    (L.ImpactNormal|Side.ImpactNormal)>.94&&(Rt.ImpactNormal|Side.ImpactNormal)>.94;
+                if(!Flat) continue;
+            }
             auto* Surface=Side.GetComponent();
             auto* Prior=Trail.Sides.FindByPredicate([&](const FTrail::FContact& C){return C.Index==k&&C.Floor.Get()==Surface;});
             FStamp Rub;
@@ -1150,6 +1215,8 @@ void FResidue::Step(float Dt)
                     T.Material->SetScalarParameterValue(TEXT("Age"),float((Clock-T.Fresh)/1800.));
                     T.Material->SetScalarParameterValue(TEXT("Rain"),FMath::Min(1.f,S.RainIntensity()*FMath::Max(.2f,T.Exposure)));
                     T.Material->SetScalarParameterValue(TEXT("Fade"),T.Fade);
+                    const int32 Debug=CVarResidueDebug.GetValueOnGameThread();
+                    if(Debug!=T.Debug) {T.Debug=Debug;T.Material->SetScalarParameterValue(TEXT("Debug"),float(Debug));}
                     const FTransform Base=T.Base();
                     if(!T.Framed||!Base.Equals(T.LastBase,.01)) {
                         T.LastBase=Base;T.Framed=true;
@@ -1428,26 +1495,33 @@ void FResidue::PlanViews(bool Trail)
         const V In=Block.bBlockingHit?To+(Block.Location-To)*.85:From;
         return TOptional<TPair<V,V>>(TPair<V,V>(In,To));
     };
-    const int32 N=PrintMarks.Num();
+    // Frame the part of the trail the creature has left behind: a giant
+    // standing on its own last prints hides them from every side.
+    TArray<FMark> Behind;
+    const double Clearance=S.Player.Body?S.Player.Radius()*2.5:0.;
+    for(const FMark& M:PrintMarks)
+        if(!S.Player.Body||V::Dist2D(M.At,S.Player.Pos())>Clearance) Behind.Add(M);
+    const TArray<FMark>& Marks=Behind.Num()>=4?Behind:PrintMarks;
+    const int32 N=Marks.Num();
     if(Trail&&N>=4) {
         const int32 First=FMath::Max(0,N-40);
         V Mid=V::ZeroVector;
-        for(int32 i=First;i<N;++i) Mid+=PrintMarks[i].At;
+        for(int32 i=First;i<N;++i) Mid+=Marks[i].At;
         Mid/=double(N-First);
-        const V P0=PrintMarks[First].At,P1=PrintMarks[N-1].At;
+        const V P0=Marks[First].At,P1=Marks[N-1].At;
         V D=P1-P0;D.Z=0.;
         D=D.IsNearlyZero()?Dir(S.Player.Facing):D.GetSafeNormal();
-        const double Rad=PrintMarks.Last().Radius;
+        const double Rad=Marks.Last().Radius;
         const double Span=FMath::Max(V::Dist2D(P0,P1),Rad*10.);
         const V Side=(Up^D).GetSafeNormal();
         // The close view picks a recent print clear of the creature.
-        V Close=PrintMarks[FMath::Max(First,N-8)].At;
+        V Close=Marks[FMath::Max(First,N-8)].At;
         const double Body=S.Player.Body?S.Player.Radius()*2.5:0.;
         for(int32 i=N-3;i>=First;--i)
-            if(!S.Player.Body||V::Dist2D(PrintMarks[i].At,S.Player.Pos())>Body+Rad*3.) {Close=PrintMarks[i].At;break;}
+            if(!S.Player.Body||V::Dist2D(Marks[i].At,S.Player.Pos())>Body+Rad*3.) {Close=Marks[i].At;break;}
         Views.Add({TEXT("trail-game"),{},Mid});
         Views.Add({TEXT("trail-roof"),Eye(Mid-D*Span*.35+Side*Span*.3+Up*(Span*.85+350.),Mid),{}});
-        Views.Add({TEXT("trail-street"),Eye(P0-D*(Span*.12+Rad*3.)+Side*Rad*1.5+Up*FMath::Max(150.,Rad*1.1),P0+D*Span*.55),{}});
+        Views.Add({TEXT("trail-street"),Eye(P0-D*FMath::Min(Span*.12+Rad*3.,1400.)+Side*FMath::Min(Rad*1.5,500.)+Up*FMath::Clamp(Rad*1.1,150.,420.),P0+D*Span*.55),{}});
         Views.Add({TEXT("trail-close"),Eye(Close+Up*(Rad*5.+60.)-D*Rad*4.+Side*Rad*2.,Close),{}});
     }
     for(const auto& [Mark,Name]:{TPair<const TOptional<FMark>*,const TCHAR*>(&WallMark,TEXT("wall")),TPair<const TOptional<FMark>*,const TCHAR*>(&GlassMark,TEXT("glass"))}) {
@@ -1463,7 +1537,14 @@ void FResidue::PlanViews(bool Trail)
 bool FResidue::RunViews(float Dt)
 {
     if(ViewIndex<0) return false;
-    if(ViewIndex>=Views.Num()) {ViewIndex=-1;ViewEye.Reset();GameView=false;return false;}
+    if(ViewIndex>=Views.Num()) {
+        ViewIndex=-1;ViewEye.Reset();GameView=false;
+        if(Reviewing) UGameplayStatics::SetGlobalTimeDilation(S.World,1.f);
+        return false;
+    }
+    // Hold the world still for review stills, so a coasting giant or its
+    // dust does not walk into the frame.
+    if(Reviewing&&ViewIndex==0&&ViewHold==0) UGameplayStatics::SetGlobalTimeDilation(S.World,.002f);
     const FView& View=Views[ViewIndex];
     if(ViewHold==0) {ViewEye=View.Eye;GameView=!View.Eye.IsSet();}
     // The gameplay camera, turned by the player toward the residue.
@@ -1479,13 +1560,48 @@ bool FResidue::RunViews(float Dt)
     return true;
 }
 
+// Test takes only: the climb review presses a hand onto the nearest pane
+// of glass the way a climbing hand does, so the film is in every take.
+bool FResidue::TouchGlass()
+{
+    if(!S.Player.Body||Trails.IsEmpty()) return false;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(ResidueGlass),false);
+    for(auto* G:{&S.Player,&S.Rival,&S.Scout})
+        for(const UPrimitiveComponent* C:{(UPrimitiveComponent*)G->Body,(UPrimitiveComponent*)G->Hide,(UPrimitiveComponent*)G->Legs,(UPrimitiveComponent*)G->Tendon})
+            if(C) Params.AddIgnoredComponent(C);
+    const V P=S.Player.Pos();
+    // The nearest pane: a glazing part is thin along its own X axis, so
+    // press on the face turned toward the creature.
+    double Best=1.e12;FHitResult Pane;
+    for(const auto& [Component,Part]:S.Parts) {
+        if(!Component||!Part.Glazing()) continue;
+        const V Centre=Component->Bounds.Origin;
+        const double D=V::DistSquared(Centre,P);
+        if(D>=Best||D>FMath::Square(4000.)) continue;
+        V Face=Component->GetForwardVector();
+        if((Face|(P-Centre))<0.) Face=-Face;
+        TArray<FHitResult> Hits;
+        S.World->LineTraceMultiByObjectType(Hits,Centre+Face*150.,Centre-Face*20.,FCollisionObjectQueryParams(FCollisionObjectQueryParams::AllObjects),Params);
+        for(const auto& H:Hits) if(H.GetComponent()==Component) {Best=D;Pane=H;break;}
+    }    if(Best>1.e11) {UE_LOG(LogTemp,Warning,TEXT("Residue review found no glass near the climb"));return false;}
+    const double Load=FMath::Max(.6,Trails[0]->Load);
+    const double Pad=S.Player.Radius()*(S.Player.Form==2?.19:.29);
+    WallTouch(Pane.ImpactPoint,Pane.ImpactNormal,Pane.GetComponent(),-Up,FMath::Max(22.,Pad*1.1),.9,1.,0.,Load,Mix(977u),1);
+    GlassMark=FMark{Pane.ImpactPoint,Pane.ImpactNormal,FMath::Max(22.,Pad*1.1)};
+    UE_LOG(LogTemp,Display,TEXT("Residue review glass touch on %s at %s"),*Pane.GetComponent()->GetName(),*Pane.ImpactPoint.ToCompactString());
+    return true;
+}
+
 void FResidue::ReviewInput(FInputFrame& I,float Dt)
 {
     I=FInputFrame();
     const double Since=S.Time-ReviewStart;
     switch(ReviewStage) {
     case 0:
-        if(Since>=(ProfileAt>0.?7.:.5)) {PlanViews(true);ViewSuffix=TEXT("-fresh");ViewIndex=0;ViewHold=0;ReviewStage=1;}
+        if(Since<.05&&!GlassTouched&&FParse::Param(FCommandLine::Get(),TEXT("StreetStriderClimb"))) {GlassTouched=true;TouchGlass();}
+        // A fresh touch needs a few visual updates to appear before the
+        // world is held still for the stills.
+        if(Since>=(ProfileAt>0.?7.:GlassTouched?1.5:.5)) {PlanViews(true);ViewSuffix=TEXT("-fresh");ViewIndex=0;ViewHold=0;ReviewStage=1;}
         break;
     case 1:
         if(!RunViews(Dt)) {ReviewStage=2;ReviewStart=S.Time;S.Rainfall=1.f;RouteLapse=60.;UE_LOG(LogTemp,Display,TEXT("Residue review rain"));}
@@ -1560,8 +1676,12 @@ void FResidue::RouteInput(FInputFrame& I,float Dt)
         Onto(RouteFacade+RouteOut*330.-RouteSide*300.+Up*200.,-Up*400.,Swatch);
         Swatch.Shape=EShape::Belly;Swatch.Radius=26.;Swatch.Length=190.;Swatch.Amount=.6;Swatch.Along=RouteSide;Swatch.Seed=902;
         Onto(RouteFacade+RouteOut*460.-RouteSide*120.+Up*200.,-Up*400.,Swatch);
-        Swatch.Shape=EShape::Palm;Swatch.Radius=30.;Swatch.Length=0.;Swatch.Amount=.9;Swatch.Along=Up;Swatch.Seed=903;
-        Onto(RouteFacade+RouteOut*150.-RouteSide*330.+Up*150.,-RouteOut*400.,Swatch);
+        {
+            FHitResult Hit;
+            const V From=RouteFacade+RouteOut*150.-RouteSide*330.+Up*150.;
+            if(S.World->LineTraceSingleByChannel(Hit,From,From-RouteOut*400.,ECC_Visibility,Params))
+                WallTouch(Hit.ImpactPoint,Hit.ImpactNormal,Hit.GetComponent(),-RouteSide,30.,.9,1.,0.,.6,903u,1);
+        }
         // Handprints with runs on the shop glass under the awning and on
         // the pier past its end, where the rain reaches the wall.
         for(const double Along:{360.,1010.}) {
@@ -1576,15 +1696,9 @@ void FResidue::RouteInput(FInputFrame& I,float Dt)
                 if(Part&&Part->Glazing()) {Wall=H;Seated=true;break;}
             }
             if(!Seated&&!S.World->LineTraceSingleByChannel(Wall,From,From-RouteOut*400.,ECC_Visibility,Params)) continue;
-            Swatch.Shape=EShape::Palm;Swatch.Radius=28.;Swatch.Amount=.9;Swatch.Along=Up;Swatch.Seed=uint32(904+Along);
-            Swatch.At=Wall.ImpactPoint;Swatch.Normal=Wall.ImpactNormal;Swatch.Surface=Wall.GetComponent();
-            Paint(Swatch);
-            Swatch.Shape=EShape::Drag;Swatch.Radius=20.;Swatch.Length=70.;Swatch.Amount=.7;Swatch.Along=-Up+RouteSide*.3;Swatch.Seed=uint32(905+Along);
-            Swatch.At=Wall.ImpactPoint+RouteSide*45.+Up*30.;
-            Paint(Swatch);
+            // The same touch a climbing hand leaves.
+            WallTouch(Wall.ImpactPoint,Wall.ImpactNormal,Wall.GetComponent(),RouteSide,28.,.9,1.,0.,1.,uint32(904+Along),1);
             Swatch.Length=0.;
-            Drip(Wall.ImpactPoint-Up*20.,Wall.ImpactNormal,Wall.GetComponent(),9.,.9,uint32(906+Along),1);
-            Drip(Wall.ImpactPoint+RouteSide*12.-Up*24.,Wall.ImpactNormal,Wall.GetComponent(),7.,.8,uint32(907+Along),1);
             int32 Facing;float Porosity;bool Glass,Anchored;
             Classify(Wall.GetComponent(),Wall.ImpactPoint,Wall.ImpactNormal,Facing,Porosity,Glass,Anchored);
             (Glass?GlassMark:WallMark)=FMark{Wall.ImpactPoint,Wall.ImpactNormal,28.};
