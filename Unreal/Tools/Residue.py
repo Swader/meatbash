@@ -154,17 +154,26 @@ FIELD = """
     // keeps a strong grain of its own so gravel and render still read
     // through it instead of a flat violet haze; pools stay smooth.
     float thinF=1.-smoothstep(.2,.6,h);
-    float2 ripple=(float2(fine,coarse)-.5)*lerp(lerp(.25,.09,wetF),.85,thinF)*cov;
+    float2 ripple=(float2(fine,coarse)-.5)*lerp(lerp(.25,.09,wetF),.4,thinF)*cov;
     float2 groove=(fine-.5)*crack*float2(.8,-.8);
     float3 WN=normalize(N-U*(grad.x+ripple.x+groove.x)-W*(grad.y+ripple.y+groove.y));
     // A thin film only darkens the surface; a mirror film would show the sky
     // as a pink or violet haze. Gloss belongs to beads and pools.
-    float roughWet=lerp(.6,.16,smoothstep(.22,.65,h));
+    float roughWet=lerp(.8,.16,smoothstep(.25,.65,h));
     float roughDry=lerp(.74,.4,t)+.18*crack;
     float rough=lerp(roughDry,roughWet,wetF);
     rough=lerp(rough,.82,paste*.7);
-    float shine=lerp(.62,.5,smoothstep(.1,.6,nearWet));
+    float shine=lerp(.8,.62,smoothstep(.1,.6,nearWet));
     rough=lerp(lerp(.6,shine,halo),rough,alphaR/max(A,1e-4));
+    // Channel views for tuning: meatbash.ResidueDebug.
+    [branch] if(Debug>.5) {
+        float box=inside*facing*depthMask;
+        if(Debug<1.5) {C=float3(h,m,stain);A=box*step(.004,h+m+stain);}
+        else if(Debug<2.5) {C=float3(paste,paste,paste);A=box*step(.004,h+paste);}
+        else if(Debug<3.5) {WN=N;}
+        else {C=float3(alphaR,stainA,haloA);A=box*step(.004,A);}
+        rough=1.;
+    }
 """
 
 
@@ -213,7 +222,8 @@ def build(name, decal):
               (scalar('Fade', 0., -2400, 900), 'Fade'),
               (scalar('Rain', 0., -2400, 1000), 'Rain'),
               (scalar('Porosity', 1., -2400, 1100), 'Porosity'),
-              (scalar('Depth', 30., -2400, 1200), 'Depth')]
+              (scalar('Depth', 30., -2400, 1200), 'Depth'),
+              (scalar('Debug', 0., -2400, 1300), 'Debug')]
 
     def shader(code, y, label, kind=u.CustomMaterialOutputType.CMOT_FLOAT4):
         pins = []
@@ -257,7 +267,29 @@ def build(name, decal):
     output(mask(surface, -800, -200, False, False, False, True), 'OPACITY')
     output(mask(finish, -800, 200, True, True, True, False), 'NORMAL')
     output(mask(finish, -800, 400, False, False, False, True), 'ROUGHNESS')
-    output(node('Constant', -800, 560, r=.28), 'SPECULAR')
+    # No specular in the debug views, so colours read as they are.
+    debug = [src for src, key in inputs if key == 'Debug'][0]
+    # The channel views showed the violet and grey hazes are sky reflected
+    # off thin film: with no specular the same film reads as dark red over
+    # the surface. Only thick liquid reflects like blood; a film barely does.
+    keys = ['Rel', 'Origin', 'AxisU', 'AxisV', 'Field', 'Debug']
+    pins = []
+    for key in keys:
+        pin = u.CustomInput()
+        pin.set_editor_property('input_name', key)
+        pins.append(pin)
+    spec = node('Custom', -1000, 560, inputs=pins, description='Residue specular',
+                output_type=u.CustomMaterialOutputType.CMOT_FLOAT1, code='''
+        float2 px=float2(dot(Rel,AxisU.xyz),dot(Rel,AxisV.xyz));
+        float2 uv=saturate(px/Origin.w+.5);
+        float h=Texture2DSampleLevel(Field,FieldSampler,uv,0.).r;
+        return Debug>.5?0.:lerp(.05,.36,smoothstep(.28,.65,h));''')
+    for src, key in inputs:
+        if key in keys:
+            out = 'RGBA' if isinstance(src, u.MaterialExpressionVectorParameter) else ''
+            if not edit.connect_material_expressions(src, out, spec, key):
+                raise RuntimeError(key)
+    output(spec, 'SPECULAR')
     output(node('Constant', -800, 640, r=0.), 'METALLIC')
     edit.recompile_material(mat)
     if not assets.save_loaded_asset(mat, False):

@@ -105,7 +105,7 @@ private:
     int32 ViewIndex=-1,ViewHold=0;
     FString ViewSuffix;
     TOptional<TPair<FVector,FVector>> ViewEye;
-    bool GameView=false,Reviewing=false;
+    bool GameView=false,Reviewing=false,GlassTouched=false;
     double ReviewAt=-1.,ReviewStart=-1.;
     int32 ReviewStage=0;
 
@@ -127,5 +127,7 @@ private:
     void Body(FCreature& G,FTrail& Trail,float Dt);
     void SurveyHide(FCreature& G,FTrail& Trail);
     void Drip(FVector From,FVector Normal,UPrimitiveComponent* Surface,double Radius,double Amount,uint32 Seed,int32 Level);
+    void WallTouch(FVector At,FVector Normal,UPrimitiveComponent* Surface,FVector Slide,double Radius,double Amount,double Moisture,double Paste,double Load,uint32 Seed,int32 Level);
+    bool TouchGlass();
     void Scatter(int32 Count);
 };
