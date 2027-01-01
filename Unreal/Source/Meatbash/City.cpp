@@ -126,6 +126,11 @@ void FStreet::BuildCity()
     Batch* Glow=Group(TEXT("lamp"),TEXT("Cube"),false);
     auto* Lantern=Group(TEXT("iron"),TEXT("/Game/Street/LampHead"));
     auto* LensGlass=Group(TEXT("streetLens"),TEXT("Sphere"),false);
+    // Each lens sits directly behind its lamp's downward rect light, where
+    // it cannot shade that light, yet as a raster sphere it filled ~750
+    // virtual shadow pages of every lamp it touched. The Nanite lamp head
+    // above it already casts the fixture's shadow.
+    LensGlass->SetCastShadow(false);
     // The steel tray, mullions and diagonal stays survive broken glass.
     // Use their actual section for body, tether, camera and foot sweeps.
     Batch* Soffit=Group(TEXT("iron"));

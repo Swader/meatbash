@@ -1,5 +1,6 @@
 #include "Street.h"
 #include "StreetLens.h"
+#include "Screen.h"
 #include "SupportAudit.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/MiscTrace.h"
@@ -83,6 +84,7 @@ AStreetPawn::AStreetPawn()
 void AStreetPawn::BeginPlay()
 {
     Super::BeginPlay();
+    StreetScreen::Start();
     Street=MakeShared<FStreet>(this);
     auto& S=*Street;
     S.Demo=FParse::Param(FCommandLine::Get(),TEXT("StreetDemo"));
@@ -4865,7 +4867,9 @@ void AStreetHUD::DrawHUD()
     auto* P=Cast<AStreetPawn>(GetOwningPawn());
     if(!P||!P->Street||!Canvas) return;
     auto& S=*P->Street;
-    float W=Canvas->SizeX,H=Canvas->SizeY,Scale=W/1440.f;
+    // Lay out for 1440 x 810 and scale by the shorter axis, so a 21:9 or
+    // 32:9 display keeps the 16:9 proportions instead of doubling them.
+    float W=Canvas->SizeX,H=Canvas->SizeY,Scale=FMath::Min(W/1440.f,H/810.f);
     if(S.Menu||S.Defeat||(S.Player.Squeeze<=.05f&&!CrawlGuide.Finishing(S))||S.Player.Charge>0.f||S.Counter.Turning()) CrawlGuide={};
     if(S.Menu) {GripPreview={};DrawPause(S);return;}
     // The monster's aiming mark covers the pedestrian's leg when
@@ -4876,15 +4880,14 @@ void AStreetHUD::DrawHUD()
     FLinearColor Ink(.009f,.007f,.006f,.84f), Paper(.93f,.87f,.71f);
     auto Label=[&](float X,float Y,const FString& Line,float Size,FLinearColor TextColor,float Limit=0.f) {
         float Width=0,Height=0;
-        UFont* Font=GEngine->GetLargeFont();
-        GetTextSize(Line,Width,Height,Font,Size*Scale);
+        Measure(Line,Width,Height,Size*Scale);
         if(Limit>0.f&&Width>Limit) {
             Size*=Limit/Width;
             Height*=Limit/Width;
             Width=Limit;
         }
         DrawRect(FLinearColor(.008f,.006f,.005f,.63f),X-7*Scale,Y-4*Scale,Width+14*Scale,Height+8*Scale);
-        DrawText(Line,TextColor,X,Y,Font,Size*Scale);
+        Print(Line,TextColor,X,Y,Size*Scale);
     };
     if(S.Interactive()) Label(W*.787,H*.06,TEXT("ESC    /    STREETS AND CONTROLS"),.92f,Paper);
     const bool LockSight=!S.SideView&&!S.Defeat&&S.Targeting();
@@ -4931,7 +4934,7 @@ void AStreetHUD::DrawHUD()
     auto MarkFighter=[&](const V& Point,const FString& Name,FLinearColor Hue) {
         const float X=Point.X,Y=Point.Y;
         float Length=0,Height=0;
-        GetTextSize(Name,Length,Height,GEngine->GetLargeFont(),Scale*.95f);
+        Measure(Name,Length,Height,Scale*.95f);
         const float Left=FMath::Clamp(X-Length*.5f,W*.04f,W*.96f-Length);
         Label(Left,Y-Height-18*Scale,Name,.95f,Hue);
         Pointer(X,Y,Hue);

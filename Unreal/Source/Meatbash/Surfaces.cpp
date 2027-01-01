@@ -4,6 +4,8 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Kismet/GameplayStatics.h"
 #include "Engine/Texture2D.h"
+#include "MaterialShared.h"
+#include "Materials/Material.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "Physics/GenericPhysicsInterface.h"
@@ -641,8 +643,17 @@ Mesh* FStreet::PrepareShape(const FString& Type,const FString& Finish,V Pos,V Si
     M->SetMobility(EComponentMobility::Movable);
     M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     if(Size.GetMax()<55||Type==TEXT("Plane")) M->SetAffectDistanceFieldLighting(false);
-    M->SetStaticMesh(Asset<UStaticMesh>(TEXT("/Engine/BasicShapes/")+Type));
-    M->SetMaterial(0,Surface(Finish));
+    // Loose parts number in the thousands. As ordinary meshes each one is
+    // drawn into the shadow map of every light it touches, and moving ones
+    // overflow the virtual shadow map's marking queue. The city's Nanite
+    // copies keep the same geometry, UVs and collision. Only use them with
+    // materials already compiled for Nanite; glass and film stay raster.
+    auto* Finishing=Surface(Finish);
+    const UMaterial* Base=Finishing?Finishing->GetMaterial():nullptr;
+    const bool Clusters=(Type==TEXT("Cube")||Type==TEXT("Cylinder"))&&Base&&Base->GetUsageByFlag(MATUSAGE_Nanite)&&
+        IsOpaqueOrMaskedBlendMode(Finishing->GetBlendMode());
+    M->SetStaticMesh(Asset<UStaticMesh>((Clusters?TEXT("/Game/Street/Street"):TEXT("/Engine/BasicShapes/"))+Type));
+    M->SetMaterial(0,Finishing);
     M->SetWorldTransform(FTransform(R,Pos,Size/100));
     return M;
 }

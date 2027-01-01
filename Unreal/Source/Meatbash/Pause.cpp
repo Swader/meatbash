@@ -130,7 +130,7 @@ void AStreetHUD::DrawPause(const FStreet& S)
     const FLinearColor Ink(.006f,.009f,.009f,.89f),Bone(.96f,.899f,.78f),Quiet(.49f,.53f,.5f);
     const FLinearColor Flesh(1,.27f,.10f),Mint(.21f,.9f,.73f);
     auto Write=[&](float X,float Y,const FString& Line,FLinearColor Color,float Size=1.f) {
-        DrawText(Line,Color,L+X*U,T+Y*U,GEngine->GetLargeFont(),Size*U);
+        Print(Line,Color,L+X*U,T+Y*U,Size*U);
     };
     auto Rule=[&](float Y){ DrawRect(FLinearColor(.57f,.62f,.60f,.27f),L,T+Y*U,U*1240,U); };
     DrawRect(Ink,0,0,W,H);

@@ -75,6 +75,9 @@ public:
     virtual void DrawHUD() override;
     void DrawPause(const FStreet& S);
     void DrawTuning(const FStreet& S);
+    // Text rasterised at its drawn size. Scale 1 is the 1440 x 810 layout.
+    void Print(const FString& Line,FLinearColor Color,float X,float Y,float Scale);
+    void Measure(const FString& Line,float& Width,float& Height,float Scale) const;
 private:
     StreetLens::FCrawlGuide CrawlGuide;
     StreetLens::FGripPreview GripPreview;

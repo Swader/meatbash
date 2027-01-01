@@ -1,4 +1,5 @@
 #include "StreetTuning.h"
+#include "Screen.h"
 #include "Simulation.h"
 #include "Misc/DefaultValueHelper.h"
 #include "GameFramework/WorldSettings.h"
@@ -192,6 +193,7 @@ void FStreet::StartTuning()
 
 void FStreet::ApplyTuning()
 {
+    StreetScreen::Apply(Tune);
     auto* Settings=World->GetWorldSettings();
     Settings->bGlobalGravitySet=true;
     Settings->GlobalGravityZ=-Tune.Gravity;
@@ -301,7 +303,7 @@ void AStreetHUD::DrawTuning(const FStreet& S)
     const FLinearColor Ink(.006f,.009f,.009f,.96f),Bone(.96f,.899f,.78f),Quiet(.55f,.60f,.57f);
     const FLinearColor Flesh(1,.32f,.14f),Mint(.21f,.9f,.73f);
     auto Write=[&](float X,float Y,const FString& Line,FLinearColor Color,float Size=1.f) {
-        DrawText(Line,Color,L+X*U,T+Y*U,GEngine->GetLargeFont(),Size*U);
+        Print(Line,Color,L+X*U,T+Y*U,Size*U);
     };
     auto Box=[&](float X,float Y,float Width,float Height,FLinearColor Shade) {
         DrawRect(Shade,L+X*U,T+Y*U,U*Width,U*Height);
