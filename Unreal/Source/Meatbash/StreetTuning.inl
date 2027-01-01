@@ -138,6 +138,7 @@ STREET_SETTING("Vehicles and people", FleeSpeed, 1, 0.3, 2, 0.05, "Human run spe
 STREET_SETTING("Vehicles and people", KnockdownSpeed, 325, 50, 900, 5, "Human knockdown  cm/s", "Transferred speed that knocks a person down when struck by a vehicle or a planted foot.")
 STREET_SETTING("Vehicles and people", InjurySpeed, 255, 20, 900, 5, "Human injury  cm/s", "Speed at which human impacts start to cause tissue loss.")
 STREET_SETTING("Vehicles and people", BloodDry, 45, 5, 600, 5, "Blood drying  s", "Time for fresh blood on the street and on clothing to dry to a dark matte crust.")
+STREET_SETTING("Vehicles and people", RainWash, .02, 0, .2, .005, "Rain washing blood  /s", "Share of a blood stain that rain under open sky rinses away each second. A faint stain always remains, and sheltered stains keep all of theirs.")
 
 STREET_SETTING("Stormwater", BloodAbsorption, 0.96, 0, 5, 0.02, "Blood absorption", "How strongly dissolved blood tints the water column. Does not change the mass carried by the current.")
 STREET_SETTING("Stormwater", WashRate, 1, 0, 5, 0.05, "Blood wash rate", "How fast moving water lifts a bloodstain. Dry or still surfaces retain it.")

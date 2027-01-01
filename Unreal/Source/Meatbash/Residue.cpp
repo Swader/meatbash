@@ -570,7 +570,6 @@ void FResidue::ShelterStep()
     if(Tiles.IsEmpty()) return;
     // Open sky along the falling rain. Wind slants it. Walls only take
     // the water that runs down them from above.
-    const V Fall=(S.WindAtStreet()-Up*1460.).GetSafeNormal();
     FCollisionQueryParams Params(SCENE_QUERY_STAT(ResidueSky),false);
     for(auto* G:{&S.Player,&S.Rival,&S.Scout}) {
         if(G->Body) Params.AddIgnoredComponent(G->Body);
@@ -592,9 +591,10 @@ void FResidue::ShelterStep()
         const FTransform Base=T.Base();
         const V Local=T.Centre+T.U*((CX+.5)/Sky*T.Size-.5*T.Size)+T.W*((CY+.5)/Sky*T.Size-.5*T.Size);
         const V P=Base.TransformPositionNoScale(Local)+Base.TransformVectorNoScale(T.N)*(T.Facing>1?9.:4.);
-        const V Ray=T.Facing>1?Up:-Fall;
+        // Ground shares the street's one rain query with the blood stains,
+        // so a patch and the stain under it agree on what the rain reaches.
         FHitResult Cover;
-        const bool Covered=T.Facing==1||S.World->LineTraceSingleByChannel(Cover,P,P+Ray*3200.,ECC_Visibility,Params);
+        const bool Covered=T.Facing==1||(T.Facing>1?S.World->LineTraceSingleByChannel(Cover,P,P+Up*3200.,ECC_Visibility,Params):!S.OpenToRain(P,0.));
         T.Open[Cell]=Covered?0:255;
         if(++T.SkyDone>=Sky*Sky) {
             int32 Sum=0;

@@ -2,7 +2,7 @@
 
 The decal colour of each component carries its state:
 R seed, G dryness (0 fresh, 1 dried), B the kind index (0 pool,
-1 droplet, 2 smear) plus .9 times the residue left by washing water.
+1 droplet, 2 smear, 3 seep under a pool) plus .9 times the residue left by washing water.
 Drawn in decal space, so the same pool wraps across asphalt, gutter and kerb without any geometry of its own.
 """
 import unreal as u
@@ -74,7 +74,7 @@ shape = shader([(uv, 'UV'), (tag, 'Tag')], """
         }
         n-=.47;
         float h;
-        if(kind<.25){
+        if(kind<.25||kind>1.25){
             // Lobed pool. Low frequencies bend the outline, the higher
             // octaves break it into the ragged creep of liquid on asphalt.
             float r=length(q);
@@ -96,46 +96,118 @@ shape = shader([(uv, 'UV'), (tag, 'Tag')], """
             float lines=frac(sin(floor(q.y*19.+seed)*91.7)*4375.85);
             h=min(band,ends)*lerp(.35,1.,lines)+.08*n;
         }
-        float lift=saturate(h*3.2);
+        float lift=saturate(h*9.);
         float rise=lift*lift*(3.-2.*lift);
         if(k==0) {T.x=rise;hc=h;}
         else if(k==1) T.y=rise;
         else T.z=rise;
     }
-    float aa=max(fwidth(hc),.004);
-    float cover=smoothstep(-aa,aa,hc);
-    return float4(cover,T.x,(T.y-T.x)*100.,(T.z-T.x)*100.);
+    return float4(hc,T.x,(T.y-T.x)*100.,(T.z-T.x)*100.);
 """, -1500, -100, 'Liquid height in decal space')
 
-color = shader([(shape, 'Shape'), (tag, 'Tag')], """
+# Shrinkage cracks and flakes in the dried crust: a cell network in decal
+# space. Each flake tilts a little on its own, so the crust breaks up the
+# light at close range; the seams between flakes open onto darker blood.
+crack = shader([(uv, 'UV'), (tag, 'Tag')], """
+    float seed=frac(Tag.x)*37.3;
+    float2 s=UV*34.+seed;
+    float2 c=floor(s),f=frac(s);
+    float f1=8.,f2=8.;
+    float2 near=0.;
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
+        float2 g=float2(x,y);
+        float2 o=frac(sin(float2(dot(c+g,float2(127.1,311.7)),dot(c+g,float2(269.5,183.3))))*43758.5453);
+        float d=length(g+.15+.7*o-f);
+        if(d<f1){f2=f1;f1=d;near=c+g;} else if(d<f2) f2=d;
+    }
+    float2 r=frac(sin(float2(dot(near,float2(41.3,289.1)),dot(near,float2(157.9,73.3))))*15731.7);
+    float seam=1.-smoothstep(0.,.05,f2-f1);
+    // Flakes lift at their edges as they curl.
+    float curl=smoothstep(.02,.16,f2-f1);
+    return float4(seam,(r-.5)*curl,r.x);
+""", -1500, 400, 'Crust cracks and flakes')
+
+body = shader([(shape, 'Shape'), (uv, 'UV'), (tag, 'Tag')], """
+    float hc=Shape.x;
+    float aa=max(fwidth(hc),.004);
+    float cover=smoothstep(-aa,aa,hc);
+    // Two slow noise fields: swells in the depth where the liquid settled
+    // unevenly, and patches that stay tacky for the first minutes.
+    float2 v=0.;
+    for(int k=0;k<2;k++){
+        float2 z=UV*(k==0?2.3:3.1)+frac(Tag.x)*(k==0?7.:13.);
+        float2 i=floor(z),f=frac(z),w=f*f*(3.-2.*f);
+        float a=frac(sin(dot(i,float2(127.1,311.7)))*43758.5453);
+        float b=frac(sin(dot(i+float2(1.,0.),float2(127.1,311.7)))*43758.5453);
+        float c=frac(sin(dot(i+float2(0.,1.),float2(127.1,311.7)))*43758.5453);
+        float d=frac(sin(dot(i+float2(1.,1.),float2(127.1,311.7)))*43758.5453);
+        float n=lerp(lerp(a,b,w.x),lerp(c,d,w.x),w.y);
+        if(k==0) v.x=n; else v.y=n;
+    }
+    // Deep in the middle, thinning over the outer third.
+    // Drops are small and deep all through.
+    float kind=floor(Tag.z+.001)*.5;
+    float depth=saturate(hc*(kind>.25&&kind<.75?6.:2.2))*(.7+.6*v.x);
+    // A seep is blood that crept out under an existing pool. It joins it
+    // without an edge of its own: deep throughout, fading softly, no tide.
+    float seep=kind>1.25?1.:0.;
+    depth=lerp(depth,saturate(.75+.25*hc*3.)*(.85+.3*v.x),seep);
+    cover=lerp(cover,smoothstep(0.,.3,hc),seep);
+    float tack=smoothstep(.55,.8,v.y);
+    // A tide mark: the darker line a drying edge leaves on its boundary.
+    float tide=exp(-hc*hc/.0012)*cover*(1.-seep);
+    return float4(cover,depth,tack,tide);
+""", -1500, 700, 'Cover, depth, tack, tide')
+
+color = shader([(shape, 'Shape'), (tag, 'Tag'), (crack, 'Crack'), (body, 'Body')], """
     float dry=saturate(Tag.y);
-    float thick=Shape.y;
-    // Thin films transmit red from the ground; depth absorbs it to near black.
-    float3 fresh=lerp(float3(.034,.0018,.0013),float3(.0065,.0005,.0004),sqrt(thick));
-    float3 crust=lerp(float3(.013,.0045,.003),float3(.0045,.0019,.0015),sqrt(thick));
-    // The rim and thin films dry first and darken towards brown.
-    float cure=saturate(dry*1.6+(1.-thick)*dry*1.4);
+    float depth=Body.y;
+    float rim=1.-Shape.y;
+    // Fresh blood is a deep saturated red, darkest in the meniscus at
+    // the edge where the film curls down onto the ground.
+    float3 fresh=float3(.0085,.00055,.00042)*lerp(1.,.5,rim);
+    // Dried blood is near black where it was deep and a thin rust film
+    // where it was shallow. The cracks open onto darker blood below.
+    float3 crust=lerp(float3(.016,.0046,.003),float3(.0016,.00045,.00035),smoothstep(.05,.6,depth));
+    crust*=lerp(1.,.45,Crack.x*smoothstep(.2,.6,depth));
+    crust*=.93+.14*Crack.w;
+    crust=lerp(crust,float3(.0035,.0011,.0008),Body.w*.8);
+    // The thin edge dries first, the deep middle last.
+    float cure=saturate(dry*1.5+(1.-depth)*dry*1.2);
     return float4(lerp(fresh,crust,cure),cure);
 """, -1000, -400, 'Fresh to dried blood')
 
-finish = shader([(shape, 'Shape'), (tag, 'Tag'), (color, 'Cure')], """
-    float dry=saturate(Tag.y);
+finish = shader([(shape, 'Shape'), (tag, 'Tag'), (color, 'Cure'), (crack, 'Crack'), (body, 'Body')], """
     float cure=Cure.w;
-    float rough=lerp(.035+.06*(1.-Shape.y),.78,cure);
-    float slope=(1.-.75*cure)*.05;
-    float3 n=normalize(float3(-Shape.z*slope,-Shape.w*slope,1.));
+    float dry=saturate(Tag.y);
+    float rim=1.-Shape.y;
+    float depth=Body.y;
+    // Glassy when fresh. The crust goes matte, except for tacky patches
+    // in the deepest blood that keep a dull gloss until fully dry.
+    float matte=lerp(.58,.82,Crack.x);
+    float gloss=Body.z*smoothstep(.3,.7,depth)*(1.-smoothstep(.8,1.,dry));
+    float rough=lerp(.05+.04*rim,lerp(matte,.38,gloss*.8),cure);
+    // Rinsed stains lie under the same film of water as the road around
+    // them; a matte crust there reads as a pale haze.
+    rough=lerp(.1,rough,smoothstep(.35,.9,saturate(frac(Tag.z)/.9)));
+    // The meniscus when fresh. Flake tilt caught the sky as coloured
+    // cells, so the crust shows its cracks through colour and roughness.
+    float2 g=Shape.zw*.02*(1.-cure);
+    float3 n=normalize(float3(-g,1.));
     return float4(n,rough);
-""", -1000, 200, 'Wet gloss, meniscus and opacity')
+""", -1000, 200, 'Wet gloss, crust flakes')
 
-world = node('WorldPosition', -1500, 700)
-opacity = shader([(shape, 'Shape'), (tag, 'Tag'), (world, 'World')], """
-    // Facets steeper than a kerb face would smear the projection into
-    // long streaks; fade the liquid out on them instead.
-    float3 facet=normalize(cross(ddx(World),ddy(World)));
-    float flat=smoothstep(.3,.62,abs(facet.z));
-    return Shape.x*flat*saturate(frac(Tag.z)/.9)*lerp(.8,1.,Shape.y);
+sheen = shader([(color, 'Cure')], """
+    // Blood reflects like water when wet and far less as a porous crust.
+    return lerp(.3,.12,Cure.w);
+""", -1000, 520, 'Reflectance', u.CustomMaterialOutputType.CMOT_FLOAT1)
+
+opacity = shader([(body, 'Body'), (tag, 'Tag'), (color, 'Cure')], """
+    // Nearly opaque liquid. Once dry, the thin outer film turns
+    // translucent so the road shows through it; washing thins all of it.
+    float film=lerp(1.,max(lerp(.45,1.,smoothstep(.04,.45,Body.y)),.9*Body.w),Cure.w);
+    return Body.x*film*saturate(frac(Tag.z)/.9);
 """, -1000, 600, 'Coverage', u.CustomMaterialOutputType.CMOT_FLOAT1)
-
 rgb = node('ComponentMask', -600, -400, r=True, g=True, b=True, a=False)
 edit.connect_material_expressions(color, '', rgb, '')
 nrm = node('ComponentMask', -600, 200, r=True, g=True, b=True, a=False)
@@ -145,7 +217,7 @@ edit.connect_material_expressions(finish, '', rough, '')
 output(rgb, 'BASE_COLOR')
 output(nrm, 'NORMAL')
 output(rough, 'ROUGHNESS')
-output(node('Constant', -600, 520, r=.5), 'SPECULAR')
+output(sheen, 'SPECULAR')
 output(node('Constant', -600, 580, r=0.), 'METALLIC')
 output(opacity, 'OPACITY')
 edit.recompile_material(mat)

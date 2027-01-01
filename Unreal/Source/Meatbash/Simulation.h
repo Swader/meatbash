@@ -1014,6 +1014,14 @@ struct FPedestrian
     // (consumed with the flesh) and how much blood the cloth holds.
     TArray<float> Emptied;
     TArray<FColor> Soak;
+    // Pieces torn from this body, taken with the last mouthful.
+    TArray<TWeakObjectPtr<UPrimitiveComponent>> Scraps;
+    // The emptied garment draped once on the street when the body is gone:
+    // laid positions per vertex, the cloth vertex each skin vertex tucks
+    // under, and when it was laid, to ease it in.
+    TArray<V> Drape;
+    TArray<int32> DrapeFrom;
+    double DrapeAt=-1.;
     float EmptiedFor=-1.f;
     int SoakedCuts=-1;
     bool Settled=false;
@@ -2655,6 +2663,7 @@ struct FStreet
     TArray<UPrimitiveComponent*> Drying;
     void StainDecal(Skin* Film,const FPart& Part);
     void DryStains(float Dt);
+    bool OpenToRain(V At,double Lift) const;
     UPrimitiveComponent* Bleed(V At,V Along,double Length,double Width,float Kind);
     bool FeedOnRemains(FCreature& G,float Dt,float Range,double Mouth);
     int MealOf=INDEX_NONE,MealBone=INDEX_NONE;

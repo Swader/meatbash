@@ -117,8 +117,9 @@ void EmptyMap(FPedestrian& H,const FScan& D)
         const uint8 Joint[]={B.R,B.G,B.B,B.A},Weight[]={W.R,W.G,W.B,W.A};
         double Neck=0.;
         for(int k=0;k<4;++k) if(Joint[k]==9) Neck+=Weight[k]/255.;
-        const double Head=FMath::SmoothStep(.6,.97,Neck);
-        const double Hand=(B.R==4||B.R==8)?FMath::SmoothStep(.493,.463,Rest.Z):0.;
+        // The head above the collar, and the hands below the cuffs.
+        const double Head=FMath::SmoothStep(.6,.97,Neck)*FMath::SmoothStep(.815,.84,Rest.Z);
+        const double Hand=(B.R==4||B.R==8)?1.-FMath::SmoothStep(.463,.493,Rest.Z):0.;
         // Boots keep their shape. The foot inside still goes.
         if(Rest.Z<.13) E*=.3+.7*FMath::SmoothStep(.13,.16,Rest.Z);
         H.Emptied[i]=float(E);
@@ -141,49 +142,271 @@ void SoakMap(FPedestrian& H,const FScan& D)
             const double Reach=.09+.05*FMath::Min(1.f,W.Kg/4.f);
             Soak=FMath::Max(Soak,1.-FMath::SmoothStep(.35*Reach,Reach,V::Dist(Rest,W.Center)));
         }
-        if(Empty) Soak=FMath::Max(Soak,FMath::Min(1.,H.Emptied[i]*1.25));
-        // Blood runs down the fabric in uneven streaks, not a clean ring.
-        const double Streak=.72+.28*FMath::Sin(57.*Rest.Y+9.*Rest.Z)*FMath::Cos(23.*Rest.Z-31.*Rest.X);
-        Soak=FMath::Clamp(Soak*Streak,0.,1.);
-        H.Soak[i]=FColor(uint8(FMath::RoundToInt(255.*(1.-Soak))),255,255,255);
+        // Blood wicks into the fabric in broad irregular patches, heaviest
+        // around the open wounds and the bite, leaving dry cloth between.
+        const double Blot=.5+.3*FMath::Sin(13.*Rest.Y+7.*Rest.Z+1.3)*FMath::Cos(11.*Rest.Z-9.*Rest.X)
+            +.2*FMath::Sin(29.*Rest.X+23.*Rest.Y-17.*Rest.Z);
+        if(Empty) {
+            const double Near=1.-FMath::SmoothStep(.12,.42,V::Dist(Rest,H.BiteAt));
+            const double Patch=FMath::SmoothStep(.25,.95,Blot+.35*Near);
+            Soak=FMath::Max(Soak,H.Emptied[i]*FMath::Max(Patch,.85*Near));
+        }
+        Soak=FMath::Clamp(Soak*(.8+.2*Blot),0.,1.);
+        // Green marks fabric the body has left, so the material can show
+        // the lining where the scan painted skin into the garment.
+        const uint8 Left=Empty?uint8(FMath::RoundToInt(255.*(1.-FMath::Clamp(H.Emptied[i],0.f,1.f)))):255;
+        H.Soak[i]=FColor(uint8(FMath::RoundToInt(255.*(1.-Soak))),Left,255,255);
     });
     H.SoakedCuts=H.Cuts.Num();
 }
 
-// Lay the emptied clothes on the street. The cloth keeps its own layer
-// order (the back panel under the front), spreads as a collapsed tube
-// does and wrinkles, while skin shrinks away into the collar and cuffs.
+// Lay the emptied clothes on the street. Each limb's cloth is a tube that
+// collapses into a flat double layer: the upper half of its circumference
+// unrolls across the top, the lower half under it, and the two meet in a
+// soft fold at the sides. Vertices blend their skinning joints so the
+// garment stays one continuous surface across shoulders, hips and knees.
+// Skin (face, hair, hands) shrinks away into the collar and cuffs.
 void EmptyClothes(FPedestrian& H,const FScan& D,const FTransform* Pose)
 {
     const int Count=D.P.Num();
     if(H.Emptied.Num()!=2*Count) return;
-    V From[10],To[10];
-    for(int j=0;j<10;++j) {From[j]=Pose[j].TransformPosition(Joints[j]);To[j]=Pose[j].TransformPosition(TipOf(j));}
+    V From[10],To[10],Axis[10],Side[10],Over[10];
+    for(int j=0;j<10;++j) {
+        From[j]=Pose[j].TransformPosition(Joints[j]);To[j]=Pose[j].TransformPosition(TipOf(j));
+        Axis[j]=(To[j]-From[j]).GetSafeNormal(1.e-6,V::ForwardVector);
+        Side[j]=(Axis[j]^Up).GetSafeNormal(1.e-6,V::RightVector);
+        Over[j]=(Side[j]^Axis[j]).GetSafeNormal(1.e-6,Up);
+    }
     ParallelFor(Count,[&](int i) {
         const double E=H.Emptied[i],Skin=H.Emptied[Count+i];
         if(E<=0.) return;
-        const int Lead=D.Bones[i].R;
-        const double Floor=H.Ground[Lead];
         V P=H.Deformed[i];
+        const auto B=D.Bones[i],W=D.Weights[i];
+        const uint8 Joint[]={B.R,B.G,B.B,B.A},Weight[]={W.R,W.G,W.B,W.A};
         if(Skin>0.) {
             // Shrink into the nearest opening: the collar or the cuff.
-            const V Into=Lead==9||Lead==0?From[9]:To[Lead];
+            const V Into=B.R==9||B.R==0?From[9]:To[B.R];
             P=FMath::Lerp(P,Into,E*Skin);
         }
-        const V Q=FMath::ClosestPointOnSegment(P,From[Lead],To[Lead]);
-        const V R=P-Q;
         const V Rest=D.P[i];
-        const double Crease=.0042*FMath::Sin(47.*Rest.Z+29.*Rest.Y)*FMath::Cos(38.*Rest.X-21.*Rest.Z)+
-            .0021*FMath::Sin(113.*Rest.Z-71.*Rest.Y);
-        const double Layer=.0034+.0115*FMath::Clamp(.5+R.Z/.15,0.,1.)+Crease*(1.-.6*Skin);
-        const double Spread=1.+.52*E*(1.-Skin);
-        const V Laid(Q.X+R.X*Spread,Q.Y+R.Y*Spread,FMath::Min(Q.Z+R.Z,Floor+Layer));
+        V Laid=V::ZeroVector;
+        double Total=0.;
+        for(int k=0;k<4;++k) {
+            const int J=Joint[k];
+            if(!Weight[k]||J>9) continue;
+            const V Q=FMath::ClosestPointOnSegment(P,From[J],To[J]);
+            const V R=P-Q;
+            const double Across=R|Side[J],Above=R|Over[J];
+            const double Radius=FMath::Sqrt(Across*Across+Above*Above);
+            const double Angle=FMath::Atan2(Across,Above);
+            // A deflated tube: the section squashes into a low ellipse, wider
+            // than the limb was and a few centimetres high. Nested layers keep
+            // their order because the outer garment has the larger radius.
+            const double Top=.5+.5*FMath::Cos(Angle);
+            // Broad soft folds along the limb and across it, not crumpled foil.
+            const double Along=(Q-From[J])|Axis[J];
+            const double Fold=.0038*FMath::Sin(17.*Along+2.*Angle+1.7*J)+.0016*FMath::Sin(31.*Along-3.*Angle+J);
+            const double Lift=.0026+Radius*.24*Top+Fold*Top*(1.-Skin);
+            const V Flat=V(Q.X,Q.Y,H.Ground[J])+Side[J]*(Across*1.38+Fold*.6*FMath::Cos(Angle));
+            Laid+=(Flat+Up*Lift)*Weight[k];
+            Total+=Weight[k];
+        }
+        if(Total<=0.) return;
+        Laid/=Total;
+        Laid.Z=FMath::Min(Laid.Z,P.Z);
         H.Deformed[i]=FMath::Lerp(P,Laid,E);
-        const V Facing=H.Normals[i].Z>=-.2?Up:-Up;
-        H.Normals[i]=FMath::Lerp(H.Normals[i],Facing,.7*E).GetSafeNormal(1.e-6,Facing);
     });
 }
 
+// The garment as one welded surface: texture seams in a scan duplicate
+// vertices at the same rest position. Built once per scan.
+struct FDrapeGraph
+{
+    TArray<int32> Weld,Rep;            // vertex -> welded id, welded id -> a vertex
+    TArray<FIntPoint> Edges,Bends,All; // cloth edges, cross-edge bending pairs, every edge
+    TArray<float> Length,Reach;
+    TArray<uint8> Skin;                // welded id: face, hair or hands
+};
+
+const FDrapeGraph& DrapeGraph(const FScan& D,const FPedestrian& H)
+{
+    static TMap<const FScan*,TUniquePtr<FDrapeGraph>> Graphs;
+    static FCriticalSection Lock;
+    FScopeLock Hold(&Lock);
+    if(const auto* Found=Graphs.Find(&D)) return **Found;
+    auto& G=*Graphs.Add(&D,MakeUnique<FDrapeGraph>());
+    const int32 Count=D.P.Num();
+    G.Weld.SetNumUninitialized(Count);
+    TMap<FIntVector,int32> Seen;
+    for(int32 i=0;i<Count;++i) {
+        const FIntVector Key(FMath::RoundToInt(D.P[i].X*1.e5),FMath::RoundToInt(D.P[i].Y*1.e5),FMath::RoundToInt(D.P[i].Z*1.e5));
+        if(const int32* Id=Seen.Find(Key)) G.Weld[i]=*Id;
+        else {G.Weld[i]=G.Rep.Add(i);Seen.Add(Key,G.Weld[i]);}
+    }
+    const int32 M=G.Rep.Num();
+    G.Skin.Init(0,M);
+    for(int32 i=0;i<Count;++i) if(H.Emptied[Count+i]>.5f) G.Skin[G.Weld[i]]=1;
+    // Each edge with the vertices opposite it in its (up to two) faces.
+    TMap<uint64,FIntVector> Faces;
+    for(int32 t=0;t+2<D.Index.Num();t+=3) {
+        const int32 W[3]={G.Weld[D.Index[t]],G.Weld[D.Index[t+1]],G.Weld[D.Index[t+2]]};
+        if(W[0]==W[1]||W[1]==W[2]||W[0]==W[2]) continue;
+        for(int k=0;k<3;++k) {
+            const int32 A=FMath::Min(W[k],W[(k+1)%3]),B=FMath::Max(W[k],W[(k+1)%3]);
+            FIntVector& Entry=Faces.FindOrAdd(uint64(A)<<32|uint32(B),FIntVector(-1,-1,0));
+            if(Entry.Z==0) Entry.X=W[(k+2)%3]; else if(Entry.Z==1) Entry.Y=W[(k+2)%3];
+            ++Entry.Z;
+        }
+    }
+    for(const auto& [Key,Entry]:Faces) {
+        const int32 A=int32(Key>>32),B=int32(Key&0xffffffffu);
+        G.All.Emplace(A,B);
+        if(G.Skin[A]||G.Skin[B]) continue;
+        G.Edges.Emplace(A,B);
+        G.Length.Add(float(V::Dist(D.P[G.Rep[A]],D.P[G.Rep[B]])));
+        if(Entry.Z==2&&Entry.X!=Entry.Y&&!G.Skin[Entry.X]&&!G.Skin[Entry.Y]) {
+            G.Bends.Emplace(Entry.X,Entry.Y);
+            G.Reach.Add(float(V::Dist(D.P[G.Rep[Entry.X]],D.P[G.Rep[Entry.Y]])));
+        }
+    }
+    return G;
+}
+
+// Lay the emptied garment on the street once the body is gone: a short
+// position-based cloth relaxation from the fallen pose. Each free vertex
+// falls under gravity while every fabric edge keeps its sewn length, so
+// tubes flatten into double layers and spread instead of shearing into
+// shards. The ground under each vertex is raised a little in proportion
+// to how high it started, which keeps the upper layer over the lower, and
+// by a few broad folds across sleeves, trouser legs and the chest. Boots
+// and anything not yet emptied stay where they are. Skin tucks under the
+// nearest hem, where its triangles form the turned edge of the fabric.
+void DrapeClothes(FPedestrian& H,const FScan& D)
+{
+    const double Start=FPlatformTime::Seconds();
+    const FDrapeGraph& G=DrapeGraph(D,H);
+    const int32 Count=D.P.Num(),M=G.Rep.Num();
+    TArray<V> X;TArray<double> Floor;TArray<uint8> Free;
+    X.SetNumUninitialized(M);Floor.SetNumUninitialized(M);Free.Init(0,M);
+    TArray<float> Empty;Empty.Init(0.f,M);
+    for(int32 i=0;i<Count;++i) Empty[G.Weld[i]]=FMath::Max(Empty[G.Weld[i]],H.Emptied[i]);
+    constexpr double Base=.0016,Rise=.06,Wave=.016,Drop=.006;
+    for(int32 u=0;u<M;++u) {
+        const int32 i=G.Rep[u];
+        X[u]=H.Deformed[i];
+        const auto B=D.Bones[i],W=D.Weights[i];
+        const uint8 Joint[]={B.R,B.G,B.B,B.A},Weight[]={W.R,W.G,W.B,W.A};
+        double Ground=0.,Total=0.;
+        for(int k=0;k<4;++k) if(Weight[k]&&Joint[k]<10) {Ground+=H.Ground[Joint[k]]*Weight[k];Total+=Weight[k];}
+        Ground=Total>0.?Ground/Total:H.Ground[0];
+        // Folds across a limb where the sleeve or trouser bunched, long
+        // diagonal folds over the chest and back.
+        const V Rest=D.P[i];
+        const int J=FMath::Min<int>(B.R,9);
+        double Swell;
+        if(J!=0&&J!=9) {
+            const V Axis=(TipOf(J)-Joints[J]).GetSafeNormal();
+            const double Along=(Rest-Joints[J])|Axis;
+            Swell=FMath::Sin(Along*48.+J*1.7)*(.6+.4*FMath::Sin(Along*17.+J));
+        } else Swell=.8*FMath::Sin(Rest.Z*26.+Rest.Y*31.)+.4*FMath::Sin(Rest.Z*47.-Rest.Y*13.);
+        Floor[u]=Ground+Base+Rise*FMath::Max(0.,X[u].Z-Ground)+Wave*FMath::Pow(FMath::Max(0.,Swell),1.5);
+        Free[u]=!G.Skin[u]&&Empty[u]>=.5f;
+    }
+    auto Solve=[&X,&Free](const TArray<FIntPoint>& Pairs,const TArray<float>& Rest,double Stiff) {
+        for(int32 e=0;e<Pairs.Num();++e) {
+            const int32 A=Pairs[e].X,B=Pairs[e].Y;
+            const bool FA=Free[A]!=0,FB=Free[B]!=0;
+            if(!FA&&!FB) continue;
+            const V Delta=X[B]-X[A];
+            const double Length=Delta.Size();
+            if(Length<1.e-9) continue;
+            const V Fix=Delta*((Length-Rest[e])/Length*Stiff);
+            if(FA&&FB) {X[A]+=Fix*.5;X[B]-=Fix*.5;}
+            else if(FA) X[A]+=Fix;
+            else X[B]-=Fix;
+        }
+    };
+    for(int it=0;it<60;++it) {
+        for(int32 u=0;u<M;++u) if(Free[u]) X[u].Z-=Drop;
+        Solve(G.Edges,G.Length,.9);
+        Solve(G.Bends,G.Reach,.4);
+        for(int32 u=0;u<M;++u) if(Free[u]) X[u].Z=FMath::Max(X[u].Z,Floor[u]);
+    }
+    // Smooth away the polygon facets of the scan and the zigzag of its
+    // panel edges: Taubin passes, which soften without shrinking.
+    TArray<V> Sum;TArray<int32> Links;
+    for(int pass=0;pass<24;++pass) {
+        const double Step=pass%2?-.53:.5;
+        Sum.Init(V::ZeroVector,M);Links.Init(0,M);
+        for(const auto& E:G.Edges) {Sum[E.X]+=X[E.Y];Sum[E.Y]+=X[E.X];++Links[E.X];++Links[E.Y];}
+        for(int32 u=0;u<M;++u) if(Free[u]&&Links[u]) {
+            X[u]+=(Sum[u]/Links[u]-X[u])*Step;
+            X[u].Z=FMath::Max(X[u].Z,Floor[u]);
+        }
+    }
+    // Skin goes under the nearest cloth, reached through the mesh.
+    TArray<int32> From;From.SetNumUninitialized(M);
+    for(int32 u=0;u<M;++u) From[u]=G.Skin[u]?INDEX_NONE:u;
+    for(int pass=0;pass<96;++pass) {
+        bool Open=false;
+        for(const auto& E:G.All) {
+            if(From[E.X]==INDEX_NONE&&From[E.Y]!=INDEX_NONE) From[E.X]=From[E.Y];
+            else if(From[E.Y]==INDEX_NONE&&From[E.X]!=INDEX_NONE) From[E.Y]=From[E.X];
+            else if(From[E.X]==INDEX_NONE||From[E.Y]==INDEX_NONE) Open=true;
+        }
+        if(!Open) break;
+    }
+    H.Drape.SetNumUninitialized(Count);
+    H.DrapeFrom.SetNumUninitialized(Count);
+    for(int32 i=0;i<Count;++i) {
+        const int32 u=G.Weld[i];
+        if(!G.Skin[u]) {H.Drape[i]=X[u];H.DrapeFrom[i]=i;continue;}
+        const int32 s=From[u];
+        if(s==INDEX_NONE) {
+            // An island of skin with no cloth around it sinks out of sight.
+            H.Drape[i]=V(X[u].X,X[u].Y,Floor[u]-.03);H.DrapeFrom[i]=i;continue;
+        }
+        H.Drape[i]=V(X[s].X,X[s].Y,Floor[s]-.008);
+        H.DrapeFrom[i]=G.Rep[s];
+    }
+    UE_LOG(LogTemp,Display,TEXT("Draped %s: %d vertices, %d welded, %d edges, %d bends in %.1f ms"),
+        *H.Id,Count,M,G.Edges.Num(),G.Bends.Num(),(FPlatformTime::Seconds()-Start)*1000.);
+}
+
+// Shade the collapsed cloth from its own folds: area-weighted face normals
+// of the laid surface, blended in as far as each vertex has emptied.
+void ClothNormals(FPedestrian& H,const FScan& D)
+{
+    const int Count=D.P.Num();
+    if(H.Emptied.Num()!=2*Count) return;
+    TArray<V> Sum;
+    Sum.Init(V::ZeroVector,Count);
+    // Which way the scan's triangles wind, from its own rest normals.
+    double Winding=0.;
+    for(int t=0;t+2<D.Index.Num()&&t<3000;t+=3) {
+        const int A=D.Index[t],B=D.Index[t+1],C=D.Index[t+2];
+        Winding+=((D.P[C]-D.P[A])^(D.P[B]-D.P[A]))|(D.N[A]+D.N[B]+D.N[C]);
+    }
+    const double Sign=Winding<0.?-1.:1.;
+    // Accumulate over welded vertices so texture seams shade smoothly.
+    const FDrapeGraph& G=DrapeGraph(D,H);
+    for(int t=0;t+2<D.Index.Num();t+=3) {
+        const int A=D.Index[t],B=D.Index[t+1],C=D.Index[t+2];
+        if(H.Emptied[A]<=0.f&&H.Emptied[B]<=0.f&&H.Emptied[C]<=0.f) continue;
+        const V Face=(H.Deformed[C]-H.Deformed[A])^(H.Deformed[B]-H.Deformed[A]);
+        Sum[G.Weld[A]]+=Face;Sum[G.Weld[B]]+=Face;Sum[G.Weld[C]]+=Face;
+    }
+    const bool Draped=H.Drape.Num()==Count;
+    ParallelFor(Count,[&](int i) {
+        const double E=H.Emptied[i];
+        if(E<=0.) return;
+        // A tucked skin vertex takes the shading of the hem it lies under.
+        const int From=Draped?H.DrapeFrom[i]:i;
+        const V Folded=Sum[G.Weld[From]].GetSafeNormal()*Sign;
+        if(Folded.IsZero()) return;
+        H.Normals[i]=FMath::Lerp(H.Normals[i],Folded,E).GetSafeNormal(1.e-6,Folded);
+    });
+}
 // The same phase drives the upper body, ankle goals and support.
 // Tracks 10 and 11 store the step clock and spinal alignment.
 // The last two carry the direction from each wrist to its knuckles.
@@ -1069,7 +1292,14 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
     bool Refill=false;
     if(H.Down&&H.Eaten>0.f) {
         if(H.EmptiedFor!=H.Eaten) {EmptyMap(H,D);Refill=true;}
-        EmptyClothes(H,D,Pose);
+        // Once the body is gone and its bones are pinned, lay the garment
+        // once and keep it. Skinning stops soon after, so there is no cost.
+        const bool Pinned=H.Bones.Num()==10&&!H.Bones[0]->IsSimulatingPhysics();
+        if(H.FleshLeft()>.01f) {H.Drape.Reset();H.DrapeFrom.Reset();}
+        else if(Pinned&&H.Drape.Num()!=H.Deformed.Num()) {DrapeClothes(H,D);H.DrapeAt=Now;}
+        if(H.Drape.Num()==H.Deformed.Num()) H.Deformed=H.Drape;
+        else EmptyClothes(H,D,Pose);
+        ClothNormals(H,D);
         for(int32 i=0;i<H.Deformed.Num();++i) {
             const V Delta=Laid.Num()==H.Deformed.Num()?Laid[i]-H.Deformed[i]:V::ZeroVector;
             H.PreviousXY[i]=FVector2D(Delta.X,Delta.Y);
@@ -1078,7 +1308,19 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
     }
     const bool Soaked=H.Down&&(!H.Cuts.IsEmpty()||H.Eaten>0.f);
     if(Soaked&&(Refill||H.SoakedCuts!=H.Cuts.Num()||H.Soak.Num()!=D.P.Num())) SoakMap(H,D);
-    H.Model->UpdateMeshSection(0,H.Deformed,H.Normals,{},{},H.PreviousXY,H.PreviousZ,Soaked?H.Soak:TArray<FColor>(),H.ClothTangents);
+    // Tucked skin shows as the turned edge of the hem: the fabric's own
+    // texture, blood and grain, taken from the cloth vertex above it.
+    TArray<FVector2D> HemUV;
+    if(H.Drape.Num()==H.Deformed.Num()) {
+        const bool JustLaid=H.DrapeAt==Now;
+        if(JustLaid) HemUV=D.UV;
+        for(int32 i=0;i<H.Drape.Num();++i) if(const int32 From=H.DrapeFrom[i];From!=i) {
+            if(H.Soak.Num()==H.Drape.Num()) H.Soak[i]=H.Soak[From];
+            H.ClothTangents[i]=H.ClothTangents[From];
+            if(JustLaid&&HemUV.IsValidIndex(From)) HemUV[i]=D.UV[From];
+        }
+    }
+    H.Model->UpdateMeshSection(0,H.Deformed,H.Normals,HemUV,{},H.PreviousXY,H.PreviousZ,Soaked?H.Soak:TArray<FColor>(),H.ClothTangents);
     if(H.Down) AnimateCut(H,D);
 }
 }
@@ -1493,7 +1735,7 @@ void FStreet::Injure(FPedestrian& H,V Force,TOptional<V> Contact,EKick Delivery)
     FPart Food; Food.Kind=FPart::Meat; Food.Finish=TEXT("cut");Food.Food=Kg;
     Food.Size=V(52,42,38)*FMath::Pow(Kg/18.,1./3.);
     Food.Center=Hit+Force.GetSafeNormal()*(24.+Food.Size.X*.5)+Up*15;
-    Add(Food,FragmentVelocity,Random.VRand()*7);
+    if(auto* Lump=Add(Food,FragmentVelocity,Random.VRand()*7)) H.Scraps.Add(Lump);
     UE_LOG(LogTemp,Display,TEXT("Impact %.1f cm/s released %.2f kg. Remaining body %.2f kg"),Speed,Kg,64.-H.LostKg());
 }
 
@@ -1776,7 +2018,10 @@ void FStreet::People(float Dt)
                 }
                 // Empty clothes weigh a kilogram or two. Let them fall, then
                 // pin them so passing feet do not drag them across the road.
-                if(H.FleshLeft()<=.01f&&H.BloodAge>.5f&&H.Bones[0]->IsSimulatingPhysics())
+                bool Asleep=H.BloodAge>.5f;
+                for(auto* Bone:H.Bones) Asleep&=!Bone->IsAnyRigidBodyAwake();
+                const bool Lain=Asleep||H.BloodAge>4.f;
+                if(H.FleshLeft()<=.01f&&Lain&&H.Bones[0]->IsSimulatingPhysics())
                     for(auto* Bone:H.Bones) {
                         Bone->SetSimulatePhysics(false);
                         Bone->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
