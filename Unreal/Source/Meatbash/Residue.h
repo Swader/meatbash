@@ -61,6 +61,11 @@ struct FResidue
     void RouteInput(FInputFrame& I,float Dt);
     bool RouteCamera(FMinimalViewInfo& Out) const;
 
+    // Review of the residue another scripted take leaves behind
+    // (-ResidueReview=seconds): stops the player, takes gameplay, trail,
+    // wall and glass views, rains on it and takes the same views again.
+    bool Steering() const {return Route||Reviewing;}
+
     int32 TileCount() const {return Tiles.Num();}
 
 private:
@@ -91,6 +96,23 @@ private:
     double RouteRain=-1.,RouteMeal=-1.,RouteEnd=-1.;
     int32 Rampage=0,ProfileStage=0;
     double ProfileAt=-1.;
+    // Views for stills: a named eye, or none for the gameplay camera.
+    struct FMark {FVector At=FVector::ZeroVector,Normal=FVector::UpVector;double Radius=10.;};
+    struct FView {FString Name;TOptional<TPair<FVector,FVector>> Eye;TOptional<FVector> Face;};
+    TArray<FMark> PrintMarks;
+    TOptional<FMark> WallMark,GlassMark;
+    TArray<FView> Views;
+    int32 ViewIndex=-1,ViewHold=0;
+    FString ViewSuffix;
+    TOptional<TPair<FVector,FVector>> ViewEye;
+    bool GameView=false,Reviewing=false;
+    double ReviewAt=-1.,ReviewStart=-1.;
+    int32 ReviewStage=0;
+
+    void PlanViews(bool Trail);
+    bool RunViews(float Dt);
+    void ReviewInput(struct FInputFrame& I,float Dt);
+    void Still(const FString& Name);
 
     bool Setup();
     FTile* TileFor(FVector At,int32 Facing,uint64 Key,const FTransform& Base,int32 Level);

@@ -79,51 +79,92 @@ FIELD = """
         crack=(1.-smoothstep(.02,.11,d2-d1))*smoothstep(.22,.55,t)*(1.-wetF)*(1.-wetF);
     }
     float age=saturate(Age/2.5);
-    // Albedo of real blood is low: a thin film is a dark translucent red
-    // over the surface, a pool is near black with a bright wet highlight.
-    float3 fresh=lerp(float3(.05,.0055,.004),float3(.016,.0011,.0009),t);
-    // Serum and fat at the very edge of a smear: slightly warmer, no pink.
-    fresh=lerp(float3(.045,.008,.006),fresh,smoothstep(.03,.2,h));
-    float3 dried=lerp(float3(.032,.0095,.006),float3(.0085,.0029,.0021),t);
+    // Surface cavities the liquid finds: slab joints and crack bevels tilt
+    // away from the tile plane; gaps sit a little below it. The street
+    // drains toward the kerb along the same section as the asphalt.
+    float3 gn=normalize(cross(ddx(Rel),ddy(Rel)));
+    float level=abs(dot(gn,N));
+    float sink=-dot(Rel,N);
+    // Only near-level bevels count: a curved trunk or an offset plane is
+    // not a cavity.
+    float joint=(1.-smoothstep(.975,.997,level))*smoothstep(.9,.95,level)*(1.-smoothstep(1.5,4.,abs(sink)));
+    float3 wp=Origin.xyz+Rel;
+    float2 road=abs(wp.xy-round(wp.xy/5200.)*5200.);
+    float across=min(road.x,road.y);
+    float gutter=smoothstep(470.,560.,across)*(1.-smoothstep(592.,628.,across))*step(.6,abs(N.z));
+    // Wet residue gathers in the joints before it dries.
+    h=saturate(h*(1.+.7*joint*wetF));
+    t=saturate((h-.08)/.62);
+    // A thin film breaks into fibres that let the surface show through;
+    // thick beads and pools close over it.
+    cov*=lerp(smoothstep(.3,.62,fine*.8+coarse*.2+h),1.,smoothstep(.18,.45,h));
+    // Fresh blood is dark and only moderately saturated; bright, saturated
+    // red turns orange in the sun through the tone curve.
+    float3 fresh=lerp(float3(.032,.0045,.0034),float3(.019,.0032,.0026),t);
+    // Serum and fat at the very edge of a smear.
+    fresh=lerp(float3(.03,.0065,.005),fresh,smoothstep(.03,.2,h));
+    float3 dried=lerp(float3(.03,.009,.006),float3(.0085,.0029,.0021),t);
     float3 aged=lerp(float3(.02,.011,.008),float3(.0075,.0045,.0035),t);
     dried=lerp(dried,aged,age);
     float3 col=lerp(dried,fresh,wetF);
     // Rain dilutes a thin deposit into watery red, losing opacity first.
     float dil=(1.-smoothstep(.1,.45,h))*smoothstep(.55,.95,m)*Rain;
     col=lerp(col,float3(.05,.012,.009),dil*.6);
-    // Powder from broken masonry turns the print into a pale paste.
     // Dust soaks up the liquid into a dull grey-brown paste.
-    col=lerp(col,float3(.075,.055,.045)*(1.-.35*age),paste*.45);
+    col=lerp(col,float3(.05,.03,.022)*(1.-.35*age),paste*.25);
     col*=1.-.5*crack;
     col*=.88+.24*fine*(1.-wetF);
-    // Most contact residue is a thin film that lets the ground show
-    // through; only thick beads and pools hide it.
-    float alphaR=cov*(.45+.52*smoothstep(.2,.7,h))*lerp(1.,.45,dil);
-    // The stain is the pigment that stayed in the pores after washing.
+    // Prints read against pale paving and dark asphalt alike: the film is
+    // mostly opaque where it lies, thin only in its broken fibres.
+    float alphaR=cov*(.74+.24*smoothstep(.12,.6,h))*lerp(1.,.45,dil);
+    // A greasy halo: serum and fat spread a few centimetres past the
+    // blood, darkening the surface a little and making it shine.
+    // Only ground texels the blood does not already cover pay for the taps.
+    float halo=0., nearWet=0.;
+    [branch] if(alphaR<.97&&abs(N.z)>.6&&cov<.99) {
+        float4 fL=Texture2DSampleLevel(Field,FieldSampler,uv-float2(3.*texel,0.),0.);
+        float4 fR=Texture2DSampleLevel(Field,FieldSampler,uv+float2(3.*texel,0.),0.);
+        float4 fD=Texture2DSampleLevel(Field,FieldSampler,uv-float2(0.,3.*texel),0.);
+        float4 fU=Texture2DSampleLevel(Field,FieldSampler,uv+float2(0.,3.*texel),0.);
+        float near=.25*(fL.r+fR.r+fD.r+fU.r);
+        nearWet=.25*(fL.g+fR.g+fD.g+fU.g);
+        halo=smoothstep(.02,.2,near)*(1.-alphaR)*lerp(.35,1.,smoothstep(.1,.6,nearWet))*smoothstep(.6,.8,abs(N.z));
+    }
+    // The stain is the pigment that stayed in the pores after washing:
+    // faint on open ground, strong in joints, cracks and the gutter.
     float stainA=smoothstep(.06,.7,stain)*lerp(.2,1.,Porosity)*.8*(.6+.8*coarse)*(.75+.5*fine);
+    stainA=saturate(stainA*(.4+1.5*joint+.9*gutter));
     // A desaturated rust-brown darkening of the surface, never pink.
-    float3 stainC=lerp(float3(.03,.018,.013),float3(.022,.016,.013),age);
+    float3 stainC=lerp(float3(.03,.015,.01),float3(.024,.015,.011),age);
+    float haloA=halo*.1;
     float A=alphaR+stainA*(1.-alphaR);
     float3 C=(col*alphaR+stainC*stainA*(1.-alphaR))/max(A,1e-4);
+    C=lerp(float3(.03,.02,.017),C,A/max(A+haloA*(1.-A),1e-4));
+    A=A+haloA*(1.-A);
     // Only the surfaces facing the tile receive it. The depth of the
     // projection fades before the box ends.
-    float3 gn=normalize(cross(ddx(Rel),ddy(Rel)));
-    float facing=smoothstep(.22,.55,abs(dot(gn,N)));
+    float facing=smoothstep(.22,.55,level);
     float depthMask=1.-smoothstep(.55*Depth,Depth,abs(dot(Rel,N)));
     A*=inside*facing*depthMask*(1.-Fade);
-    // Height in centimetres: fresh liquid stands a few millimetres proud
-    // and draws a meniscus at the rim. Dry crust shrinks and flattens.
-    // Only thick liquid stands proud; a film follows the surface.
-    float lift=lerp(.02,.12,wetF)*smoothstep(.25,.75,h);
+    // Only thick liquid stands proud; a film follows the surface. Keep
+    // the meniscus low so a pool reads as liquid, not a hole.
+    float lift=lerp(.015,.045,wetF)*smoothstep(.25,.75,h);
     float2 grad=float2(aR-aL,aU-aD)*(res/(2.*size))*lift*size*.55;
-    float2 ripple=(float2(fine,coarse)-.5)*lerp(.25,.07,wetF)*cov;
+    // The decal normal replaces the surface grain it covers. A thin film
+    // keeps a strong grain of its own so gravel and render still read
+    // through it instead of a flat violet haze; pools stay smooth.
+    float thinF=1.-smoothstep(.2,.6,h);
+    float2 ripple=(float2(fine,coarse)-.5)*lerp(lerp(.25,.09,wetF),.85,thinF)*cov;
     float2 groove=(fine-.5)*crack*float2(.8,-.8);
     float3 WN=normalize(N-U*(grad.x+ripple.x+groove.x)-W*(grad.y+ripple.y+groove.y));
-    float roughWet=lerp(.3,.09,smoothstep(.2,.75,h));
+    // A thin film only darkens the surface; a mirror film would show the sky
+    // as a pink or violet haze. Gloss belongs to beads and pools.
+    float roughWet=lerp(.6,.16,smoothstep(.22,.65,h));
     float roughDry=lerp(.74,.4,t)+.18*crack;
     float rough=lerp(roughDry,roughWet,wetF);
     rough=lerp(rough,.82,paste*.7);
-    rough=lerp(.6,rough,alphaR/max(A,1e-4));
+    float shine=lerp(.62,.5,smoothstep(.1,.6,nearWet));
+    rough=lerp(lerp(.6,shine,halo),rough,alphaR/max(A,1e-4));
 """
 
 
@@ -215,7 +256,7 @@ def build(name, decal):
     output(mask(surface, -800, -200, False, False, False, True), 'OPACITY')
     output(mask(finish, -800, 200, True, True, True, False), 'NORMAL')
     output(mask(finish, -800, 400, False, False, False, True), 'ROUGHNESS')
-    output(node('Constant', -800, 560, r=.5), 'SPECULAR')
+    output(node('Constant', -800, 560, r=.28), 'SPECULAR')
     output(node('Constant', -800, 640, r=0.), 'METALLIC')
     edit.recompile_material(mat)
     if not assets.save_loaded_asset(mat, False):

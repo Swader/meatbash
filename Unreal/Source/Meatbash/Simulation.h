@@ -1449,6 +1449,9 @@ struct FStreet
     void Ambience(float Dt);
     FString ReviewFolder() const;
     int32 ReviewSeconds() const {
+        // Test takes only: room for a residue review after the scripted part.
+        int32 Longer=0;
+        if(FParse::Value(FCommandLine::Get(),TEXT("ResidueReviewSeconds="),Longer)&&Longer>0) return Longer;
         if(FormsRun||(ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetCrossing")))) return 17;
         // Keep the pursuit through the second turn at street pace.
         if(RaidRun) return 28;

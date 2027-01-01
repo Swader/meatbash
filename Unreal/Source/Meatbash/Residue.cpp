@@ -134,7 +134,7 @@ struct FResidue::FTrail
     // Liquid carried on the surfaces that touch the street: blood, serum,
     // fat and slime. Raw flesh never dries out completely.
     double Load=.35;
-    double Blood=0.,Dust=0.,NextSurvey=0.,Feeding=-1.,NextSlick=0.,NextBrush=0.;
+    double Blood=0.,Dust=0.,NextSurvey=0.,Feeding=-1.,NextSlick=0.,NextBrush=0.,NextDrip=0.;
     float LastMass=-1.f;
     int32 LastWounds=-1;
     struct FContact {
@@ -154,6 +154,10 @@ FResidue::FResidue(FStreet& InStreet):S(InStreet)
     Route=FParse::Param(FCommandLine::Get(),TEXT("StreetResidue"));
     // Profiling only: paint a long rampage's worth of deposits at once.
     FParse::Value(FCommandLine::Get(),TEXT("ResidueRampage="),Rampage);
+    // Test takes only: review the residue another scripted take leaves.
+    FParse::Value(FCommandLine::Get(),TEXT("ResidueReview="),ReviewAt);
+    // Profiling only: the same take with the residue hidden.
+    if(FParse::Param(FCommandLine::Get(),TEXT("ResidueHidden"))) CVarResidueDraw->Set(0);
     // Load the materials while the street loads, not on the first step.
     if(S.Pawn) Setup();
 }
@@ -510,6 +514,18 @@ void FResidue::Evolve(FTile& T,double Dt)
         // Only the window that holds moving water is visited; it spreads by
         // the flow and one texel of veer per pass.
         const int32 Steps=FMath::Clamp(FMath::RoundToInt(Dt*3.),1,4);
+        // The street drains to the gutter along the kerb: the same road
+        // section as the asphalt material and BedDepth. Water slows there
+        // and drops what it carries into the joint and the channel.
+        const bool Street=T.Facing==0&&!T.Anchored;
+        const V Corner=T.Centre-T.U*(.5*T.Size)-T.W*(.5*T.Size);
+        auto Sump=[&](int32 X,int32 Y) {
+            if(!Street) return 0.;
+            const V P=Corner+T.U*((X+.5)*T.Size/Res)+T.W*((Y+.5)*T.Size/Res);
+            auto Off=[](double C){return FMath::Abs(C-FMath::RoundToDouble(C/CityBlockCm)*CityBlockCm);};
+            const double Across=FMath::Min(Off(P.X),Off(P.Y));
+            return FMath::SmoothStep(470.,560.,Across)*(1.-FMath::SmoothStep(592.,628.,Across));
+        };
         int32 WX0=X0,WX1=X1,WY0=Y0,WY1=Y1;
         TArray<float,TInlineAllocator<1>> Next;
         for(int32 Pass=0;Pass<Steps;++Pass) {
@@ -532,10 +548,11 @@ void FResidue::Evolve(FTile& T,double Dt)
                 // stream never ends on a straight line.
                 const double Channel=Noise(TX*.23,TY*.23,uint32(T.Key>>4));
                 const float Edge=float(FMath::Clamp(FMath::Min(FMath::Min(TX,Res-1-TX),FMath::Min(TY,Res-1-TY))/10.,0.,1.));
-                const float Keep=Moving*.12f*float(FMath::SmoothStep(.45,.75,Channel))*Edge;
-                C.R=uint8(FMath::Min(255,C.R+FMath::RoundToInt(Keep*255.f)));
+                const float Gutter=float(Sump(TX,TY));
+                const float Keep=Moving*(.12f*float(FMath::SmoothStep(.45,.75,Channel))*Edge+.45f*Gutter);
+                C.R=uint8(FMath::Min(255,C.R+FMath::RoundToInt(Keep*(255.f-130.f*Gutter))));
                 C.G=uint8(FMath::Max<int32>(C.G,Keep>.002f?200:C.G));
-                C.B=uint8(FMath::Min(255,C.B+FMath::RoundToInt(Keep*T.Porosity*60.f)));
+                C.B=uint8(FMath::Min(255,C.B+FMath::RoundToInt(Keep*T.Porosity*(60.f+140.f*Gutter))));
                 Next[TY*Res+TX]+=Moving-Keep;
                 NX0=FMath::Min(NX0,TX);NY0=FMath::Min(NY0,TY);NX1=FMath::Max(NX1,TX);NY1=FMath::Max(NY1,TY);
             }
@@ -734,8 +751,9 @@ void FResidue::Track(FCreature& G,FTrail& Trail,float Dt)
     }
     if(Trail.LastWounds>=0&&G.Wounds.Num()>Trail.LastWounds) Trail.Load+=.55;
     Trail.LastMass=G.Mass;Trail.LastWounds=G.Wounds.Num();
-    // A foot runs dry over a few prints unless it steps back into wet.
-    const double Floor=.1+.35*Trail.Blood;
+    // A foot runs dry over fifteen to twenty-five prints unless it steps
+    // back into wet. Raw flesh never comes away clean.
+    const double Floor=.18+.35*Trail.Blood;
     Trail.Load=FMath::Clamp(Trail.Load,Floor,1.6);
     const V Velocity=G.Body->GetPhysicsLinearVelocity();
     const V Travel=Velocity.Size2D()>20.?Dir(Velocity):Dir(G.Facing);
@@ -768,7 +786,31 @@ void FResidue::Track(FCreature& G,FTrail& Trail,float Dt)
             if(Stilt) Print.Radius*=.8;
             Print.Seed=Mix(++Trail.Seed);Print.Level=Level;
             const double Under=Paint(Print);
-            Trail.Load+=.6*Under-.08*Print.Amount;
+            Trail.Load+=.6*Under-.06*Print.Amount;
+            if(&G==&S.Player) {
+                PrintMarks.Add({Print.At,Print.Normal,Print.Radius});
+                if(PrintMarks.Num()>96) PrintMarks.RemoveAt(0);
+            }
+            // A hard or wet contact tears off tissue: thick beads and
+            // strings of slime drawn out of the print as the pad shifts.
+            if(Press*Trail.Load>.95) {
+                const int32 Bits=1+int32(Hash(int32(Trail.Seed),7,31)*2.99);
+                for(int32 k=0;k<Bits;++k) {
+                    const uint32 Fs=Mix(++Trail.Seed);
+                    const double Yaw=Hash(k,11,Fs)*2.*PI;
+                    const V Out=V::VectorPlaneProject(V(FMath::Cos(Yaw),FMath::Sin(Yaw),0.),Plant.Normal).GetSafeNormal();
+                    FStamp Bit;
+                    Bit.At=Plant.Point+Out*Print.Radius*(.3+.6*Hash(k,12,Fs));Bit.Normal=Plant.Normal;Bit.Surface=Surface;
+                    Bit.Radius=Print.Radius*(.07+.07*Hash(k,13,Fs));Bit.Amount=1.;Bit.Moisture=1.;
+                    Bit.Shape=EShape::Drop;Bit.Seed=Fs;Bit.Level=FMath::Max(0,Level-1);
+                    Paint(Bit);
+                    FStamp String;
+                    String.At=Bit.At;String.Normal=Plant.Normal;String.Surface=Surface;String.Along=Out;
+                    String.Radius=Print.Radius*.05;String.Length=Print.Radius*(.5+.9*Hash(k,14,Fs));
+                    String.Amount=.75;String.Moisture=1.;String.Shape=EShape::Run;String.Seed=Fs+1u;String.Level=Bit.Level;
+                    Paint(String);
+                }
+            }
             if(NearPool(Plant.Point,Pad)) Trail.Load+=.5;
             // Heavy feet throw fine spatter off the rim as they land.
             const int32 Flecks=FMath::Clamp(int32(1.+2.*FMath::LogX(10.,FMath::Max(1.,Kg/100.))*Print.Amount*2.),0,8);
@@ -835,6 +877,13 @@ void FResidue::Track(FCreature& G,FTrail& Trail,float Dt)
                 Palm.Paste=FMath::Min(1.,Trail.Dust*1.4);Palm.Shape=EShape::Palm;
                 Palm.Seed=Mix(++Trail.Seed);Palm.Level=Level;
                 Paint(Palm);
+                if(FMath::Abs(Paw.Normal.Z)<.62) {
+                    int32 Facing;float Porosity;bool Glass,Anchored;
+                    Classify(Surface,Paw.Point,Paw.Normal,Facing,Porosity,Glass,Anchored);
+                    (Glass?GlassMark:WallMark)=FMark{Paw.Point,Paw.Normal,Palm.Radius};
+                    // Wet flesh pressed to a wall sags: runs start under the palm.
+                    if(Trail.Load>.35) Drip(Paw.Point-Up*Palm.Radius*.55,Paw.Normal,Surface,Pad*.26,Amount(.7)*FMath::Min(1.2,Trail.Load),Mix(++Trail.Seed),Level);
+                }
                 Trail.Load-=.02*Palm.Amount;
                 Held.Add({i,Paw.Point,Paw.Normal,Surface});
             } else {
@@ -903,6 +952,25 @@ void FResidue::Body(FCreature& G,FTrail& Trail,float Dt)
         Trail.BellyFloor=Under.GetComponent();
     }
     Trail.Belly=Touch;
+    // Drips fall from the underside between the prints while it moves.
+    const double Moving=G.Body->GetPhysicsLinearVelocity().Size2D();
+    if(Moving>40.&&Clock>=Trail.NextDrip) {
+        const double Wet=FMath::Clamp(Trail.Load,.15,1.6);
+        Trail.NextDrip=Clock+(.18+.3*Hash(int32(Trail.Seed),21,5))/(.35+Wet);
+        const uint32 Fs=Mix(++Trail.Seed);
+        const V From=P+V((Hash(1,2,Fs)-.5)*R*1.2,(Hash(3,4,Fs)-.5)*R*1.2,0.);
+        FHitResult Fall;
+        if(S.World->LineTraceSingleByChannel(Fall,From,From-Up*R*4.,ECC_Visibility,Params)&&Fixed(Fall)) {
+            FStamp Drop;
+            Drop.At=Fall.ImpactPoint;Drop.Normal=Fall.ImpactNormal;Drop.Surface=Fall.GetComponent();
+            Drop.Radius=Pad*(.06+.08*Hash(5,6,Fs))*(.7+.3*Wet);
+            Drop.Along=G.Body->GetPhysicsLinearVelocity();
+            Drop.Length=Drop.Radius*(.5+2.*Hash(7,8,Fs));
+            Drop.Amount=Tune.ResidueAmount*(.75+.25*Hash(9,10,Fs));Drop.Moisture=1.;
+            Drop.Shape=EShape::Run;Drop.Seed=Fs;Drop.Level=FMath::Max(0,Level-1);
+            Paint(Drop);
+        }
+    }
     // Feeding or resting leaves a slick that keeps spreading under it.
     const bool Eating=Clock<Trail.Feeding;
     const bool Resting=Touch&&G.Body->GetPhysicsLinearVelocity().Size()<25.;
@@ -960,7 +1028,7 @@ void FResidue::Body(FCreature& G,FTrail& Trail,float Dt)
 void FResidue::Step(float Dt)
 {
     const double Start=FPlatformTime::Seconds();
-    const double Lapse=Route?RouteLapse:1.;
+    const double Lapse=(Route||Reviewing)?RouteLapse:1.;
     const double Elapsed=Dt*Lapse;
     Clock+=Elapsed;
     RainDose+=S.RainIntensity()*Elapsed;
@@ -1002,12 +1070,18 @@ void FResidue::Step(float Dt)
         if(ProfileStage==0&&Since>=0.) {GEngine->Exec(S.World,TEXT("ProfileGPU"));ProfileStage=1;UE_LOG(LogTemp,Display,TEXT("Residue profile with residue drawn, %d tiles"),Tiles.Num());}
         else if(ProfileStage==1&&Since>=2.) {CVarResidueDraw->Set(0);ProfileStage=2;}
         else if(ProfileStage==2&&Since>=4.) {GEngine->Exec(S.World,TEXT("ProfileGPU"));ProfileStage=3;UE_LOG(LogTemp,Display,TEXT("Residue profile without residue"));}
-        else if(ProfileStage==3&&Since>=6.) {CVarResidueDraw->Set(1);ProfileStage=4;FPlatformMisc::RequestExit(false,TEXT("Residue profile"));}
+        else if(ProfileStage==3&&Since>=6.) {CVarResidueDraw->Set(1);ProfileStage=4;if(!Reviewing) FPlatformMisc::RequestExit(false,TEXT("Residue profile"));}
+    }
+    if(ReviewAt>0.&&!Reviewing&&S.Time>=ReviewAt&&S.Player.Body) {
+        Reviewing=true;ReviewStart=S.Time;ReviewStage=0;
+        UE_LOG(LogTemp,Display,TEXT("Residue review at %.2f s, %d tiles, %d prints, wall %d, glass %d"),
+            S.Time,Tiles.Num(),PrintMarks.Num(),WallMark.IsSet()?1:0,GlassMark.IsSet()?1:0);
+        if(FParse::Param(FCommandLine::Get(),TEXT("ResidueProfile"))&&!S.Recording()) ProfileAt=Clock+.5;
     }
     ShelterStep();
     Phase[1]+=FPlatformTime::Seconds()-Mark;Mark=FPlatformTime::Seconds();
     // Flood water from a broken hydrant or tank scours the street.
-    const V Eye=Route&&RouteEye.IsSet()?RouteEye->Key:S.Camera;
+    const V Eye=ViewEye.IsSet()?ViewEye->Key:Route&&RouteEye.IsSet()?RouteEye->Key:S.Camera;
     const V Focus=S.Player.Body?S.Player.Pos():Eye;
     TArray<FTile*,TInlineAllocator<16>> Due;
     const int32 Count=Tiles.Num();
@@ -1303,9 +1377,131 @@ bool FResidue::RouteStart(V& Start)
     UE_LOG(LogTemp,Display,TEXT("Residue route awning plan %s out %s start %s"),*RouteFacade.ToCompactString(),*RouteOut.ToCompactString(),*Start.ToCompactString());
     return true;
 }
+void FResidue::Still(const FString& Name)
+{
+    // A recorded take keeps every frame itself; a screenshot request or a
+    // GPU profile would change its viewport format mid-take.
+    if(S.Recording()) {
+        UE_LOG(LogTemp,Display,TEXT("Residue still %s is recorded frame %04d at %.2f s, tiles %d"),*Name,S.Frame-48,S.Time,Tiles.Num());
+        return;
+    }
+    const FString Folder=FPaths::ProjectSavedDir()/TEXT("Residue");
+    IFileManager::Get().MakeDirectory(*Folder,true);
+    FScreenshotRequest::RequestScreenshot(Folder/(Name+TEXT(".png")),false,false);
+    UE_LOG(LogTemp,Display,TEXT("Residue shot %s at %.2f s, clock %.1f s, rain %.2f, wet %.2f, tiles %d, load %.2f"),
+        *Name,S.Time,Clock,S.RainIntensity(),S.Wet,Tiles.Num(),Trails.IsEmpty()?0.:Trails[0]->Load);
+}
+
+// Stills of what the player left: the gameplay camera turned toward it,
+// a view from above, one from street level along the trail and close
+// views of the last handprints on a wall and on glass.
+void FResidue::PlanViews(bool Trail)
+{
+    Views.Reset();
+    // A still is useless if a tree, awning or the creature sits between
+    // the eye and the residue: swing the eye around the target until the
+    // line is clear, otherwise bring it in to the first obstacle.
+    FCollisionQueryParams Clear(SCENE_QUERY_STAT(ResidueView),true);
+    for(auto* G:{&S.Player,&S.Rival,&S.Scout})
+        for(const UPrimitiveComponent* C:{(UPrimitiveComponent*)G->Body,(UPrimitiveComponent*)G->Hide,(UPrimitiveComponent*)G->Legs,(UPrimitiveComponent*)G->Tendon})
+            if(C) Clear.AddIgnoredComponent(C);
+    auto Eye=[&](V From,V To){
+        const V Off=From-To;
+        FHitResult Block;
+        for(const double Turn:{0.,35.,-35.,70.,-70.,110.,-110.,150.,-150.,180.}) {
+            const V Try=To+Off.RotateAngleAxis(Turn,Up);
+            // The creature keeps moving while the stills are taken, so keep
+            // the line well clear of it as well as of the street.
+            const bool Body=S.Player.Body&&FMath::PointDistToSegment(S.Player.Pos(),To,Try)<S.Player.Radius()*2.2;
+            if(!Body&&!S.World->LineTraceSingleByChannel(Block,To+(Try-To).GetSafeNormal()*20.,Try,ECC_Visibility,Clear)) return TOptional<TPair<V,V>>(TPair<V,V>(Try,To));
+        }
+        S.World->LineTraceSingleByChannel(Block,To+Off.GetSafeNormal()*20.,From,ECC_Visibility,Clear);
+        const V In=Block.bBlockingHit?To+(Block.Location-To)*.85:From;
+        return TOptional<TPair<V,V>>(TPair<V,V>(In,To));
+    };
+    const int32 N=PrintMarks.Num();
+    if(Trail&&N>=4) {
+        const int32 First=FMath::Max(0,N-40);
+        V Mid=V::ZeroVector;
+        for(int32 i=First;i<N;++i) Mid+=PrintMarks[i].At;
+        Mid/=double(N-First);
+        const V P0=PrintMarks[First].At,P1=PrintMarks[N-1].At;
+        V D=P1-P0;D.Z=0.;
+        D=D.IsNearlyZero()?Dir(S.Player.Facing):D.GetSafeNormal();
+        const double Rad=PrintMarks.Last().Radius;
+        const double Span=FMath::Max(V::Dist2D(P0,P1),Rad*10.);
+        const V Side=(Up^D).GetSafeNormal();
+        // The close view picks a recent print clear of the creature.
+        V Close=PrintMarks[FMath::Max(First,N-8)].At;
+        const double Body=S.Player.Body?S.Player.Radius()*2.5:0.;
+        for(int32 i=N-3;i>=First;--i)
+            if(!S.Player.Body||V::Dist2D(PrintMarks[i].At,S.Player.Pos())>Body+Rad*3.) {Close=PrintMarks[i].At;break;}
+        Views.Add({TEXT("trail-game"),{},Mid});
+        Views.Add({TEXT("trail-roof"),Eye(Mid-D*Span*.35+Side*Span*.3+Up*(Span*.85+350.),Mid),{}});
+        Views.Add({TEXT("trail-street"),Eye(P0-D*(Span*.12+Rad*3.)+Side*Rad*1.5+Up*FMath::Max(150.,Rad*1.1),P0+D*Span*.55),{}});
+        Views.Add({TEXT("trail-close"),Eye(Close+Up*(Rad*5.+60.)-D*Rad*4.+Side*Rad*2.,Close),{}});
+    }
+    for(const auto& [Mark,Name]:{TPair<const TOptional<FMark>*,const TCHAR*>(&WallMark,TEXT("wall")),TPair<const TOptional<FMark>*,const TCHAR*>(&GlassMark,TEXT("glass"))}) {
+        if(!Mark->IsSet()) continue;
+        const FMark& M=Mark->GetValue();
+        Views.Add({FString(Name)+TEXT("-close"),Eye(M.At+M.Normal*FMath::Max(140.,M.Radius*6.)+Up*15.,M.At-Up*M.Radius*.8),{}});
+        Views.Add({FString(Name)+TEXT("-wide"),Eye(M.At+M.Normal*FMath::Max(450.,M.Radius*16.)+Up*60.,M.At-Up*M.Radius*2.),{}});
+        Views.Add({FString(Name)+TEXT("-game"),{},M.At});
+    }
+    UE_LOG(LogTemp,Display,TEXT("Residue views %d, prints %d"),Views.Num(),N);
+}
+
+bool FResidue::RunViews(float Dt)
+{
+    if(ViewIndex<0) return false;
+    if(ViewIndex>=Views.Num()) {ViewIndex=-1;ViewEye.Reset();GameView=false;return false;}
+    const FView& View=Views[ViewIndex];
+    if(ViewHold==0) {ViewEye=View.Eye;GameView=!View.Eye.IsSet();}
+    // The gameplay camera, turned by the player toward the residue.
+    if(GameView&&View.Face.IsSet()&&S.Player.Body) {
+        S.View.Yaw=(View.Face.GetValue()-S.Player.Pos()).Rotation().Yaw;
+        S.View.Pitch=-24.;
+    }
+    ++ViewHold;
+    // Let the temporal upscaler and exposure settle, then hold the view
+    // for the frame the screenshot reads.
+    if(ViewHold==16) Still(View.Name+ViewSuffix);
+    if(ViewHold>=19) {ViewHold=0;++ViewIndex;}
+    return true;
+}
+
+void FResidue::ReviewInput(FInputFrame& I,float Dt)
+{
+    I=FInputFrame();
+    const double Since=S.Time-ReviewStart;
+    switch(ReviewStage) {
+    case 0:
+        if(Since>=(ProfileAt>0.?7.:.5)) {PlanViews(true);ViewSuffix=TEXT("-fresh");ViewIndex=0;ViewHold=0;ReviewStage=1;}
+        break;
+    case 1:
+        if(!RunViews(Dt)) {ReviewStage=2;ReviewStart=S.Time;S.Rainfall=1.f;RouteLapse=60.;UE_LOG(LogTemp,Display,TEXT("Residue review rain"));}
+        break;
+    case 2:
+        if(Since>=10.) {S.Rainfall=0.f;ReviewStage=3;ReviewStart=S.Time;}
+        break;
+    case 3:
+        if(Since>=3.) {RouteLapse=1.;ViewSuffix=TEXT("-after-rain");ViewIndex=0;ViewHold=0;ReviewStage=4;}
+        break;
+    case 4:
+        if(!RunViews(Dt)) {
+            ReviewStage=5;UE_LOG(LogTemp,Display,TEXT("Residue review done at %.2f s"),S.Time);
+            // A recorded take ends itself and writes its frames.
+            if(!S.Recording()) FPlatformMisc::RequestExit(false,TEXT("Residue review"));
+        }
+        break;
+    default: break;
+    }
+}
+
 void FResidue::RouteInput(FInputFrame& I,float Dt)
 {
-    if(!Route||!S.Player.Body) return;
+    if(!Route) {if(Reviewing) ReviewInput(I,Dt);return;}
+    if(!S.Player.Body) return;
     const double Now=S.Time;
     const V P=S.Player.Pos();
     if(Now<.1&&!Trails.IsEmpty()) Trails[0]->Load=1.3;
@@ -1382,14 +1578,18 @@ void FResidue::RouteInput(FInputFrame& I,float Dt)
             Drip(Wall.ImpactPoint+RouteSide*12.-Up*24.,Wall.ImpactNormal,Wall.GetComponent(),7.,.8,uint32(907+Along),1);
             int32 Facing;float Porosity;bool Glass,Anchored;
             Classify(Wall.GetComponent(),Wall.ImpactPoint,Wall.ImpactNormal,Facing,Porosity,Glass,Anchored);
+            (Glass?GlassMark:WallMark)=FMark{Wall.ImpactPoint,Wall.ImpactNormal,28.};
             UE_LOG(LogTemp,Display,TEXT("Residue route wall swatch at %.0f cm: %s, glass %d, porosity %.2f"),Along,*Wall.GetComponent()->GetName(),Glass?1:0,Porosity);
         }
         UE_LOG(LogTemp,Display,TEXT("Residue route front %s hit %s"),*RouteFacade.ToCompactString(),Face.GetComponent()?*Face.GetComponent()->GetName():TEXT("none"));
     }
     // Walk in under the awning along the front, feed at the lump, walk
     // back out into the open road.
+    // After the meal, step out past the street tree before turning along
+    // the front, so the walk never pins itself against the trunk.
     const V Legs[]={RouteFacade+RouteOut*100.-RouteSide*260.,RouteFacade+RouteOut*100.+RouteSide*130.,
-                    RouteFacade+RouteOut*230.+RouteSide*520.,RouteFacade+RouteOut*820.+RouteSide*600.};
+                    RouteFacade+RouteOut*540.+RouteSide*40.,RouteFacade+RouteOut*540.+RouteSide*560.,
+                    RouteFacade+RouteOut*820.+RouteSide*640.};
     auto Go=[&](V Target,double Speed) {
         const V Way=Dir(Target-P);
         I.Move=Way*Speed;
@@ -1397,13 +1597,13 @@ void FResidue::RouteInput(FInputFrame& I,float Dt)
         S.View.Yaw=Way.Rotation().Yaw;
     };
     if(S.Frame%48==0) UE_LOG(LogTemp,Display,TEXT("Residue route at %.1f s leg %d %s"),Now,RouteLeg,*P.ToCompactString());
-    if(RouteLeg<4) {
+    if(RouteLeg<5) {
         const V Target=Legs[RouteLeg];
         if(V::Dist2D(P,Target)<55.) {
             ++RouteLeg;
             UE_LOG(LogTemp,Display,TEXT("Residue route leg %d at %.2f s %s"),RouteLeg,Now,*P.ToCompactString());
             if(RouteLeg==2) RouteMeal=Now;
-            if(RouteLeg==4) RouteRain=Now+7.;
+            if(RouteLeg==5) RouteRain=Now+7.;
         } else if(RouteLeg==2&&RouteMeal>=0.&&Now<RouteMeal+5.) {
             // Feed at the shop front before walking back out.
             const V Food=RouteFacade+RouteOut*120.+RouteSide*200.;
@@ -1411,7 +1611,7 @@ void FResidue::RouteInput(FInputFrame& I,float Dt)
             S.View.Yaw=S.Player.Facing.Rotation().Yaw;
             I.Feed=true;
         } else Go(Target,.5);
-        if(Now>40.&&RouteLeg<4) {RouteLeg=4;RouteRain=Now+7.;}
+        if(Now>40.&&RouteLeg<5) {RouteLeg=5;RouteRain=Now+7.;}
     }
     // Named stills take the frame's screenshot request; the video frames
     // every fourth step otherwise.
@@ -1423,13 +1623,22 @@ void FResidue::RouteInput(FInputFrame& I,float Dt)
         Named=true;
         UE_LOG(LogTemp,Display,TEXT("Residue shot %s at %.2f s, clock %.1f s, rain %.2f, wet %.2f, tiles %d"),Name,Now,Clock,S.RainIntensity(),S.Wet,Tiles.Num());
     };
-    if(RouteRain>0.) {
+    // Gameplay and close views pause the route clock.
+    if(RouteRain>0.&&RunViews(Dt)) {RouteRain+=Dt;RouteLapse=1.;Named=true;}
+    else if(RouteRain>0.) {
         // Fresh trail, a few minutes of drying, fifteen minutes of rain
         // and the street after it, in residue time.
         const double Into=Now-RouteRain;
         static const double Marks[]={-6.9,-.2,3.,7.,11.,19.};
         static const TCHAR* Names[]={TEXT("trail-fresh"),TEXT("trail-dried"),TEXT("rain-03m"),TEXT("rain-07m"),TEXT("rain-11m"),TEXT("after-rain")};
-        for(int32 k=0;k<6;++k) if(Into>=Marks[k]&&Into<Marks[k]+Dt*.99) Shot(Names[k]);
+        for(int32 k=0;k<6;++k) if(Into>=Marks[k]&&Into<Marks[k]+Dt*.99) {
+            Shot(Names[k]);
+            if(k==0||k==5) {
+                PlanViews(true);
+                Views.RemoveAll([](const FView& View){return View.Name.EndsWith(TEXT("-wide"))||View.Name==TEXT("trail-roof")||View.Name==TEXT("trail-street")||View.Name==TEXT("wall-game");});
+                ViewSuffix=k==0?TEXT("-fresh"):TEXT("-after-rain");ViewIndex=0;ViewHold=0;
+            }
+        }
         if(Into<-6.) RouteLapse=1.;
         else if(Into<0.) RouteLapse=40.;
         else if(Into<15.) {S.Rainfall=1.f;RouteLapse=60.;}
@@ -1444,9 +1653,11 @@ void FResidue::RouteInput(FInputFrame& I,float Dt)
 }
 bool FResidue::RouteCamera(FMinimalViewInfo& Out) const
 {
-    if(!Route||!RouteEye.IsSet()) return false;
-    Out.Location=RouteEye->Key;
-    Out.Rotation=(RouteEye->Value-RouteEye->Key).Rotation();
+    if(GameView) return false;
+    const auto& Eye=ViewEye.IsSet()?ViewEye:RouteEye;
+    if(!(Route||Reviewing)||!Eye.IsSet()) return false;
+    Out.Location=Eye->Key;
+    Out.Rotation=(Eye->Value-Eye->Key).Rotation();
     Out.FOV=52.f;
     return true;
 }

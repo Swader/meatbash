@@ -1018,7 +1018,7 @@ void FStreet::Step(APlayerController* PC,float Dt)
     };
     const bool UnderLoad=Player.Squeeze>.05f||Player.Trapped;
     if(!Demolition||Time<=8.5) ReadGap(I.Move.IsNearlyZero()?Player.Facing:Dir(I.Move),UnderLoad);
-    if(Filth&&Filth->Route) Filth->RouteInput(I,Dt);
+    if(Filth&&Filth->Steering()) Filth->RouteInput(I,Dt);
     else if(Trial) {
         if(Won||Defeat||Time>80) {
             if(Won&&Invasion.Population[FInvasion::Saffron].Carrier==FInvasion::Player) {
