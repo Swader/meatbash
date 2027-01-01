@@ -334,7 +334,7 @@ double FStreet::Throttle(Skin* Hull,const FCoachwork& Car,float Dt,double FloodS
     // Signal a pedal application, including a held stop. Passive rolling
     // drag and collision deceleration are not commands from the driver.
     auto Pedal=[&](double Demand=0.,bool HoldBrake=false) {
-        const float Lit=(Demand<0.||HoldBrake)?1.f:0.f;
+        const float Lit=HoldBrake?1.f:0.f;
         if(Mat* Coat=Car.Paint.FindRef(2)) Coat->SetScalarParameterValue(TEXT("CabStop"),Lit);
         if(Mat* Coat=Car.Paint.FindRef(6)) Coat->SetScalarParameterValue(TEXT("CoachStop"),Lit);
         return Demand;
@@ -352,11 +352,29 @@ double FStreet::Throttle(Skin* Hull,const FCoachwork& Car,float Dt,double FloodS
     const double Film=FMath::Lerp(double(Wet),1.,FloodShare);
     const double Grip=FMath::Max(.08,1.-.46*Film*Tune.WetSlip);
     const double Brake=Tune.Brakes*Grip;
+    // A clear view of a giant blocking the lane is a reason to back
+    // out. Keep the same stopping distance, signals, grip and three
+    // bumper sweeps in the chosen direction. Never reverse blind.
     const double ForwardSpeed=Speed|F;
-    const double Pace=FMath::Max(0.,ForwardSpeed);
+    const double Response=FMath::Max(.24f,Dt);
+    double Gear=1.;
+    if(Tune.ReverseSpeed>0.) for(const auto* Hunter:{&Player,&Rival}) {
+        if(!Hunter->Body||Hunter->Mass<Tune.PanelMass||!Hunter->Body->IsCollisionEnabled()) continue;
+        const V Offset=Hunter->Pos()-P;
+        const double Radius=Hunter->Radius();
+        if((Offset|F)<=0.||FMath::Abs(Offset|T)>Axle.Y+Radius||
+           Offset.SizeSquared()>FMath::Square(Radius*Tune.GiantNotice)) continue;
+        const auto Line=WitnessBarrier(P+Up*Axle.Z,Hunter->Pos(),0.,Hull);
+        if(Line.bBlockingHit&&Line.GetComponent()!=Hunter->Body) continue;
+        if(ForwardSpeed>Brake*Dt) return Pedal(-Brake,true);
+        F=-F;
+        Gear=-1.;
+        break;
+    }
+    const double Pace=FMath::Max(0.,ForwardSpeed*Gear);
     double Range=365+Pace*Pace/(2*Brake);
     V Nose=P+F*(Axle.X+2);
-    double Desired=(Axle.X>364?590:827)*(1.-Car.Crush)*Tune.TrafficSpeed;
+    double Desired=(Gear<0.?Tune.ReverseSpeed:Axle.X>364?590:827)*(1.-Car.Crush)*Tune.TrafficSpeed;
     // Keep the high sightline and cover the grille down to the
     // front axle at full compression. The tyre leaves room below
     // the lower cap for the road, even under braking.
@@ -374,10 +392,9 @@ double FStreet::Throttle(Skin* Hull,const FCoachwork& Car,float Dt,double FloodS
     double ToStop=FMath::GridSnap(Nose|F,CityBlockCm)-(Nose|F)-1020;
     if(FMath::Abs(F.Y)>.91&&ToStop>=0&&ToStop<Range) Desired=FMath::Min(Desired,FMath::Sqrt(2*Brake*ToStop));
     if(!Trace(Nose+F*Range+Up*222,Nose+F*Range-Up*260,0,Hull).bBlockingHit) Desired=0;
-    // Look ahead with forward pace only. A held brake also arrests rollback.
-    const double Response=FMath::Max(.24f,Dt);
     if(Desired==0.) return Pedal(FMath::Clamp(-ForwardSpeed/Response,-Brake,Brake),true);
-    return Pedal(FMath::Clamp((Desired-Pace)/Response,-Brake,Grip*Tune.Acceleration));
+    const double Demand=FMath::Clamp((Desired-Pace)/Response,-Brake,Grip*Tune.Acceleration);
+    return Pedal(Gear*Demand,Demand<0.);
 }
 
 void FStreet::Traffic(float Dt)

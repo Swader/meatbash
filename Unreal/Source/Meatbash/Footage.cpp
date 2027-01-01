@@ -121,6 +121,7 @@ static void AuditWheels(FStreet& Street,const FProcMeshSection& Section,const FT
 // Compare the final mesh with each individual collision shape, including
 // the bars of a composite fire escape and the exact instance of a sill.
 // An ordinary closest-point query reports zero everywhere inside a solid.
+static constexpr int AuditBlockSize=48;
 static void AuditSection(FStreet& Street,Skin* Surface,const TCHAR* Label,int Layer)
 {
     const auto* Section=Surface->GetProcMeshSection(Layer);
@@ -134,6 +135,16 @@ static void AuditSection(FStreet& Street,Skin* Surface,const TCHAR* Label,int La
     Query.AddIgnoredComponent(Street.Player.Body);
     if(!Street.World->OverlapMultiByChannel(Surfaces,Box.GetCenter(),FQuat::Identity,ECC_Visibility,
         FCollisionShape::MakeBox(Box.GetExtent()+V(.2)),Query)) return;
+    // Keep the original iteration order, ties and per-triangle tests.
+    // In a street full of debris most hulls only reach a small patch.
+    // Bound blocks once in section space. Include every corner in a
+    // face block, even when its own vertex block lies outside the hull.
+    const auto& Indices=Section->ProcIndexBuffer;
+    TArray<FBox> Points,Faces;
+    Points.Init(FBox(ForceInit),FMath::DivideAndRoundUp(Vertices.Num(),AuditBlockSize));
+    Faces.Init(FBox(ForceInit),FMath::DivideAndRoundUp(Indices.Num()/3,AuditBlockSize));
+    for(int i=0;i<Vertices.Num();++i) Points[i/AuditBlockSize]+=Vertices[i].Position;
+    for(int i=0;i<Indices.Num();++i) Faces[i/(3*AuditBlockSize)]+=Vertices[Indices[i]].Position;
     for(const auto& Hit:Surfaces) {
         auto* Object=Hit.GetComponent();
         if(!Object||!Hit.bBlockingHit||!Object->IsPhysicsCollisionEnabled()) continue;
@@ -146,34 +157,40 @@ static void AuditSection(FStreet& Street,Skin* Surface,const TCHAR* Label,int La
         double Depth=.25;
         V Centre=V::ZeroVector,DeepPoint=V::ZeroVector;
         int Face=INDEX_NONE;
-        TArray<V> LocalPoints;
         VisitContactHulls(*Rigid,[&](const auto& Hull,const FTransform& BodyFrame,const FBox& Solid) {
             const FTransform Local=SkinFrame.GetRelativeTransform(BodyFrame);
             if(!Section->SectionLocalBox.TransformBy(Local).Intersect(Solid)) return;
             Centre=BodyFrame.GetLocation();
-            LocalPoints.Reset(Vertices.Num());
-            for(int i=0;i<Vertices.Num();++i) {
+            auto Nearby=[&](const TArray<FBox>& Bounds,int Length,auto&& Visit) {
+                for(int k=0;k<Bounds.Num();++k) {
+                    if(!Bounds[k].TransformBy(Local).Intersect(Solid)) continue;
+                    const int Last=FMath::Min(Length,(k+1)*AuditBlockSize);
+                    for(int i=k*AuditBlockSize;i<Last;++i) Visit(i);
+                }
+            };
+            Nearby(Points,Vertices.Num(),[&](int i) {
                 const V P=Local.TransformPosition(Vertices[i].Position);
-                LocalPoints.Add(P);
-                if(!Solid.IsInside(P)) continue;
+                if(!Solid.IsInside(P)) return;
                 Chaos::FVec3 Normal;
                 const double Gap=Hull.PhiWithNormal(P,Normal);
                 if(Gap<-.25) {++Count;++InsideVertices;}
                 if(-Gap>Depth) {Worst=i;Depth=-Gap;Face=INDEX_NONE;DeepPoint=BodyFrame.TransformPosition(P);}
-            }
-            const auto& Indices=Section->ProcIndexBuffer;
-            for(int j=0;j<Indices.Num();j+=3) {
-                const V A=LocalPoints[Indices[j]],B=LocalPoints[Indices[j+1]],C=LocalPoints[Indices[j+2]];
-                if(!Solid.Intersect(FBox(A.ComponentMin(B).ComponentMin(C),A.ComponentMax(B).ComponentMax(C)))) continue;
+            });
+            Nearby(Faces,Indices.Num()/3,[&](int Triangle) {
+                const int j=Triangle*3;
+                const V A=Local.TransformPosition(Vertices[Indices[j]].Position);
+                const V B=Local.TransformPosition(Vertices[Indices[j+1]].Position);
+                const V C=Local.TransformPosition(Vertices[Indices[j+2]].Position);
+                if(!Solid.Intersect(FBox(A.ComponentMin(B).ComponentMin(C),A.ComponentMax(B).ComponentMax(C)))) return;
                 V P=V::ZeroVector;
                 const double Inside=ProbeTriangle(Hull,A,B,C,P);
-                if(Inside<=.25) continue;
+                if(Inside<=.25) return;
                 ++Count;
                 if(Inside>Depth) {
                     Worst=Indices[j];Face=j/3;Depth=Inside;
                     DeepPoint=BodyFrame.TransformPosition(P);
                 }
-            }
+            });
         });
         if(Worst<0) continue;
         if(Surface==Street.Player.Hide&&Layer==0) {

@@ -518,6 +518,7 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
         // tearing impulse by the maximum approach used for contact work.
         const double Crush=Shelf?Tune.CaseCrush*20000./(MaxApproach*FMath::Max(.01,double(Part->ContactMass))):DBL_MAX;
         const double CaseLimit=Shelf&&!Shelf->Items.IsEmpty()?FMath::Min(Crush,double(Tune.ShelfShock)):Crush;
+        const bool Panel=Rubble&&Part->HasWindows();
         const bool Fabric=Rubble&&Part->FabricCanopy();
         const bool Jointed=Rubble&&!BrickJoints.IsEmpty()&&BrickJoints.Contains(Self);
         // The frame has already received the rigid response. Keep each
@@ -584,7 +585,9 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
         }
         for(const auto& Pair:Pairs) {
             double Size=Pair.Impulse.SizeSquared();
-            if(!Launched&&Size<Minimum) {if(Stress) Cost.SmallCalls++;continue;}
+            // The impulse that topples a walker can be far below
+            // the minimum needed to crack a multi-tonne surround.
+            if(!Launched&&Size<Minimum&&!Panel) {if(Stress) Cost.SmallCalls++;continue;}
             // A 5 kg pane can shatter below 25 N s. Its own arrest
             // and closing speed bound fracture, just as on a throw.
             if(!Launched&&!Fabric&&!LooseGlass&&!Jointed&&Size<=2500.*2500.) continue;
@@ -625,8 +628,9 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
                 (Other&&Other->Kind==FPart::Prop&&Other->Finish==TEXT("register"))||
                 (Part&&(Rubble||Part->Kind==FPart::FallingSpan)&&Part->HasWindows());
             const bool DeckLanding=SpanImpact&&Part->Deck();
-            const bool Walker=(SpanImpact||Vehicle||Core)&&Victim->IsA<UCapsuleComponent>()&&!Victim->IsSimulatingPhysics()&&
+            const bool Walker=(SpanImpact||Vehicle||Core||Panel)&&Victim->IsA<UCapsuleComponent>()&&!Victim->IsSimulatingPhysics()&&
                 Crowd.ContainsByPredicate([Victim](const FPedestrian& P){return P.Body==Victim&&!P.Down&&!P.Escaped;});
+            if(!Launched&&Size<Minimum&&!Walker) {if(Stress) Cost.SmallCalls++;continue;}
             if(Leverage||Supported||SpanImpact||Walker) {
                 // In a corner strike the centre of mass can keep moving
                 // while the rim stops against another slab or a fixed wall.
@@ -664,7 +668,7 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
                 const V Relative=PriorMotion+RimVelocity(Entry.Key,Self,Part,Pair.Reverse?Prior2:Prior1,Spin)
                     -RimVelocity(Pair.Against,Victim,Other,Pair.Reverse?Prior1:Prior2,OtherSpin);
                 const double Closing=FMath::Max(0.,-(Relative|Normal));
-                if((Vehicle||Core)&&Walker) {
+                if((Vehicle||Core||Panel)&&Walker) {
                     // The handoff subtracts the actual walk step once.
                     const V Incoming=(Pair.Reverse?Prior2:Prior1)+(Spin^(V(Point.Location)-Self->GetCenterOfMass()));
                     Approach=FMath::Clamp(-(Incoming|Normal),0.,MaxApproach);
@@ -690,7 +694,7 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
             // below the generic debris notification floor. Resting
             // weight and separating contacts spend no seam work.
             if(Fabric&&!Launched&&Size<=2500.*2500.&&.00005*FMath::Abs(Impulse|Normal)*Approach<=Tune.CanvasTear) continue;
-            if(Flexible&&!Launched) {
+            if(Flexible&&!Launched&&!Walker) {
                 const double Stop=Impulse.Size()/FMath::Max(LooseGlass?.08:1.,double(Part->ContactMass));
                 if(Stop<FMath::Min(Threshold,295.)&&FPart::ImpactWorkSpeed(Stop,Approach)<Part->Endurance()) continue;
             }

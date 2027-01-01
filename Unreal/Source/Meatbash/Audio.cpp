@@ -39,6 +39,16 @@ void FStreet::Sound(const FString& Name,V P,float Volume)
     UGameplayStatics::PlaySoundAtLocation(World,Foley(Name),P,.69f*Volume,FoleyNoise.FRandRange(.88,1.08),0,Acoustics());
 }
 
+void FStreet::BreakSound(V At,float Gain)
+{
+    if(!World->GetAudioDeviceRaw()||Gain<=0.f) return;
+    UGameplayStatics::PlaySoundAtLocation(World,Foley(TEXT("land1")),At,Gain,.52f,0.f,Acoustics());
+    UGameplayStatics::PlaySoundAtLocation(World,Foley(TEXT("crash1")),At,Gain*.49f,.65f,0.f,Acoustics());
+    TailSource=At;
+    TailAt=Time+.17f;
+    TailGain=Gain;
+}
+
 void FStreet::Footfall(V Where,UPrimitiveComponent* Floor,bool Human,float Weight)
 {
     if(!Floor||V::DistSquared(Camera,Where)>2350.*2350.) return;

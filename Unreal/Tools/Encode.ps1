@@ -28,7 +28,7 @@ $events=@{
     Collapse=@('Gravity released','Loss of bearing','Span fractured','Traffic signal disconnected',
                'Player squeezing under debris','Player mantle recovered full radius','Free stride [0-9.]+ cm','Market escape on foot')
 }
-$duration=if($crossing){17}elseif($Mode -in 'Controls','Film','Counter','Arrival','Cover','Breach'){12}elseif($Mode -eq 'Forms'){17}elseif($Mode -eq 'Raid'){28}elseif($Mode -eq 'Collapse'){32}else{9}
+$duration=if($crossing){17}elseif($Mode -in 'Controls','Film','Counter','Arrival','Cover','Breach'){12}elseif($Mode -eq 'Forms'){17}elseif($Mode -eq 'Raid'){28}elseif($Mode -eq 'Collapse'){32}elseif($Mode -eq 'Masonry'){20}elseif($Mode -eq 'Titan'){48}else{9}
 if ($Mode -eq 'Cover') {
     node "$PSScriptRoot/CheckStride.mjs" --cover --check $Log
     if ($LASTEXITCODE) {throw 'Cover failed the paw volume or camera movement check. See the first reported frame above.'}

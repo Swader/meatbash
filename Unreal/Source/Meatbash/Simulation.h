@@ -1168,7 +1168,7 @@ struct FPart
         return Finish==TEXT("brick")||Finish.StartsWith(TEXT("loft"))||Finish.StartsWith(TEXT("factory"))
             ?ESpall::Brick:ESpall::Concrete;
     }
-    TArray<FPart> SplitBays(const FStreetTuning& Settings,V Tip=V::ZeroVector,TArray<FPart>* LostPanes=nullptr,TConstArrayView<V> Bearings={},TArray<V>* OpenBeds=nullptr) const;
+    TArray<FPart> SplitBays(const FStreetTuning& Settings,V Tip=V::ZeroVector,TArray<FPart>* LostPanes=nullptr,TConstArrayView<V> Bearings={},TArray<V>* OpenBeds=nullptr,bool SingleBay=false) const;
     TArray<FPart> WindowFrame(TArray<FPart>* Panes=nullptr) const;
     static FLinearColor RailPixels(const FString& Elevation);
     void OpenSash(V At,double Reach,TArray<FPart>& InFrame);
@@ -1226,6 +1226,19 @@ struct FFragmentMass {
     V Transform(const Rot& Angle,V World,bool Inverse) const;
 };
 struct FReleaseArm { int Head,Count; FFragmentMass Mass; };
+// The steel is one welded frame. Static instances and the loose
+// compound use the same local centres, dimensions and open spaces.
+struct FBalustrade {
+    static V Extent() {return V(6.,209.,100.);}
+    static V Crown() {return Up*47.;}
+    template<class Emit> static void Bars(V Centre,Rot Angle,Emit Add) {
+        const V Tangent=Angle.RotateVector(V::RightVector);
+        for(int Picket=-4;Picket<=4;++Picket)
+            Add(Centre+Tangent*(Picket*24)-Up*3.,V(4,4,94));
+        Add(Centre+Crown(),V(6,209,6));
+    }
+};
+
 struct FSite
 {
     V Center,Size;
@@ -1234,6 +1247,7 @@ struct FSite
     TArray<TPair<Batch*,int32>> Instances;
     TArray<int32> FittingSlots;
     TArray<int32> WindowRails;
+    TArray<FIntPoint> Balconies; // concrete deck slot, last steel slot
     int32 WindowRailSlot(const Batch* Trim,int32 Item) const {
         // Balconies, door plates and lighting share the iron instance pool.
         for(int32 Slot:WindowRails)
@@ -1409,7 +1423,11 @@ struct FStreet
         // Keep the pursuit through the second turn at street pace.
         if(RaidRun) return 28;
         if(Demolition) return 32;
-        return TitanRun||WreckRun||SidewalkRun||MasonryRun||WingsRun||SurgeRun||FinalRun||FloodRun?9:12;
+        if(MasonryRun) return 20;
+        // Stay at the junction long enough to see through the front
+        // and judge the dust fifteen seconds after the last blow.
+        if(TitanRun&&FollowPedestrian()<0) return 48;
+        return TitanRun||WreckRun||SidewalkRun||WingsRun||SurgeRun||FinalRun||FloodRun?9:12;
     }
     int32 ReviewRate() const {
         // The 24 Hz controller recording can also be played against
@@ -1670,6 +1688,7 @@ struct FStreet
         }
     } Counter;
     bool CounterRun=false,WreckRun=false,TitanRun=false;
+    double DistrictTurn=0.;
     // The contact queue is consumed before CalcCamera. Keep only the
     // contact site and a weak receiver identity for the review rays.
     struct FShoulderSight {
@@ -1684,6 +1703,20 @@ struct FStreet
     void EndCounter();
     bool CounterImpact(const FContact& Contact,float Dt,float& ApproachTime);
     void ImpactPause(float Seconds,float Rate=.34f);
+    struct FBreakPulse {
+        V At=V::ZeroVector,Out=V::ZeroVector;
+        double Kg=0.,Work=0.;
+        bool Stone=false;
+    };
+    double LooseMassTotal=0.;
+    FBreakPulse PeakBreak;
+    float FailureBeat=0.f,NextBreak=0.f,NextFailure=0.f,TailAt=-1.f,TailGain=0.f;
+    V TailSource=V::ZeroVector;
+    TMap<Mat*,Mat*> Chalk;
+    TArray<TWeakObjectPtr<UPrimitiveComponent>> FreshStone;
+    void RecordBreak(V At,V Out,double Kg,double Work,bool Stone);
+    void FeelBreak();
+    void BreakSound(V At,float Gain);
     V CounterWrist() const;
     float Loan=0,ScoutDelay=1.5f,ScoutAge=0;
     void LaunchScout(V Start,float Mass);
@@ -2170,6 +2203,7 @@ struct FStreet
         // Only a new puff from a loaded surface waits for a solve.
         TWeakObjectPtr<UPrimitiveComponent> LiftFace=nullptr;
         V LiftPoint=V::ZeroVector;
+        V Draft=V::ZeroVector;
         // Fresh fracture powder plus loose fines lifted by the pressure front.
         static double SourceLoad(double Power) {return 1.+8.*Power;}
     };
@@ -2570,9 +2604,10 @@ struct FStreet
     bool LoadCanopy(UPrimitiveComponent* Object,V Foot,double Force);
     bool ResolveTrim(FHitResult& Hit);
     bool ResolveBay(FHitResult& Hit,float PadRadius);
+    struct FFacadeLoad {double Work,Impulse; TArray<FPart> Torn;};
     struct FPanePulse {V Impulse; double Joules,Radius;};
     void Impact(const FHitResult& Hit,V Velocity,float Force,double StrikerKg=100.,UPrimitiveComponent* Striker=nullptr,
-        const FPanePulse* Pulse=nullptr,const V* CastingContact=nullptr);
+        const FPanePulse* Pulse=nullptr,const V* CastingContact=nullptr,FFacadeLoad* Load=nullptr);
     void BuildFrame(int Index,int Storeys,double Rise);
     static void SetDebrisDrag(UPrimitiveComponent* Body,const FPart& Piece);
     void ReleaseMember(UPrimitiveComponent* Member,FPart& Piece);

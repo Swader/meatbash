@@ -1241,7 +1241,9 @@ TArray<FPart> FPart::PunchBrick(V Hit,double Radius,FRandomStream& Noise) const
 // at the two ends of the overlap, leaving the contact solid unchanged.
 bool FPart::ExposeCut(const FPart& Piece)
 {
-    if(Kind!=Wall||(Facing.IsEmpty()&&(!CastWall()||Finish!=Piece.Finish))||Facing!=Piece.Facing||Site!=Piece.Site||
+    // A top-storey bay still carries the original facade in Finish.
+    // Only the jambs of a resolved opening put that scan in Facing.
+    if(Kind!=Wall||(Facing.IsEmpty()&&((!CastWall()&&!HasWindows())||Finish!=Piece.Finish))||Facing!=Piece.Facing||Site!=Piece.Site||
        !Angle.Equals(Piece.Angle,.001)||FMath::Abs(Size.X-Piece.Size.X)>.01) return false;
     const bool Inherit=Piece.Kind==Wall;
     if(Inherit&&Piece.TornEdges.IsEmpty()) return false;
@@ -1308,7 +1310,7 @@ static void KeepCell(const FPart& Parent,TArray<Point> Cell,TArray<FPart>& Piece
 // A standing storey resolves the struck bay at mortar joints.
 // When its bearings fail the crack can run through the thinner web
 // above and below an opening. Both sides inherit the same cut plane.
-TArray<FPart> FPart::SplitBays(const FStreetTuning& Settings,V Tip,TArray<FPart>* LostPanes,TConstArrayView<V> Bearings,TArray<V>* OpenBeds) const
+TArray<FPart> FPart::SplitBays(const FStreetTuning& Settings,V Tip,TArray<FPart>* LostPanes,TConstArrayView<V> Bearings,TArray<V>* OpenBeds,bool SingleBay) const
 {
     if((Kind!=Wall&&Kind!=Hanging)||!HasWindows()||UV.R<.999f) return {};
     const int Bays=Finish.StartsWith(TEXT("factory"))?5:6;
@@ -1370,7 +1372,7 @@ TArray<FPart> FPart::SplitBays(const FStreetTuning& Settings,V Tip,TArray<FPart>
     }
     for(int First=0;First<2*Bays;) {
         // Count half bays. Odd stations intersect an opening.
-        int Next=First+(First==4*Short?2:4);
+        int Next=First+(SingleBay||First==4*Short?2:4);
         if(Falling) {
             Next=First?First+2:1;
             if(Next/2==Seat||Next/2==Arch) Next+=2;

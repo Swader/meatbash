@@ -156,9 +156,17 @@ export function collect(base,config,now=Date.now()){
           if(mode==='Controls'&&flags.includes('-streetcrossing'))seconds=17
           variant=flags.filter(a=>a!=='-streetlimbsweep').sort().join(' ')
         }finally{fs.closeSync(fd)}
-        const movie=completedTake(p,seconds)
+        // Keep the original shoulder recording separate from the district run.
+        let movie=completedTake(p,seconds)
+        if(!movie&&['Titan','Masonry'].includes(mode)){
+          for(const duration of mode==='Titan'?[34,48]:[20]){
+            seconds=duration
+            movie=completedTake(p,seconds)
+            if(movie)break
+          }
+        }
         if(!movie)continue
-        const label=kind+'/'+route+'/'+file+'/'+variant
+        const label=kind+'/'+route+'/'+file+'/'+seconds+'/'+variant
         const count=1+(slots.get(label)??0)
         slots.set(label,count)
         if(count<=limit)continue

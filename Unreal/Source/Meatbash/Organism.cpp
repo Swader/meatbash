@@ -11370,7 +11370,13 @@ void FStreet::Attack(FCreature& G,FCreature& Target,float Dt)
         if(Graze.bBlockingHit&&(!Graze.bStartPenetrating||Before==FCreature::SwingDuration))
             SkimShard(G,Graze,Radius,(460.+G.Power*1050.)*Tune.Strike);
         // The contacted material determines both recoil and release.
-        if(H.bBlockingHit&&!ResolveBay(H,Radius)) return;
+        // Keep a broad contact on the storey until Impact has its
+        // normal work. A point-sized sweep resolves the sash first.
+        if(H.bBlockingHit) {
+            const auto* Sheet=Parts.Find(H.GetComponent());
+            const bool Broad=G.StrikingMass()*G.WeightScale>=Tune.PanelMass&&Sheet&&Sheet->HasWindows();
+            if(!Broad&&!ResolveBay(H,Radius)) return;
+        }
         const bool Chassis=H.bBlockingHit&&H.GetComponent()!=Held&&Coachwork.Contains(H.GetComponent());
         V PanelSpeed=V::ZeroVector;
         if(Chassis) {
@@ -11481,7 +11487,8 @@ void FStreet::FinishStroke(FCreature& G,FCreature& Target,float& ApproachTime)
         if(H.IsValidBlockingHit()&&Face&&!Face->IsSimulatingPhysics()&&
            Face->GetComponentVelocity().IsNearlyZero()&&
            (Travel|H.ImpactNormal)<0.&&(G.Strike|H.ImpactNormal)<0.&&
-           (Fixed?ResolveBay(H,Arc.Radius):ResolveTrim(H))) {
+           (Fixed?((Backing&&Backing->HasWindows()&&G.StrikingMass()*G.WeightScale>=Tune.PanelMass)||
+                   ResolveBay(H,Arc.Radius)):ResolveTrim(H))) {
             // A sweep fraction measures distance. The wrist follows
             // ExtensionAt while the core translates through this step.
             // Both advance into this plane, so the crossing is unique.
@@ -11732,7 +11739,10 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
         const TCHAR* BuriedFace=&G==&Player&&BurialClip>0.&&G.Squeeze>.05f&&
             LooseFace&&Wall&&Wall->Kind==FPart::Loose&&(Wall->Masonry()||Displays.Contains(Face))?
             StreetLens::PartLabel(*Wall):nullptr;
-        double Effort=(.22+.92*G.Power+Momentum*.00044)*Tune.Strike;
+        // Scale the work ceiling of a powered stroke at its source.
+        // Transfer below still limits the result to the paid normal work.
+        double Effort=(.22+.92*G.Power+Momentum*.00044)*Tune.Strike*
+            FMath::Max(1.,double(G.PhysicalMass())/Tune.PanelMass);
         // Transfer already contains only the normal stroke. Charge the
         // bearing the same fraction of work that reached the steel.
         if((LooseBeam||(Wall&&Wall->GroundGirder()))&&Transfer.SizeSquared()<Kick.SizeSquared())

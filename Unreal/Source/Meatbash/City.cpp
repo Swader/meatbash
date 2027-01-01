@@ -279,11 +279,12 @@ void FStreet::BuildCity()
                         Member(CementTrim,Base,V(33,Bays==5?263:187,13),R);
                         const bool Balcony=(B.Top.StartsWith(TEXT("limestone"))&&l%3==1)||Dressing.FRand()<.087f;
                         if(Balcony&&!(Shop&&!Side&&bay>=Bays-2)) {
+                            const int DeckSlot=B.Instances.Num();
                             Member(CementTrim,Base+N*61,V(136,210,14),R);
-                            auto* Rail=Soffit;
-                            for(int picket=-4;picket<=4;++picket)
-                                Member(Rail,Base+N*121+T*(picket*24)+Up*53,V(4,4,102),R);
-                            Member(Rail,Base+N*121+Up*104,V(6,209,6),R);
+                            FBalustrade::Bars(Base+N*121+Up*57.,R,[&](V At,V Size) {
+                                Member(Soffit,At,Size,R);
+                            });
+                            B.Balconies.Emplace(DeckSlot,B.Instances.Num()-1);
                         }
                     }
                 }
@@ -512,8 +513,10 @@ void FStreet::BuildCity()
     Vehicle(TEXT("cab"),V(1120,-470,0),V(446,186,149),0);
     Vehicle(TEXT("van"),V(-1640,470,0),V(521,207,242),180);
     Vehicle(TEXT("coach"),V(3390,351,0),V(1100,245,323),180);
-    Vehicle(TEXT("cab"),V(480,1730,0),V(446,186,149),90);
-    Vehicle(TEXT("van"),V(-486,-2030,0),V(521,207,242),-90);
+    // A westbound cab meets the crossing on green while the van
+    // approaches from the side street and brakes at the light.
+    Vehicle(TEXT("cab"),V(2.*CityBlockCm+1120.,351,0),V(446,186,149),180);
+    Vehicle(TEXT("van"),V(CityBlockCm+486,-2030,0),V(521,207,242),90);
 }
 
 // The three lit trays share one area light on each elevation. Keep

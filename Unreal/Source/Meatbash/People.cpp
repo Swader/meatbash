@@ -1516,7 +1516,11 @@ FStreet::ESighting FStreet::WitnessSight(int WalkerId,V At,V Seen,float Dt) cons
         const double AlarmAt=NoticeAt+Delay*(.42+.00055*Range);
         Watching=StageTime<AlarmAt&&Player.Charge<.36&&Range<1370;
     }
-    if(!Watching&&(Dt<=0.||Range>=1320)) return ESighting::None;
+    double Reach=1320.;
+    for(const auto* Hunter:{&Player,&Rival})
+        if(Hunter->Body&&Hunter->Mass>=Tune.PanelMass&&Seen.Equals(Hunter->Pos()))
+            Reach=FMath::Max(Reach,double(Hunter->Radius()*Tune.GiantNotice));
+    if(!Watching&&(Dt<=0.||Range>=Reach)) return ESighting::None;
     const auto Sight=WitnessBarrier(At+Up*FPedestrian::SightHeight,Seen,0,Walker.Body);
     if(Sight.bBlockingHit&&Sight.GetComponent()!=Player.Body&&Sight.GetComponent()!=Rival.Body)
         return ESighting::None;
@@ -1594,6 +1598,17 @@ void FStreet::People(float Dt)
                 Rot Turn(0,(k/5)*90,0);
                 H.Last=Mid+Turn.RotateVector(V(911+(k%5)*562,692,102));
                 H.Heading=Turn.Vector();
+                // The two groups bound for the crossing use opposite
+                // walks. Keep the same crowd indices and saved outfits.
+                if(k%5==2) {
+                    const int Pair=k/5;
+                    const double Side=i>=34?1.:-1.;
+                    const double Stop=Pair<2?-911.:911.;
+                    const double Gap=(Pair%2)*203.;
+                    H.Last=V(CityBlockCm+FMath::Sign(Stop)*(FMath::Abs(Stop)+Gap),
+                        Side*(Pair%2?642.:692.),102.);
+                    H.Heading=V(-FMath::Sign(Stop),0.,0.);
+                }
             }
             if(Breach&&i==0) {H.Last=V(1740,595,102);H.Heading=-V::ForwardVector;}
             H.Body->SetWorldLocation(H.Last); Solid(H.Body,false);

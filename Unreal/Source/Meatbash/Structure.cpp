@@ -123,7 +123,13 @@ bool FSite::RetireTrim(Batch* Concrete,Batch* Lenses,int32 Slot)
     if(Slot<RoofEnd||!Instances.IsValidIndex(Slot)||RetiredTrim.Contains(Slot)) return false;
     auto* Pool=Instances[Slot].Key;
     const bool Lens=Slot==StockLensSlot[0]||Slot==StockLensSlot[1];
-    if(!Pool||(Lens?(!StockLight||Pool!=Lenses):Pool!=Concrete&&!DoorFitting(Slot)&&!WindowRails.Contains(Slot))) return false;
+    // Store just the crown in the existing retirement list. Its
+    // pickets are welded to it and must disappear on reload as well.
+    const auto* Rail=Balconies.FindByPredicate([Slot](FIntPoint Pair){return Pair.Y==Slot;});
+    if(!Pool||(Lens?(!StockLight||Pool!=Lenses):Pool!=Concrete&&!DoorFitting(Slot)&&!WindowRails.Contains(Slot)&&!Rail)) return false;
+    if(Rail) for(int i=Rail->X+1;i<Slot;++i)
+        if(Instances[i].Key!=Pool||!Pool->UpdateInstanceTransform(Instances[i].Value,
+            FTransform(FQuat::Identity,Center,V::ZeroVector),true,false,true)) return false;
     if(!Pool->UpdateInstanceTransform(Instances[Slot].Value,
         FTransform(FQuat::Identity,Center,V::ZeroVector),true,true,true)) return false;
     if(Lens) {

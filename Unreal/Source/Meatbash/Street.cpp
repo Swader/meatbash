@@ -17,6 +17,10 @@
 #include "UnrealClient.h"
 #include "RenderTimer.h"
 #include "DynamicRHI.h"
+#include "RHIGPUReadback.h"
+#include "Async/ParallelFor.h"
+#include "ImageUtils.h"
+#include "Misc/FileHelper.h"
 #include "LocalVertexFactory.h"
 #include "PSOPrecache.h"
 #include "PhysicsEngine/PhysicsSettings.h"
@@ -106,7 +110,7 @@ void AStreetPawn::BeginPlay()
     // A recorded fight can use the normal mouse camera. The two
     // views share the same inputs, impact checks and save isolation.
     const bool FreeCamera=(S.Breach||S.CoverRun||S.Demolition||S.CounterRun||S.MasonryRun)&&FParse::Param(FCommandLine::Get(),TEXT("StreetOrbit"));
-    S.Directed=S.Demo||(S.Review&&!S.TitanRun&&!FreeCamera)||S.ProfileRun||S.Trial;
+    S.Directed=S.Demo||(S.Review&&!S.TitanRun&&!FreeCamera)||(S.ProfileRun&&!S.TitanRun)||S.Trial;
     S.ReadOnly=S.Directed||S.Review||S.ControlRun;
     auto* Mode=GetWorld()->GetAuthGameMode();
     S.MenuTest=FParse::Param(FCommandLine::Get(),TEXT("StreetMenu"));
@@ -189,7 +193,10 @@ void AStreetPawn::BeginPlay()
         // west arm crushed its lamp and injured the player at rest.
         Start=V(0.,0.,S.Player.FreeRadius()+23.);
         S.View.Pitch=-12.f;
-        S.Hour=16.48f;
+        // Start after the storm. The wet road dries through the same
+        // evaporation and grip model used when the rain stops in play.
+        S.Hour=S.Tune.TitanHour;
+        S.Rainfall=0;
     }
     S.Spawn(S.Player,Start,S.PlaySlot==5?2:0);
     const bool Exposed=S.FinalRun||S.RaidRun;
@@ -280,6 +287,7 @@ void AStreetPawn::EndPlay(const EEndPlayReason::Type Reason)
 {
     FCoreDelegates::ApplicationWillDeactivateDelegate.RemoveAll(this);
     FCoreDelegates::OnEndFrame.RemoveAll(this);
+    UGameViewportClient::OnViewportRendered().RemoveAll(this);
     if(Street&&Street->Dirty&&!Street->Switching) Street->Save();
     if(Street) {
         Street->StopContacts();
@@ -480,6 +488,151 @@ void FStreet::FaceMovement(const FInputFrame& I,V Forward,V ToOpponent,float Dt)
     }
 }
 
+static void SampleFrame(FStreet& Street,double Now)
+{
+    Street.Timings.Add((Now-Street.LastFrameTime)*1000);
+    const double ToMs=1000*FPlatformTime::GetSecondsPerCycle();
+    Street.Costs.Emplace(GGameThreadTime*ToMs,GRenderThreadTime*ToMs,RHIGetGPUFrameCycles()*ToMs);
+}
+
+static void ReportFrames(const FStreet& Street,const TCHAR* Name,int First,int Count)
+{
+    const auto& Costs=Street.Costs;
+    const auto& Timings=Street.Timings;
+    const int Frame=Street.Frame;
+    double Total=0;
+    int Slowest=First;
+    V Mean=V::ZeroVector;
+    TArray<double> Values;
+    for(int i=First;i<First+Count;i++) {
+        Total+=Timings[i];
+        if(Timings[i]>Timings[Slowest]) Slowest=i;
+        Mean+=Costs[i];
+        Values.Add(Timings[i]);
+    }
+    Values.Sort();
+    Mean/=Count;
+    UE_LOG(LogTemp,Display,TEXT("Street %s %d frames %.2f fps, median %.2f ms, p95 %.2f ms, p99 %.2f ms, worst %.2f ms. Mean game %.2f render %.2f GPU %.2f ms"),
+        Name,Count,Count*1000./Total,Values[Count/2],Values[FMath::CeilToInt(Count*.95)-1],
+        Values[FMath::CeilToInt(Count*.99)-1],Values.Last(),Mean.X,Mean.Y,Mean.Z);
+    const V Slow=Costs[Slowest];
+    UE_LOG(LogTemp,Display,TEXT("Slowest %s interval ended at frame %d. Wall %.2f game %.2f render %.2f GPU %.2f ms"),
+        Name,Frame-Timings.Num()+Slowest+1,Timings[Slowest],Slow.X,Slow.Y,Slow.Z);
+}
+
+// A screenshot waits for the entire GPU and compresses a PNG inside
+// the game tick. Copy the completed HUD and scene before presentation,
+// read back a few frames later, and compress only once the take ends.
+struct FStreetTake
+{
+    static constexpr int Depth=4;
+    TUniquePtr<FRHIGPUTextureReadback> Ring[Depth];
+    TArray<TArray<FColor>> Pictures;
+    FIntPoint Size{};
+    EPixelFormat Format=PF_Unknown;
+    int Written=0;
+
+    void Read(int Index)
+    {
+        auto& Slot=Ring[Index%Depth];
+        int Pitch=0,Height=0;
+        const auto* Data=static_cast<const FColor*>(Slot->Lock(Pitch,&Height));
+        checkf(Data&&Height>=Size.Y&&Pitch>=Size.X,TEXT("Incomplete street frame %d"),Index+1);
+        auto& Pixels=Pictures[Index];
+        Pixels.SetNumUninitialized(Size.X*Size.Y);
+        for(int Y=0;Y<Size.Y;++Y)
+            FMemory::Memcpy(Pixels.GetData()+Y*Size.X,Data+Y*Pitch,Size.X*sizeof(FColor));
+        Slot->Unlock();
+    }
+
+    void Copy(FRHICommandListImmediate& Cmd,FRHITexture* Target,int Index)
+    {
+        if(!Written) Format=Target->GetFormat();
+        checkf(Index==Written&&Target->GetFormat()==Format&&Target->GetSizeXY()==Size&&
+            (Format==PF_B8G8R8A8||Format==PF_A2B10G10R10||Format==PF_R8G8B8A8),
+            TEXT("Unexpected street viewport frame %d, format %d"),Index+1,int(Target->GetFormat()));
+        auto& Slot=Ring[Index%Depth];
+        if(Slot) Read(Index-Depth);
+        else Slot=MakeUnique<FRHIGPUTextureReadback>(TEXT("StreetTake"));
+        Cmd.Transition(FRHITransitionInfo(Target,ERHIAccess::Unknown,ERHIAccess::CopySrc));
+        Slot->EnqueueCopy(Cmd,Target);
+        Cmd.Transition(FRHITransitionInfo(Target,ERHIAccess::CopySrc,ERHIAccess::RTV));
+        ++Written;
+    }
+
+    void Save(const FString& Folder)
+    {
+        ENQUEUE_RENDER_COMMAND(DrainStreetTake)([this](FRHICommandListImmediate&) {
+            checkf(Written==Pictures.Num(),TEXT("Incomplete recording %d/%d"),Written,Pictures.Num());
+            for(int i=FMath::Max(0,Written-Depth);i<Written;i++) Read(i);
+        });
+        FlushRenderingCommands();
+        ParallelFor(Pictures.Num(),[&](int i) {
+            auto& Pixels=Pictures[i];
+            for(auto& Pixel:Pixels) {
+                if(Format==PF_A2B10G10R10) {
+                    const uint32 C=Pixel.ToPackedARGB();
+                    Pixel=FColor::MakeRequantizeFrom1010102(C&1023,(C>>10)&1023,(C>>20)&1023,3);
+                } else {
+                    if(Format==PF_R8G8B8A8) Swap(Pixel.R,Pixel.B);
+                    Pixel.A=255;
+                }
+            }
+            TArray64<uint8> Encoded;
+            FImageUtils::PNGCompressImageArray(Size.X,Size.Y,Pixels,Encoded);
+            const FString Path=Folder/FString::Printf(TEXT("%04d.png"),i+1);
+            if(Encoded.IsEmpty()||!FFileHelper::SaveArrayToFile(Encoded,*Path))
+                UE_LOG(LogTemp,Error,TEXT("Could not write street frame %s"),*Path);
+            Pixels.Empty();
+        });
+    }
+};
+
+static void BeginTake(AStreetPawn* Owner,bool Buffered)
+{
+    TSharedPtr<FStreetTake> Take;
+    if(Buffered) {
+        FViewport* Window=Owner->GetWorld()->GetGameViewport()->Viewport;
+        IFileManager::Get().MakeDirectory(*Owner->Street->ReviewFolder(),true);
+        Take=MakeShared<FStreetTake>();
+        Take->Size=Window->GetSizeXY();
+        Take->Pictures.SetNum(Owner->Street->ReviewEnd()-49);
+        UGameViewportClient::OnViewportRendered().AddWeakLambda(Owner,[Take,Window,Owner](FViewport* Viewport) {
+            if(Viewport!=Window||!Owner->Street) return;
+            const int Index=Owner->Street->Frame-49;
+            ENQUEUE_RENDER_COMMAND(CopyStreetTake)([Take,Viewport,Index](FRHICommandListImmediate& Cmd) {
+                Take->Copy(Cmd,Viewport->GetRenderTargetTexture(),Index);
+            });
+        });
+        Owner->Street->LastFrameTime=FPlatformTime::Seconds();
+    }
+    // Complete the last physics, pose, capture and audio update before
+    // quitting. Another tick would move scenery against a stale pose.
+    FCoreDelegates::OnEndFrame.AddWeakLambda(Owner,[Take,Owner]() {
+        if(!Owner->Street||Owner->Street->Frame>=Owner->Street->ReviewEnd()) return;
+        auto& Street=*Owner->Street;
+        if(Take) {
+            const double Now=FPlatformTime::Seconds();
+            SampleFrame(Street,Now);
+            Street.LastFrameTime=Now;
+        }
+        if(Street.Frame+1!=Street.ReviewEnd()) return;
+        ++Street.Frame;
+        if(FApp::CanEverRender()) Street.RecordMix();
+        if(Take) {
+            UGameViewportClient::OnViewportRendered().RemoveAll(Owner);
+            // The added aftermath must not hide the cost of the run.
+            const int Active=34*Street.ReviewRate();
+            if(Street.TitanRun&&Street.Timings.Num()>Active)
+                ReportFrames(Street,TEXT("rampage"),0,Active);
+            ReportFrames(Street,TEXT("recording"),0,Street.Timings.Num());
+            Take->Save(Street.ReviewFolder());
+        }
+        UKismetSystemLibrary::QuitGame(Owner->GetWorld(),Cast<APlayerController>(Owner->GetController()),
+            EQuitPreference::Quit,false);
+    });
+}
+
 void FStreet::Step(APlayerController* PC,float Dt)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_Street_Step);
@@ -491,22 +644,15 @@ void FStreet::Step(APlayerController* PC,float Dt)
     }
     const double TickStart=FPlatformTime::Seconds();
     Frame++;
-    // Combine the profile flag with the tank route to sample the same
+    // Combine the profile flag with a recorded route to sample the same
     // input and physics ticks without PNG readback or recording audio.
-    const bool SurgeProfile=ProfileRun&&SurgeRun;
-    if(Recording()&&!SurgeProfile&&Frame>=49&&FApp::CanEverRender()) RecordMix();
-    if(Recording()&&!SurgeProfile&&Frame+1==ReviewEnd()) {
-        // Let this last shot complete its physics, pose, capture and
-        // audio update. Quitting on the following pre-physics tick lets
-        // Chaos move the scenery again against a stale creature pose.
-        FCoreDelegates::OnEndFrame.AddWeakLambda(Pawn,[Owner=Pawn]() {
-            if(!Owner->Street||Owner->Street->Frame+1!=Owner->Street->ReviewEnd()) return;
-            ++Owner->Street->Frame;
-            if(FApp::CanEverRender()) Owner->Street->RecordMix();
-            UKismetSystemLibrary::QuitGame(Owner->GetWorld(),Cast<APlayerController>(Owner->GetController()),
-                EQuitPreference::Quit,false);
-        });
-    }
+    const bool RouteProfile=ProfileRun&&(SurgeRun||TitanRun);
+    const bool Film=Recording()&&!RouteProfile&&FApp::CanEverRender();
+    // Editor screenshot traces are part of the editor verification.
+    const bool Buffered=Film&&!GIsEditor&&FApp::IsUnattended()&&
+        FParse::Param(FCommandLine::Get(),TEXT("RenderOffscreen"));
+    if(Recording()&&!RouteProfile&&Frame==49) BeginTake(Pawn,Buffered);
+    if(Film&&Frame>=49) RecordMix();
     Ambience(Dt);
     if(Stress&&Frame==1) {
         const auto* Options=GetDefault<UPhysicsSettings>();
@@ -527,34 +673,12 @@ void FStreet::Step(APlayerController* PC,float Dt)
     if(Stress&&Frame==360) {TRACE_END_REGION(TEXT("MarketFailure"));}
     if(ProfileRun) {
         double Now=FPlatformTime::Seconds();
-        if(Frame>(SurgeProfile?49:120)) {
-            Timings.Add((Now-LastFrameTime)*1000);
-            const double ToMs=1000*FPlatformTime::GetSecondsPerCycle();
-            Costs.Emplace(GGameThreadTime*ToMs,GRenderThreadTime*ToMs,RHIGetGPUFrameCycles()*ToMs);
-        }
+        if(Frame>(RouteProfile?49:120)) SampleFrame(*this,Now);
         LastFrameTime=Now;
-        if(Timings.Num()==(SurgeProfile?ReviewEnd()-49:Stress?240:360)) {
-            auto Report=[&](const TCHAR* Name,int First,int Count) {
-                double Total=0;
-                int Slowest=First;
-                V Mean=V::ZeroVector;
-                TArray<double> Values;
-                for(int i=First;i<First+Count;i++) {
-                    Total+=Timings[i];
-                    if(Timings[i]>Timings[Slowest]) Slowest=i;
-                    Mean+=Costs[i];
-                    Values.Add(Timings[i]);
-                }
-                Values.Sort();
-                Mean/=Count;
-                UE_LOG(LogTemp,Display,TEXT("Street %s %d frames %.2f fps, median %.2f ms, p95 %.2f ms, p99 %.2f ms, worst %.2f ms. Mean game %.2f render %.2f GPU %.2f ms"),
-                    Name,Count,Count*1000./Total,Values[Count/2],Values[FMath::CeilToInt(Count*.95)-1],
-                    Values[FMath::CeilToInt(Count*.99)-1],Values.Last(),Mean.X,Mean.Y,Mean.Z);
-                const V Slow=Costs[Slowest];
-                UE_LOG(LogTemp,Display,TEXT("Slowest %s interval ended at frame %d. Wall %.2f game %.2f render %.2f GPU %.2f ms"),
-                    Name,Frame-Timings.Num()+Slowest+1,Timings[Slowest],Slow.X,Slow.Y,Slow.Z);
-            };
-            if(SurgeProfile) {
+        if(Timings.Num()==(RouteProfile?ReviewEnd()-49:Stress?240:360)) {
+            auto Report=[&](const TCHAR* Name,int First,int Count){ReportFrames(*this,Name,First,Count);};
+            if(RouteProfile&&TitanRun) Report(TEXT("titan"),0,Timings.Num());
+            else if(RouteProfile) {
                 Report(TEXT("waterworks"),0,Timings.Num());
                 Report(TEXT("surge"),30,Timings.Num()-30);
                 Report(TEXT("breach"),30,48);
@@ -604,12 +728,12 @@ void FStreet::Step(APlayerController* PC,float Dt)
                         *Id,Group.Count,Group.Awake,Group.Slow,Group.Light,Group.Kilograms*.001);
             }
             UKismetSystemLibrary::QuitGame(World,PC,EQuitPreference::Quit,false);
-            if(SurgeProfile) return;
+            if(RouteProfile) return;
         }
     }
     // Physics is live during warm-up. Leave the engine idle while the
     // wheels support the car, so the floorpan never drops onto the road.
-    if((ProfileRun&&!SurgeProfile&&Frame<=120)||((Recording()||Demo)&&Frame<=48)) {
+    if((ProfileRun&&!RouteProfile&&Frame<=120)||((Recording()||Demo)&&Frame<=48)) {
         for(auto* Hull:Vehicles) Ride(Hull,Coachwork.FindChecked(Hull),0.,Dt);
         PresentationDt=Dt;Weather(Dt);
         return;
@@ -617,7 +741,10 @@ void FStreet::Step(APlayerController* PC,float Dt)
     Time+=Dt;
     if(HitPause>0) {
         HitPause=FMath::Max(0.f,HitPause-Dt);
-        if(HitPause<=0.f) UGameplayStatics::SetGlobalTimeDilation(World,1.f);
+        if(HitPause<=0.f) {
+            UGameplayStatics::SetGlobalTimeDilation(World,1.f);
+            if(FailureBeat>0.f) {ImpactPause(FailureBeat,.6f);FailureBeat=0.f;}
+        }
     }
     if(Frame%12==1) OpenNearbyShops();
     const double FluidStart=FPlatformTime::Seconds();
@@ -783,7 +910,19 @@ void FStreet::Step(APlayerController* PC,float Dt)
     }
     // The test player pans back toward the loaded side before
     // driving across the lane, using the ordinary orbit and boom.
-    if(TitanRun) View.Yaw=FMath::FixedTurn(View.Yaw,Time<2.6?11.:Time<4.2?-12.:Time<7.64?16.:0.,Dt*22.);
+    if(TitanRun) {
+        if(Time<4.2||FollowPedestrian()>=0) {
+            View.Yaw=FMath::FixedTurn(View.Yaw,Time<2.6?11.:Time<4.2?-12.:Time<7.64?16.:0.,Dt*22.);
+        } else {
+            const double Elapsed=Time-DistrictTurn;
+            // Keep looking through the intersection while clearing the
+            // struck face. Look back down the avenue from the far side.
+            const double Bearing=Time<6.2?18.:!DistrictTurn?0.:Elapsed<2.4?-21.:
+                Elapsed<6.2?-164.:P.X<2.*CityBlockCm-1120.?-179.:-155.;
+            View.Yaw=FMath::FixedTurn(View.Yaw,Bearing,Dt*91.);
+            View.Pitch=FMath::FInterpConstantTo(View.Pitch,Elapsed>6.2&&DistrictTurn?-10.:-19.,Dt,42.);
+        }
+    }
     const V Forward=Dir(View.Vector());
     FInputFrame I;
     if(PC->PlayerInput) I.ReadStep(*PC->PlayerInput,Forward);
@@ -796,15 +935,45 @@ void FStreet::Step(APlayerController* PC,float Dt)
     // Drive the district replay through the player's actual turn and
     // clearance code. Looking down the street leaves the legs free
     // to turn across it as they would with the movement stick.
-    if(TitanRun&&Time>.63&&Time<8.24) {
-        const double CoastingX=P.X+.26*Tune.MonsterInertia*Player.Body->GetPhysicsLinearVelocity().X;
-        // Aim for the masonry beside the projecting diner sign.
-        const double Turn=FMath::Clamp((1990.-CoastingX)/305.,-.72,.72);
-        I.Move=Time<2.6?Dir(V(1.,.34,0.)):Time<3.19?V::ForwardVector:
-            Time<4.2?Dir(V(.76,1.,0.)):Time<7.64?Dir(V(Turn,-1.,0.)):V::ForwardVector;
-        // A running jump over the steel awning. The loaded feet
-        // supply the stroke or miss it, just as in free play.
-        I.Jump=Time>=4.94&&Time-Dt<4.94;
+    if(TitanRun&&Time>.63) {
+        const V Travel=Player.Body->GetPhysicsLinearVelocity();
+        const V Coast=P+Flat(Travel)*(.26*Tune.MonsterInertia);
+        if(Time<4.2) {
+            I.Move=Time<2.6?Dir(V(1.,.34,0.)):Time<3.19?V::ForwardVector:Dir(V(.76,1.,0.));
+        } else {
+            // Drive through the outside corner, then strafe away from
+            // the cut while running forward. No reverse over the rubble.
+            if(!DistrictTurn&&Coast.X>=CityBlockCm-220.) DistrictTurn=Time;
+            const double Elapsed=Time-DistrictTurn;
+            const double Run=FMath::Clamp((2.*CityBlockCm-Coast.X)/640.,-1.,1.);
+            if(Time<6.45) {
+                I.Move=Dir(V(.66,1.,0.));
+                I.Jump=Time-Dt<4.2;
+                I.Strike=Time<5.13;
+            } else if(DistrictTurn&&Elapsed<3.85) {
+                I.Move=Dir(V(1.,Elapsed<1.46?-1.14:-.55,0.));
+                I.Jump=Elapsed>=.46&&Elapsed-Dt<.46;
+                I.Strike=Elapsed>.96&&Elapsed<1.96;
+            } else {
+                const double Target=DistrictTurn?(Elapsed<5.14?145.:0.):Time<8.?-155.:0.;
+                I.Move=V(Run,FMath::Clamp((Target-Coast.Y)/407.,-.71,.71),0.).GetClampedToMaxSize(1.);
+                I.Jump=(!DistrictTurn&&P.X>3330.&&P.X<3520.)||
+                    (DistrictTurn&&Elapsed>5.14&&Elapsed-Dt<=5.14);
+                // Follow the swing with a diagonal step into the opposite
+                // corner, then dodge back across the junction. The step
+                // needs traction and stamina like a player's Shift tap.
+                if(DistrictTurn&&Elapsed>6.2&&P.X>=2.*CityBlockCm-760.) {
+                    I.Strike=(Time>23.&&Time<24.1)||(Time>26.&&Time<27.1);
+                    if(Time>=24.7&&Time<27.3) {
+                        I.Move=Dir(V(1.,-1.,0.));
+                        I.Dodge=Time-Dt<24.7;
+                    } else if(Time>=27.3&&Time<29.1) {
+                        I.Move=Dir(V(-1.,1.,0.));
+                        I.Dodge=Time-Dt<27.3;
+                    }
+                }
+            }
+        }
     }
     FaceMovement(I,Forward,Opposing-P,Dt);
     if(ControlRun) {
@@ -902,7 +1071,7 @@ void FStreet::Step(APlayerController* PC,float Dt)
             // towards the street. Steer into the pier until release.
             if(I.Strike)
                 I.Move=((Flat(V(1710,565,0)-P)-Coast)/165.).GetClampedToMaxSize(1.);
-            else if(Time-PierLeap>1.64) I.Move=-Player.Facing*.48;
+            else if(Time-PierLeap>1.64&&Time-PierLeap<2.8) I.Move=-Player.Facing*.48;
         }
         if(Frame%12==0) UE_LOG(LogTemp,Display,TEXT("Masonry approach %.2f at %s, aim %s"),
             Time,*P.ToCompactString(),*View.Vector().ToCompactString());
@@ -1322,6 +1491,7 @@ void FStreet::Step(APlayerController* PC,float Dt)
     Weather(Dt);
     if(Stress) Cost.Weather+=FPlatformTime::Seconds()-AtmosphereStart;
     NoticeTime-=Dt; Shake=FMath::Max(0.f,Shake-Dt);
+    FeelBreak();
     if(!ReadOnly&&Time-LastSave>=15) Save();
     if(Frame%90==0||Frame==49) UE_LOG(LogTemp,Display,TEXT("Rival %s at %s. Capture %.2f"),*Opponent,*R.ToCompactString(),Player.Capture);
     if(Frame%90==0) UE_LOG(LogTemp,Display,TEXT("Street frame %d t %.2f mass %.2f vs %.2f position %s parts %d"),Frame,Time,Player.Mass,Rival.Mass,*P.ToCompactString(),Parts.Num());
@@ -1353,7 +1523,7 @@ void FStreet::Step(APlayerController* PC,float Dt)
                     *Finish,Group.Live,Group.Small,Group.Slow);
         }
     }
-    if((Demo||Recording())&&!SurgeProfile&&FApp::CanEverRender()) {
+    if(!Buffered&&(Demo||Recording())&&!RouteProfile&&FApp::CanEverRender()) {
         int Shot=Frame-48;
         if(Recording() || Shot==24 || Shot==70 || Shot==130 || Shot==191) {
             FString Folder=ReviewFolder();
@@ -3754,10 +3924,7 @@ void AStreetPawn::CalcCamera(float Dt,FMinimalViewInfo& Out)
 {
     if(!Street) {Super::CalcCamera(Dt,Out);return;}
     auto& S=*Street;
-    // A kick along the optical axis can push the near plane through
-    // the animal in a tight gap. Confine shake to the plane under load.
-    const V ShakeAxis=S.BurialClip>0?V::VectorPlaneProject(Up,S.Lens.Vector())*.23:Up;
-    Out.Location=S.Camera+ShakeAxis*FMath::Sin(137*S.Time)*S.Shake*31*S.Tune.CameraShake;
+    Out.Location=S.Camera;
     Out.Rotation=S.Lens; Out.FOV=StreetLens::FOV;
     // At arm's length a retracted eye needs a wider field than an
     // unobstructed chase. Match the gate used by the projection below.
@@ -3766,6 +3933,14 @@ void AStreetPawn::CalcCamera(float Dt,FMinimalViewInfo& Out)
         // When an obstruction compresses the boom during a lift, allow
         // the same close lens through the release and its recovery.
         Out.FOV=FMath::Lerp(double(StreetLens::FOV),Close,S.Orbit()?1.:double(S.CarryFraming));
+    }
+    // Shake the lens about the eye. Neither the collision sweep nor
+    // the direction used to aim the next strike inherits this rotation.
+    if(S.Shake>0.f) {
+        const double Amplitude=FMath::Min(1.,S.Shake*3.1)*S.Tune.CameraShake;
+        Out.Rotation+=Rot(1.34*Amplitude*FMath::Sin(48.*S.Time),
+            .67*Amplitude*FMath::Sin(37.*S.Time),.88*Amplitude*FMath::Cos(28.*S.Time));
+        Out.FOV+=float(4.2*Amplitude*Amplitude);
     }
     if(S.ControlRun||((S.SidewalkRun||S.CounterRun||S.MasonryRun)&&S.Rival.Body&&S.Rival.Mass>0&&V::DistSquared(S.Player.Pos(),S.Rival.Pos())<1250.*1250.)) {
         const FTransform Eye(Out.Rotation,Out.Location);
@@ -3866,10 +4041,10 @@ void AStreetPawn::CalcCamera(float Dt,FMinimalViewInfo& Out)
         // Using the viewport aspect for both clips the street on 16:9.
         Out.AspectRatioAxisConstraint=AspectRatio_MaintainYFOV;
         Out.AspectRatio=StreetLens::Aspect;
-        const double HalfY=StreetLens::HalfHeight();
-        const V Forward=S.Lens.Vector();
-        const double Drop=-Forward.Z+HalfY*(FMath::Abs(S.Lens.RotateVector(Up).Z)+
-            Aspect*FMath::Abs(S.Lens.RotateVector(V::RightVector).Z));
+        const double HalfY=FMath::Tan(FMath::DegreesToRadians(.5*Out.FOV))/Out.AspectRatio;
+        const V Forward=Out.Rotation.Vector();
+        const double Drop=-Forward.Z+HalfY*(FMath::Abs(Out.Rotation.RotateVector(Up).Z)+
+            Aspect*FMath::Abs(Out.Rotation.RotateVector(V::RightVector).Z));
         const double Bed=S.BurialFloor();
         const double ToFloor=(Out.Location.Z-Bed-6.)/FMath::Max(.001,Drop);
         double CutDepth=S.BurialClip;

@@ -1,4 +1,4 @@
-param([ValidateSet("Play","Demo","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Masonry","Sidewalk","Counter","Wreck","Titan","Write","Read","Profile","Stress","Trial","Menu")][string]$Mode="Play",[string]$Engine="$HOME\Epic Games\UE_5.9\Engine",[int]$Width=1440,[int]$Height=810,[ValidateRange(1,240)][int]$TrialFPS=24,[string]$Evidence="$PSScriptRoot/../Evidence",[string]$TracePath,[string]$TuningFile,[switch]$NamedEvents,[int]$Observe=-1,[switch]$Corner,[switch]$Hatch,[switch]$Snack,[switch]$Latch,[switch]$Cable,[switch]$Leap,[switch]$Hang,[switch]$Flank,[switch]$Kick,[switch]$LimbSweep,[switch]$WaterSight,[switch]$MawClimb,[switch]$StriderClimb,[switch]$Traverse,[switch]$Pendulum,[switch]$Crossing,[switch]$Orbit)
+param([ValidateSet("Play","Demo","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Masonry","Sidewalk","Counter","Wreck","Titan","TitanProfile","Write","Read","Profile","Stress","Trial","Menu")][string]$Mode="Play",[string]$Engine="$HOME\Epic Games\UE_5.9\Engine",[int]$Width=1440,[int]$Height=810,[ValidateRange(1,240)][int]$TrialFPS=24,[string]$Evidence="$PSScriptRoot/../Evidence",[string]$TracePath,[string]$TuningFile,[switch]$NamedEvents,[int]$Observe=-1,[switch]$Corner,[switch]$Hatch,[switch]$Snack,[switch]$Latch,[switch]$Cable,[switch]$Leap,[switch]$Hang,[switch]$Flank,[switch]$Kick,[switch]$LimbSweep,[switch]$WaterSight,[switch]$MawClimb,[switch]$StriderClimb,[switch]$Traverse,[switch]$Pendulum,[switch]$Crossing,[switch]$Orbit)
 $ErrorActionPreference='Stop'
 if ($TuningFile) {$TuningFile=(Resolve-Path -LiteralPath $TuningFile).Path}
 Push-Location "$PSScriptRoot\.."
@@ -24,7 +24,8 @@ if ($Mode -eq 'Play') {
     Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $flags
     return
 }
-if ($Mode -eq 'SurgeProfile') {$flags+=@('-StreetSurge','-StreetProfile')}
+if ($Mode -eq 'TitanProfile') {$flags+=@('-StreetTitan','-StreetProfile')}
+elseif ($Mode -eq 'SurgeProfile') {$flags+=@('-StreetSurge','-StreetProfile')}
 else {$flags+="-Street$Mode"}
 $flags+=@('-unattended','-RenderOffscreen','-stdout','-FullStdOutLogOutput','-ini:EditorPerProjectUserSettings:[/Script/ModelContextProtocol.ModelContextProtocolSettings]:bAutoStartServer=False')
 if ($Mode -in 'Controls','Film','Breach','Cover','Collapse','Flood','Surge','Arrival','Finale','Forms','Raid','Wings','Masonry','Sidewalk','Counter','Wreck','Titan') {
@@ -50,6 +51,8 @@ if ($Mode -in 'Read','Write') {
     if (!(Select-String -Quiet "STREET CHECK $Mode PASS" -Path "Saved\$Mode.log")) {throw "Failed $Mode. See Saved/$Mode.log"}
 } elseif ($Mode -eq 'Menu') {
     if (!(Select-String -Quiet 'STREET MENU PASS' -Path "Saved/Menu.log")) {throw 'Failed the menu and save slot run'}
+} elseif ($Mode -eq 'TitanProfile') {
+    if (!(Select-String -Quiet 'Street titan 1152 frames' -Path "Saved/TitanProfile.log")) {throw 'Failed the Colossus profile'}
 } elseif ($Mode -eq 'SurgeProfile') {
     if (!(Select-String -Quiet 'Street surge 186 frames' -Path "Saved/SurgeProfile.log")) {throw 'Failed the surge profile'}
 } elseif ($Mode -eq 'Trial') {
@@ -80,7 +83,7 @@ if ($Mode -in 'Read','Write') {
         }
     }
 }
-Select-String -Path "Saved\$Mode.log" -Pattern 'Street ready|Street frame|STREET CHECK|Street profile|Street surge|Street breach|Street stress|Street failure|Collapse breakdown' | ForEach-Object Line
+Select-String -Path "Saved\$Mode.log" -Pattern 'Street ready|Street titan|Street frame|STREET CHECK|Street profile|Street surge|Street breach|Street stress|Street failure|Collapse breakdown' | ForEach-Object Line
 } finally {
     Pop-Location
 }

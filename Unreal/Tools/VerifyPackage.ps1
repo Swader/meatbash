@@ -5,7 +5,7 @@ param([string]$Build="$PSScriptRoot\..\Builds\Playtest\Windows",
       [int]$Observe=-1,
       [switch]$Corner,[switch]$Hatch,[switch]$Snack,[switch]$Latch,[switch]$Cable,[switch]$Leap,[switch]$Hang,[switch]$Flank,[switch]$Kick,[switch]$LimbSweep,[switch]$MawClimb,[switch]$StriderClimb,[switch]$Traverse,[switch]$Pendulum,[switch]$Crossing,
       [string]$TuningFile,
-      [ValidateSet("Write","Read","Profile","Stress","Trial","Menu","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Masonry","Sidewalk","Counter","Wreck","Titan")]
+      [ValidateSet("Write","Read","Profile","Stress","Trial","Menu","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Masonry","Sidewalk","Counter","Wreck","Titan","TitanProfile")]
       [string[]]$Modes=@("Write","Read","Profile"),
       [string]$Evidence="$PSScriptRoot/../Evidence",
       [string]$LogDirectory="$PSScriptRoot/../Saved",
@@ -24,7 +24,8 @@ foreach ($mode in $Modes) {
         if (!$record) {throw 'Use crash diagnostics only for a recording. They affect timings.'}
         $flags+=@('-rdgevents=3','-dred','-nvaftermathresources','-nvaftermathmarkers','-nvAftermathDumpShaderDebugInfo','-nvAftermathShaderErrorReporting')
     }
-    if ($mode -eq 'SurgeProfile') {$flags+=@('-StreetSurge','-StreetProfile')}
+    if ($mode -eq 'TitanProfile') {$flags+=@('-StreetTitan','-StreetProfile')}
+    elseif ($mode -eq 'SurgeProfile') {$flags+=@('-StreetSurge','-StreetProfile')}
     else {$flags+="-Street$mode"}
     $flags+=@(& "$PSScriptRoot/ControlRoute.ps1" -Mode $Mode -Corner:$Corner -Hatch:$Hatch -Snack:$Snack -Latch:$Latch -Cable:$Cable -Leap:$Leap -Hang:$Hang -Flank:$Flank -Kick:$Kick -MawClimb:$MawClimb -StriderClimb:$StriderClimb -Traverse:$Traverse -Pendulum:$Pendulum -Crossing:$Crossing -Orbit:$Orbit)
     if ($WaterSight) {
@@ -53,7 +54,7 @@ foreach ($mode in $Modes) {
     if ($record) {$flags+=@('-UseFixedTimeStep','-fps=24','-DeterministicAudio')}
     else {
         $flags+='-nosound'
-        if ($mode -in 'Stress','Menu','SurgeProfile') {$flags+=@('-benchmark','-fps=24')}
+        if ($mode -in 'Stress','Menu','SurgeProfile','TitanProfile') {$flags+=@('-benchmark','-fps=24')}
         elseif ($mode -ne 'Profile') {$flags+='-NullRHI'}
     }
     if ($mode -eq 'Menu') {$flags+='-benchmarkseconds=20'}
@@ -66,7 +67,7 @@ foreach ($mode in $Modes) {
     }
     $process=Start-Process -FilePath $executable -ArgumentList $flags -WorkingDirectory $Build -WindowStyle Hidden -PassThru -Wait
     if ($process.ExitCode) {throw "Packaged $mode exited with $($process.ExitCode). See $log"}
-    $expected=if ($record) {'Street ready'} elseif ($mode -eq 'Menu') {'STREET MENU PASS'} elseif ($mode -eq 'Trial') {'STREET TRIAL PASS'} elseif ($mode -eq 'Profile') {'Street profile 360 frames'} elseif ($mode -eq 'SurgeProfile') {'Street surge 186 frames'} elseif ($mode -eq 'Stress') {'Street failure 132 frames'} else {"STREET CHECK $mode PASS"}
+    $expected=if ($record) {'Street ready'} elseif ($mode -eq 'Menu') {'STREET MENU PASS'} elseif ($mode -eq 'Trial') {'STREET TRIAL PASS'} elseif ($mode -eq 'Profile') {'Street profile 360 frames'} elseif ($mode -eq 'SurgeProfile') {'Street surge 186 frames'} elseif ($mode -eq 'TitanProfile') {'Street titan 1152 frames'} elseif ($mode -eq 'Stress') {'Street failure 132 frames'} else {"STREET CHECK $mode PASS"}
     if (!(Select-String -Quiet -Path $log -Pattern $expected)) {throw "Missing $expected in $log"}
     & "$PSScriptRoot/CheckRuntime.ps1" -Log $log
     if ($mode -eq 'Stress' -and !(Select-String -Quiet -Pattern 'Span fractured' -Path $log)) {

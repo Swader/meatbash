@@ -1776,6 +1776,11 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
     TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_SlideHide);
     const auto* Last=Hide->GetProcMeshSection(0);
     if(!Last||Last->ProcVertexBuffer.Num()!=Pose.Num()||!Last->SectionLocalBox.IsValid) return;
+    // Keep the pressure fit and all physical contacts for a distant
+    // opponent. The extra triangle pass can spend longer on a fallen
+    // lead beside a tiny rival than on the entire block around it.
+    const bool Distant=(this==&Street.Rival||this==&Street.Scout)&&Street.Tune.ContactDetail>0.f&&
+        FreeRadius()<V::Dist(Pos(),Street.Camera)*FMath::Sin(FMath::DegreesToRadians(.5*Street.Tune.ContactDetail));
     const auto& Faces=Tendon->IsVisible()?D.Extended:D.Index;
     const int Common=FMath::Min(Faces.Num(),Last->ProcIndexBuffer.Num());
     if(!Common) return;
@@ -1798,7 +1803,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
     TArray<uint64> Cached;
     // Atlas neighbours share most corners. Keep the two receiver-space
     // endpoints for this hull until a slide changes the welded corner.
-    struct FCornerStroke { V Old,Next; uint32 Outside; };
+    struct FCornerStroke { V Old,Next; uint32 Outside; bool Priced; };
     TArray<FCornerStroke> Strokes;
     TArray<int> Tags;
     int HullTag=0;
@@ -2073,6 +2078,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
         bool Moved=false;
         for(const auto& Hit:Hits) {
             if(Pass==MovingPasses&&Hit.Motion) continue;
+            if(Distant&&!Hit.Motion) continue;
             auto* Rigid=Hit.Surface->GetBodyInstance(NAME_None,true,Hit.Slot);
             if(!Rigid||(!Hit.Motion&&Rigid->IsInstanceSimulatingPhysics())) continue;
             const bool Post=Hit.StaticPost();
@@ -2095,12 +2101,22 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                 (Piece->Finish==TEXT("bough")||(Piece->Finish==TEXT("bark")&&Piece->TreeForks))&&
                 UsesPads()&&!Curl&&!D.Bones.IsEmpty();
             FSkinBlow SkinBlow;
-            const bool Unpaid=Pass==0&&MovingPart&&!Cable&&Piece&&
+            // A loose fragment that fits across the palm gets one
+            // swept impulse. Keep the full solve for live signal spans,
+            // bonded masonry, planted supports and anything being held.
+            // The rigid core and any cable joints still run in Chaos.
+            const bool SweptChip=Piece&&MovingPart&&PhysicalMass()>=Street.Tune.PanelMass&&
+                Piece->CanNudge(Hit.Surface,PhysicalMass())&&Piece->Size.GetMax()<Radius()*PadScale(1.)&&
+                !Signal&&!Street.BrickJoints.Contains(Hit.Surface)&&Hit.Surface!=Street.Held&&Hit.Surface!=Grip.Get()&&
+                !Plants.ContainsByPredicate([&](const auto& Seat){return Seat.Floor.Get()==Hit.Surface;});
+            const bool Unpaid=Pass==0&&MovingPart&&(!Cable||SweptChip)&&Piece&&
                 !(MovingPart->ShaftPaid&Street.ShaftShare(*this))&&Hit.Surface!=Street.Held&&Hit.Surface!=Grip.Get();
             const bool IncomingRail=Unpaid&&Wire&&Piece->Kind==FPart::Loose;
             const bool LightPiece=Unpaid&&(Piece->Glazing()||Piece->Product())&&Piece->CanNudge(Hit.Surface,PhysicalMass());
-            const bool IncomingStroke=Unpaid&&(Piece->LooseCut()||LightPiece)&&
-                !Plants.ContainsByPredicate([&](const auto& Seat){return Seat.Floor.Get()==Hit.Surface;});
+            if(SweptChip&&!Unpaid) continue;
+            const bool IncomingStroke=SweptChip||(Unpaid&&(Piece->LooseCut()||LightPiece)&&
+                !Plants.ContainsByPredicate([&](const auto& Seat){return Seat.Floor.Get()==Hit.Surface;}));
+            if(Distant&&!IncomingRail&&!IncomingStroke) continue;
             Receivers.Visit(Hit,*Rigid,[&](const auto& Hull,const FTransform& Frame,const FBox& Box,const FLimbMotion* TravelPose) {
                 // The first touch often happens before the line starts
                 // moving. The cable has the same limited purchase then
@@ -2212,6 +2228,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                         C.Old=Prior.InverseTransformPosition(Start[Id]);
                         C.Next=Frame.InverseTransformPosition(End[Id]);
                         C.Outside=0;
+                        C.Priced=false;
                         if(LocalTest) {
                             const V Low=C.Old.ComponentMin(C.Next),High=C.Old.ComponentMax(C.Next);
                             const V Far=Low.GetAbs().ComponentMax(High.GetAbs());
@@ -2282,6 +2299,18 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                         if(Flags&~uint32(64)) continue;
                         const V A[3]={P0.Old,P1.Old,P2.Old};
                         const V B[3]={P0.Next,P1.Next,P2.Next};
+                        if(SweptChip&&TravelPose) {
+                            for(int j=0;j<3;++j) {
+                                const int Id=Faces[t+j];
+                                // Adjacent faces reuse the exact same
+                                // relative ray. Pay it once per hull.
+                                if(Strokes[Id].Priced||End[Id]!=Unloaded[Id]) continue;
+                                Strokes[Id].Priced=true;
+                                SkinBlow.MeasureCut(*TravelPose,Knots,Hull,Box,A[j],B[j],Start[Id],Unloaded[Id]);
+                            }
+                            if(SkinBlow.Advance>0.) return;
+                            continue;
+                        }
                         // A sheet sliding around a post has a single
                         // loaded side. Pick the entry tangent nearest
                         // the core, keeping the previous corners clear.
