@@ -155,7 +155,8 @@ float palm = smoothstep(.115,.148,abs(RestUV.x)) * (1.-smoothstep(.45,.502,RestU
 float skin = max(face,palm) * smoothstep(1.3,1.9,Cloth.r/max(.001,Cloth.g));
 float3 textile = lerp(Cloth,y*Pigment,weight * step(.5,Pattern));
 textile *= 1.-.24*skin*smoothstep(.055,.269,y);
-return lerp(textile,float3(.016,.004,.005),saturate(Opening*1.35));
+// A bite opening is fabric soaked through, not a patch of meat.
+return lerp(textile,textile*float3(.2,.07,.06)+float3(.003,.0006,.0005),saturate(Opening*1.35));
 """,description='Retain cloth folds and seams',output_type=u.CustomMaterialOutputType.CMOT_FLOAT3)
         link(color,weave,'Cloth')
         link(dye,weave,'Pigment')
@@ -180,8 +181,8 @@ float3 blood=lerp(float3(.0045,.0018,.0013),float3(.0085,.0009,.0007),wet);
 // Fibres take up the pigment: the garment keeps its own colour and weave,
 // darkened and drawn towards maroon where it soaked. Only the heaviest
 // patches go fully over to blood.
-float3 stained=Cloth*lerp(float3(1.,1.,1.),float3(.16,.035,.028),smoothstep(0.,.8,soak));
-return lerp(stained,blood,smoothstep(.55,1.,soak)*.75);
+float3 stained=Cloth*lerp(float3(1.,1.,1.),float3(.34,.14,.12),smoothstep(0.,1.,soak));
+return lerp(stained,blood,smoothstep(.7,1.,soak)*.5);
 """,description='Blood soaked into cloth',output_type=u.CustomMaterialOutputType.CMOT_FLOAT3)
         wear_soak=node('VertexColor',-420,-820)
         wear_fresh=node('ScalarParameter',-420,-640,parameter_name='BloodFresh',default_value=1.,

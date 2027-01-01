@@ -59,20 +59,39 @@ void FStreet::DryStains(float Dt)
     if((Rinse+=Dt)<.5f) return;
     const float Step=Rinse;
     Rinse=0.f;
-    if(Rainfall<.02f||Tune.RainWash<=0.f) return;
+    const float Shower=RainIntensity();
+    if(Shower<.02f||Tune.RainWash<=0.f) return;
     constexpr float Stained=.2f;
-    const FCollisionQueryParams RainQuery(SCENE_QUERY_STAT(RemainsRain),false);
+    // Shelter is fixed for a stain where it lies: ask once.
+    static TMap<TWeakObjectPtr<UPrimitiveComponent>,bool> Open;
     for(auto& [Film,Part]:Parts) {
         if(Part.Kind!=FPart::Stain||Part.Finish!=TEXT("blood")||Part.Residue<=Stained) continue;
-        const V At=Film->GetComponentLocation();
-        FHitResult Cover;
-        if(World->LineTraceSingleByChannel(Cover,At+Up*20.,At+Up*4000.,ECC_Visibility,RainQuery)) continue;
-        Part.Residue=FMath::Max(Stained,Part.Residue-Step*Rainfall*Tune.RainWash);
+        bool* Known=Open.Find(Film);
+        if(!Known) Known=&Open.Add(Film,OpenToRain(Film->GetComponentLocation(),4.));
+        if(!*Known) continue;
+        Part.Residue=FMath::Max(Stained,Part.Residue-Step*Shower*Tune.RainWash);
         WashFilm(Film,Part.Residue);
         Dirty=true;
     }
 }
 
+// Whether falling rain reaches this point: along the wind-slanted fall
+// of the drops, past creatures, which only shelter while they stand there.
+// Residue tiles and blood stains share this answer.
+bool FStreet::OpenToRain(V At,double Lift) const
+{
+    if(!World) return false;
+    const V Fall=(WindAtStreet()-Up*1460.).GetSafeNormal();
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(OpenToRain),false);
+    for(const FCreature* G:{&Player,&Rival,&Scout}) {
+        if(G->Body) Params.AddIgnoredComponent(G->Body);
+        if(G->Hide) Params.AddIgnoredComponent(G->Hide);
+        if(G->Legs) Params.AddIgnoredComponent(G->Legs);
+    }
+    const V From=At+Up*Lift;
+    FHitResult Cover;
+    return !World->LineTraceSingleByChannel(Cover,From,From-Fall*3200.,ECC_Visibility,Params);
+}
 UPrimitiveComponent* FStreet::Bleed(V At,V Along,double Length,double Width,float Kind)
 {
     FHitResult Ground;
