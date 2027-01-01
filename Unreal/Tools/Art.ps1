@@ -1,5 +1,26 @@
 param([string]$Art = "$PSScriptRoot\..\..\.git\references-mb\meatbash-bell-street\src\art", [string]$Engine = "$HOME\Epic Games\UE_5.9\Engine", [switch]$ImportOnly)
 $ErrorActionPreference='Stop'
+# A full import spans multiple editor processes. Recheck between
+# commandlets in case a helper started outside the shared lease.
+function Wait-ForMeatbashExit {
+    $deadline=(Get-Date).AddMinutes(30)
+    while ($true) {
+        $busy=@(Get-CimInstance Win32_Process -Filter "Name LIKE 'Meatbash%.exe' OR Name LIKE 'UnrealEditor%.exe'" |
+            Where-Object { $_.Name -like 'Meatbash*' -or $_.CommandLine -match 'Meatbash' })
+        if (!$busy.Count) {return}
+        $owners=($busy|ForEach-Object {
+            $project=[regex]::Match($_.CommandLine,'(?i)meatbash-(?:render|residue|remains|anim)').Value
+            "$project PID $($_.ProcessId) parent $($_.ParentProcessId)"
+        }) -join ', '
+        $remaining=[int]($deadline-(Get-Date)).TotalSeconds
+        if ($remaining -le 0) {throw "Meatbash still busy after 30 minutes. $owners"}
+        if (Test-Path -LiteralPath 'PROGRESS.md') {
+            Add-Content -LiteralPath 'PROGRESS.md' -Value "- $(Get-Date -Format 'yyyy-MM-dd HH:mm zzz') · Waiting before the next editor import for $owners, deadline $($deadline.ToString('o'))."
+        }
+        Get-Process -Id $busy.ProcessId -ErrorAction SilentlyContinue |
+            Wait-Process -Timeout $remaining -ErrorAction SilentlyContinue
+    }
+}
 Push-Location "$PSScriptRoot\.."
 try {
 $env:MEATBASH_ART = (Resolve-Path $Art).Path
@@ -51,14 +72,17 @@ if (Test-Path Tools/Materials.py) {
     if ($LASTEXITCODE) {throw 'Could not build the fracture meshes'}
     & 'C:/Program Files/Blender Foundation/Blender 5.2/blender.exe' -b --factory-startup --python-exit-code 1 --python Tools/Masonry.py
     if ($LASTEXITCODE) {throw 'Could not build the masonry'}
+    Wait-ForMeatbashExit
     & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "$PWD\Meatbash.uproject" -run=pythonscript "-script=$PWD\Tools\MasonryImport.py" -AllowCommandletRendering -RenderOffscreen -unattended -nosound -nop4 -NoSplash -stdout -FullStdOutLogOutput
     if ($LASTEXITCODE) {throw 'Could not import Nanite masonry'}
     & 'C:/Program Files/Blender Foundation/Blender 5.2/blender.exe' -b --factory-startup --python-exit-code 1 --python Tools/StreetDetail.py
     if ($LASTEXITCODE) {throw 'Could not build street detail'}
+    Wait-ForMeatbashExit
     & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "$PWD\Meatbash.uproject" -run=pythonscript "-script=$PWD\Tools\StreetImport.py" -AllowCommandletRendering -RenderOffscreen -unattended -nosound -nop4 -NoSplash -stdout -FullStdOutLogOutput
     if ($LASTEXITCODE) {throw 'Could not import Nanite street detail'}
     foreach ($material in 'Materials','StreetStains','Blood','FracturedGlass') {
         $log="$PWD\Saved\$material-import.log"
+        Wait-ForMeatbashExit
         & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "$PWD\Meatbash.uproject" -run=pythonscript "-script=$PWD\Tools\$material.py" "-abslog=$log" -AllowCommandletRendering -RenderOffscreen -unattended -nosound -nop4 -NoSplash -stdout -FullStdOutLogOutput
         # The editor exits successfully when it substitutes the default
         # material for a failed shader. Reject that substitution as well.

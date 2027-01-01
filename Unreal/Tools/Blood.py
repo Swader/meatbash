@@ -14,8 +14,9 @@ name = 'BloodPool'
 mat = (assets.load_asset(root+name) if assets.does_asset_exist(root+name) else
        u.AssetToolsHelpers.get_asset_tools().create_asset(name, root, u.Material, u.MaterialFactoryNew()))
 edit.delete_all_material_expressions(mat)
-mat.set_editor_property('material_domain', u.MaterialDomain.MD_DEFERRED_DECAL)
+# Each property change can compile. An opaque decal is invalid even briefly.
 mat.set_editor_property('blend_mode', u.BlendMode.BLEND_TRANSLUCENT)
+mat.set_editor_property('material_domain', u.MaterialDomain.MD_DEFERRED_DECAL)
 
 
 def node(kind, x, y, **props):

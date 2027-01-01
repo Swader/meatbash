@@ -28,3 +28,4 @@
 - Item 3, 2655–56 and 2673. Three passes on stationary supports lowered the awake count. They did not bring the game thread to 28 ms. Keep loaded shelves and falling spans in Chaos.
 - Item 3, 2662 and 2674. Restricting stock contacts gave no measurable speed gain and missed the span target in both directions. Keep full contact for products.
 - Item 3 accepted by Bruno. Revisit the 28 ms mean game-thread target and span count with creature animation cost on the next list. Windows2673 measured 44.80 ms including 19.58 ms of posing and broke 26 spans against the 29–35 range from Windows2591.
+- 2027-01-01 17:00 CET · A1 method only. Three radial projection cycles bounded skin stretch but did not clear the moving rubble. Keep the hard length limit and switch to contact-aware seating for the drawn surface. A1 remains open.

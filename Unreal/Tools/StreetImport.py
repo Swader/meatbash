@@ -65,9 +65,18 @@ for name in names:
         collision = obj.get_editor_property('body_setup').get_editor_property('agg_geom')
         if len(collision.get_editor_property('convex_elems')) != 1:
             raise RuntimeError('Expected a single collision hull for the lamp and its lens')
-        span = obj.get_bounding_box().max - obj.get_bounding_box().min
-        if abs(span.x - 39.) > .2 or abs(span.y - 70.) > .2:
-            raise RuntimeError(f'Unexpected lamp head dimensions {span}')
+        # Nanite can extend the culling bounds beyond the casting.
+        # Measure the actual imported and rendered vertices instead.
+        for lod in (u.GeometryScriptLODType.SOURCE_MODEL, u.GeometryScriptLODType.RENDER_DATA):
+            mesh = u.DynamicMesh()
+            u.GeometryScript_AssetUtils.copy_mesh_from_static_mesh(
+                obj, mesh, u.GeometryScriptCopyMeshFromAssetOptions(),
+                u.GeometryScriptMeshReadLOD(lod_type=lod, lod_index=0))
+            bounds = u.GeometryScript_MeshQueries.get_mesh_bounding_box(mesh)
+            span = bounds.max - bounds.min
+            if abs(span.x - 39.) > .2 or abs(span.y - 70.) > .2:
+                raise RuntimeError(f'Unexpected lamp head dimensions {lod} {span}')
+            u.log(f'Verified lamp head {lod} {span}')
     if name == 'SprayDrop':
         # Translucent droplets use ordinary instancing.
         bounds = obj.get_bounding_box()
