@@ -1674,6 +1674,9 @@ Skin* FStreet::Spill(const FPart& Part,Skin* Existing)
         M->CreateMeshSection(1,P,Tri,Normals,UV,{},{},false);
         M->SetMaterial(1,Surface(TEXT("blood")));
     }
+    // The film keeps the supported footprint. The liquid itself is
+    // projected, so it follows joints, camber and the kerb edge.
+    StainDecal(M,Part);
     if(Part.Residue<1) WashFilm(M,Part.Residue);
     return M;
 }
@@ -1685,6 +1688,11 @@ void FStreet::WashFilm(UPrimitiveComponent* Film,float Residue)
     if(!Material) Material=Film->CreateDynamicMaterialInstance(0);
     if(Material) Material->SetScalarParameterValue(TEXT("Residue"),Residue);
     if(Residue<.37f) CastChecked<Skin>(Film)->ClearMeshSection(1);
+    if(const auto* Deposit=Parts.Find(Film)) {
+        FPart Washed=*Deposit;
+        Washed.Residue=Residue;
+        StainDecal(CastChecked<Skin>(Film),Washed);
+    }
 }
 
 static float FixtureMass(const FPart& Part,const FStreetTuning& Tune)
@@ -5428,6 +5436,7 @@ void FStreet::Remove(UPrimitiveComponent* Object)
     Offcuts.Remove(Object);
     Displays.Remove(Object);
     Fresh.RemoveSingleSwap(Object);
+    Drying.RemoveSingleSwap(Object);
     Mimics.RemoveSingleSwap(Object);
     SettledPieces.Remove(Object);
     Parts.Remove(Object);
@@ -5438,6 +5447,7 @@ void FStreet::Remove(UPrimitiveComponent* Object)
             const auto* Deposit=Parts.Find(MeshChild);
             if(Deposit&&Deposit->Kind==FPart::Stain) {
                 Fresh.RemoveSingleSwap(MeshChild);
+                Drying.RemoveSingleSwap(MeshChild);
                 SettledPieces.Remove(MeshChild);
                 Parts.Remove(MeshChild);
             }
@@ -9546,16 +9556,26 @@ void FStreet::Splatter(V P,V Velocity,double SourceSpan)
     const FCollisionQueryParams Bed(SCENE_QUERY_STAT(BloodImpact),false);
     World->LineTraceSingleByChannel(H,P+Up*45,P-Up*1000,ECC_Camera,Bed);
     if(H.bBlockingHit&&H.ImpactNormal.Z>.78) {
+        // One pool where the wound empties, then droplets thrown down
+        // range along the blow: small, round near the source and drawn
+        // out into teardrops further away.
+        const V Throw=Flat(Velocity).GetSafeNormal();
         for(int i=0;i<12;i++) {
             FPart Mark; Mark.Kind=FPart::Stain; Mark.Finish=TEXT("blood");
-            V Offset=Flat(Random.VRand())*i*10;
+            const V Fling=Flat(Random.VRand());
+            V Offset=(Fling*.6+Throw*(.75+.25*(Fling|Throw)))*i*10;
             FHitResult Ground;
             World->LineTraceSingleByChannel(Ground,H.ImpactPoint+Offset+Up*17,H.ImpactPoint+Offset-Up*17,ECC_Camera,Bed);
             if(!Ground.bBlockingHit||Ground.ImpactNormal.Z<.78) continue;
             Mark.Center=Ground.ImpactPoint+Ground.ImpactNormal*(.14+i*.008);
-            float R=(i?Random.FRandRange(3,29):PoolWidth)*Fraction;
-            Mark.Size=V(R*(1.6+i*.155),R,.23);
-            Mark.Angle=FRotationMatrix::MakeFromZX(Ground.ImpactNormal,Velocity).Rotator();
+            if(i) {
+                const float Draw=(Random.FRandRange(3,29)-3.f)/26.f;
+                const float Bead=(2.6f+15.f*Draw*Draw)*Fraction;
+                Mark.Size=V(Bead*(1.f+.085f*i),Bead,.23);
+                Mark.UV.B=.5f;
+                Mark.Wear=1.f;
+            } else Mark.Size=V(PoolWidth*Fraction*1.3f,PoolWidth*Fraction,.23);
+            Mark.Angle=FRotationMatrix::MakeFromZX(Ground.ImpactNormal,Throw.IsNearlyZero()?Velocity:Offset+Throw).Rotator();
             Add(Mark);
         }
     }
@@ -9609,6 +9629,7 @@ void FStreet::ProcessContacts(float Dt)
         Body->SetWorldScale3D(V(.27+.73*Fill,.27+.73*Fill,1));
         if(Part.Wear>=1.f) Fresh.RemoveAtSwap(i);
     }
+    DryStains(Dt);
     FailureFront();
     FragmentDt=Dt;
     if(Stress) Cost.Hits+=Contacts.Num();

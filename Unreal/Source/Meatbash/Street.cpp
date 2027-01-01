@@ -109,11 +109,13 @@ void AStreetPawn::BeginPlay()
     S.ProfileRun=S.Stress||FParse::Param(FCommandLine::Get(),TEXT("StreetProfile"));
     S.Trial=FParse::Param(FCommandLine::Get(),TEXT("StreetTrial"));
     S.ControlRun=FParse::Param(FCommandLine::Get(),TEXT("StreetControls"));
+    S.RemainsRun=FParse::Param(FCommandLine::Get(),TEXT("StreetRemains"));
     // A recorded fight can use the normal mouse camera. The two
     // views share the same inputs, impact checks and save isolation.
     const bool FreeCamera=(S.Breach||S.CoverRun||S.Demolition||S.CounterRun||S.MasonryRun)&&FParse::Param(FCommandLine::Get(),TEXT("StreetOrbit"));
     S.Directed=S.Demo||(S.Review&&!S.TitanRun&&!FreeCamera)||(S.ProfileRun&&!S.TitanRun)||S.Trial;
-    S.ReadOnly=S.Directed||S.Review||S.ControlRun;
+    // The remains route writes its own test checkpoint; the reload pass reads it back.
+    S.ReadOnly=S.Directed||S.Review||S.ControlRun||(S.RemainsRun&&!FParse::Param(FCommandLine::Get(),TEXT("StreetRemainsReload")));
     auto* Mode=GetWorld()->GetAuthGameMode();
     S.MenuTest=FParse::Param(FCommandLine::Get(),TEXT("StreetMenu"));
     S.PlaySlot=FMath::Clamp(UGameplayStatics::GetIntOption(Mode->OptionsString,TEXT("StreetSlot"),0),0,StreetRoutes().Num()-1);
@@ -131,6 +133,10 @@ void AStreetPawn::BeginPlay()
     // vertex factory and casts no shadows. Prepare the translucent passes
     // while the city loads so this draw need not wait for the driver.
     S.BloodFilm=S.Asset<UMaterialInterface>(TEXT("/Game/Street/BloodFilm"));
+    // Content made before Tools/Blood.py keeps the older film.
+    S.BloodPool=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Street/BloodPool"));
+    if(S.BloodPool) Assets.AddUnique(S.BloodPool);
+    else UE_LOG(LogTemp,Warning,TEXT("Blood decal material missing. Run Tools/Art.ps1 to build /Game/Street/BloodPool."));
     auto* SpraySheet=S.Asset<UMaterialInterface>(TEXT("/Game/Street/SpraySheet"));
     // Make the fracture material resident during street loading even
     // when the renderer has disabled component PSO precaching. The
@@ -203,7 +209,8 @@ void AStreetPawn::BeginPlay()
     S.Spawn(S.Player,Start,S.PlaySlot==5?2:0);
     const bool Exposed=S.FinalRun||S.RaidRun;
     S.Rival.Mass=Exposed?15.f:120.f;
-    S.Spawn(S.Rival,Opening?V(3790,-221,113):Exposed?V(-393,0,51):Barricade?V(2050,0,105):S.CounterRun?Start+V(0,464,10):(S.FloodRun||S.WreckRun)?V(-3560,117,105):V(767,154,100),3);
+    S.Spawn(S.Rival,Opening?V(3790,-221,113):Exposed?V(-393,0,51):Barricade?V(2050,0,105):S.CounterRun?Start+V(0,464,10):(S.FloodRun||S.WreckRun||S.RemainsRun)?V(-3560,117,105):V(767,154,100),3);
+    if(S.RemainsRun) {S.Rival.Stun=1.e4f;S.Hour=15.2f;S.Rainfall=0;}
     if(S.SurgeRun||S.PlaySlot==2) {S.View.Yaw=180;S.Player.Facing=-V::ForwardVector;}
     if(S.FloodRun) {S.SideView=true;S.View.Yaw=142;S.Player.Facing=Dir(S.View.Vector());}
     if(S.Breach||S.PlaySlot==6||Barricade) {S.View.Yaw=90; S.Player.Facing=V::RightVector; S.SideView=S.Breach&&!FreeCamera;}
@@ -1164,6 +1171,8 @@ void FStreet::Step(APlayerController* PC,float Dt)
             if(ToCorner>219.+Coast) Follow(LastScoutSight,.69);
             else if(ToCorner<=219.) LastScoutSight=V::ZeroVector;
         }
+    } else if(RemainsRun) {
+        RemainsRoute(I,Dt);
     } else if(FinalRun) {
         I.Feed=true;
     } else if(ArrivalRun) {
@@ -3956,6 +3965,10 @@ void AStreetPawn::CalcCamera(float Dt,FMinimalViewInfo& Out)
         Out.Rotation+=Rot(1.34*Amplitude*FMath::Sin(48.*S.Time),
             .67*Amplitude*FMath::Sin(37.*S.Time),.88*Amplitude*FMath::Cos(28.*S.Time));
         Out.FOV+=float(4.2*Amplitude*Amplitude);
+    }
+    if(S.RouteEye.IsSet()) {
+        Out.Location=S.RouteEye->At;Out.Rotation=S.RouteEye->Look;Out.FOV=S.RouteEye->FOV;
+        return;
     }
     if(S.ControlRun||((S.SidewalkRun||S.CounterRun||S.MasonryRun)&&S.Rival.Body&&S.Rival.Mass>0&&V::DistSquared(S.Player.Pos(),S.Rival.Pos())<1250.*1250.)) {
         const FTransform Eye(Out.Rotation,Out.Location);

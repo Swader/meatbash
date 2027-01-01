@@ -13436,7 +13436,15 @@ void FStreet::Eat(FCreature& G,FCreature& Target,float Dt,V Movement)
             CanReach(M);
         }
     }
-    if(!Nearest) {G.Grip=nullptr;G.Chew=0;return;}
+    if(!Nearest) {
+        G.Grip=nullptr;
+        // No loose meat in reach: feed on a body lying in the street.
+        if(&G==&Player&&FeedOnRemains(G,Dt,Range,Mouth)) return;
+        G.Chew=0;
+        if(&G==&Player) MealOf=INDEX_NONE;
+        return;
+    }
+    if(&G==&Player) MealOf=INDEX_NONE;
     auto& Part=Parts[Nearest];
     if(G.Grip.Get()!=Nearest) {
         G.Grip=Nearest;G.Chew=0;G.GripMass=Part.Food;G.GripReach=0.;

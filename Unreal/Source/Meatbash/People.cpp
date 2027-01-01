@@ -95,6 +95,93 @@ void AnimateCut(FPedestrian& H,const FScan& D)
     if(H.Model->GetNumSections()<2||H.Model->GetProcMeshSection(1)->ProcVertexBuffer.IsEmpty())
         H.Model->CreateMeshSection(1,P,H.FleshIndex,N,H.FleshUV,{},T,false);
     else H.Model->UpdateMeshSection(1,P,N,H.FleshUV,{},T);
+    // Once most of the flesh is gone there is no wound left to show.
+    H.Model->SetMeshSectionVisible(1,H.Consumed()<.45f);
+}
+
+// How much of the flesh under each vertex has been eaten, and whether the
+// vertex belongs to skin (face, hair, hands) that goes with the flesh.
+// Recomputed only when a bite changes the meal, then reused every frame.
+void EmptyMap(FPedestrian& H,const FScan& D)
+{
+    const int Count=D.P.Num();
+    H.Emptied.SetNumUninitialized(2*Count);
+    const double Front=H.Consumed()*1.32;
+    ParallelFor(Count,[&](int i) {
+        const V Rest=D.P[i];
+        // Irregular, as a mouth takes it, not a growing sphere.
+        const double Ragged=.045*FMath::Sin(31.*Rest.Z+17.*Rest.Y)+.03*FMath::Cos(43.*Rest.X-23.*Rest.Z);
+        double E=FMath::Clamp((Front-V::Dist(Rest,H.BiteAt)+Ragged)/.26,0.,1.);
+        E=E*E*(3.-2.*E);
+        const auto B=D.Bones[i],W=D.Weights[i];
+        const uint8 Joint[]={B.R,B.G,B.B,B.A},Weight[]={W.R,W.G,W.B,W.A};
+        double Neck=0.;
+        for(int k=0;k<4;++k) if(Joint[k]==9) Neck+=Weight[k]/255.;
+        const double Head=FMath::SmoothStep(.6,.97,Neck);
+        const double Hand=(B.R==4||B.R==8)?FMath::SmoothStep(.493,.463,Rest.Z):0.;
+        // Boots keep their shape. The foot inside still goes.
+        if(Rest.Z<.13) E*=.3+.7*FMath::SmoothStep(.13,.16,Rest.Z);
+        H.Emptied[i]=float(E);
+        H.Emptied[Count+i]=float(FMath::Max(Head,Hand));
+    });
+    H.EmptiedFor=H.Eaten;
+}
+
+// Blood in the cloth: around each wound and, once feeding starts, through
+// everything the body emptied out of. Bottom layers wick from the pool.
+void SoakMap(FPedestrian& H,const FScan& D)
+{
+    const int Count=D.P.Num();
+    H.Soak.SetNumUninitialized(Count);
+    const bool Empty=H.Emptied.Num()==2*Count;
+    ParallelFor(Count,[&](int i) {
+        const V Rest=D.P[i];
+        double Soak=0.;
+        for(const auto& W:H.Cuts) {
+            const double Reach=.09+.05*FMath::Min(1.f,W.Kg/4.f);
+            Soak=FMath::Max(Soak,1.-FMath::SmoothStep(.35*Reach,Reach,V::Dist(Rest,W.Center)));
+        }
+        if(Empty) Soak=FMath::Max(Soak,FMath::Min(1.,H.Emptied[i]*1.25));
+        // Blood runs down the fabric in uneven streaks, not a clean ring.
+        const double Streak=.72+.28*FMath::Sin(57.*Rest.Y+9.*Rest.Z)*FMath::Cos(23.*Rest.Z-31.*Rest.X);
+        Soak=FMath::Clamp(Soak*Streak,0.,1.);
+        H.Soak[i]=FColor(uint8(FMath::RoundToInt(255.*(1.-Soak))),255,255,255);
+    });
+    H.SoakedCuts=H.Cuts.Num();
+}
+
+// Lay the emptied clothes on the street. The cloth keeps its own layer
+// order (the back panel under the front), spreads as a collapsed tube
+// does and wrinkles, while skin shrinks away into the collar and cuffs.
+void EmptyClothes(FPedestrian& H,const FScan& D,const FTransform* Pose)
+{
+    const int Count=D.P.Num();
+    if(H.Emptied.Num()!=2*Count) return;
+    V From[10],To[10];
+    for(int j=0;j<10;++j) {From[j]=Pose[j].TransformPosition(Joints[j]);To[j]=Pose[j].TransformPosition(TipOf(j));}
+    ParallelFor(Count,[&](int i) {
+        const double E=H.Emptied[i],Skin=H.Emptied[Count+i];
+        if(E<=0.) return;
+        const int Lead=D.Bones[i].R;
+        const double Floor=H.Ground[Lead];
+        V P=H.Deformed[i];
+        if(Skin>0.) {
+            // Shrink into the nearest opening: the collar or the cuff.
+            const V Into=Lead==9||Lead==0?From[9]:To[Lead];
+            P=FMath::Lerp(P,Into,E*Skin);
+        }
+        const V Q=FMath::ClosestPointOnSegment(P,From[Lead],To[Lead]);
+        const V R=P-Q;
+        const V Rest=D.P[i];
+        const double Crease=.0042*FMath::Sin(47.*Rest.Z+29.*Rest.Y)*FMath::Cos(38.*Rest.X-21.*Rest.Z)+
+            .0021*FMath::Sin(113.*Rest.Z-71.*Rest.Y);
+        const double Layer=.0034+.0115*FMath::Clamp(.5+R.Z/.15,0.,1.)+Crease*(1.-.6*Skin);
+        const double Spread=1.+.52*E*(1.-Skin);
+        const V Laid(Q.X+R.X*Spread,Q.Y+R.Y*Spread,FMath::Min(Q.Z+R.Z,Floor+Layer));
+        H.Deformed[i]=FMath::Lerp(P,Laid,E);
+        const V Facing=H.Normals[i].Z>=-.2?Up:-Up;
+        H.Normals[i]=FMath::Lerp(H.Normals[i],Facing,.7*E).GetSafeNormal(1.e-6,Facing);
+    });
 }
 
 // The same phase drives the upper body, ankle goals and support.
@@ -602,6 +689,10 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
     }
     FClothShifts HemShade;
     if(Trail) HemShade.SetNumZeroed(D.HemSlots.Num());
+    // Emptied clothes are laid out after skinning. Keep last frame's
+    // surface so the velocity pass sees only the real motion of the cloth.
+    TArray<V> Laid;
+    if(H.Down&&H.Eaten>0.f&&WithHistory) Laid=H.Deformed;
     ParallelFor(TEXT("PedestrianSkin"),D.P.Num(),2048,[&](int i) {
         const V Previous=WithHistory?H.Deformed[i]:V::ZeroVector;
         const auto B=D.Bones[i], W=D.Weights[i];
@@ -975,7 +1066,19 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
         HemShade.SetNumZeroed(D.YokeSlots.Num());
         ShadeCloth(D,H,HemShade,&Pose[0]);
     }
-    H.Model->UpdateMeshSection(0,H.Deformed,H.Normals,{},{},H.PreviousXY,H.PreviousZ,{},H.ClothTangents);
+    bool Refill=false;
+    if(H.Down&&H.Eaten>0.f) {
+        if(H.EmptiedFor!=H.Eaten) {EmptyMap(H,D);Refill=true;}
+        EmptyClothes(H,D,Pose);
+        for(int32 i=0;i<H.Deformed.Num();++i) {
+            const V Delta=Laid.Num()==H.Deformed.Num()?Laid[i]-H.Deformed[i]:V::ZeroVector;
+            H.PreviousXY[i]=FVector2D(Delta.X,Delta.Y);
+            H.PreviousZ[i].X=Delta.Z;
+        }
+    }
+    const bool Soaked=H.Down&&(!H.Cuts.IsEmpty()||H.Eaten>0.f);
+    if(Soaked&&(Refill||H.SoakedCuts!=H.Cuts.Num()||H.Soak.Num()!=D.P.Num())) SoakMap(H,D);
+    H.Model->UpdateMeshSection(0,H.Deformed,H.Normals,{},{},H.PreviousXY,H.PreviousZ,Soaked?H.Soak:TArray<FColor>(),H.ClothTangents);
     if(H.Down) AnimateCut(H,D);
 }
 }
@@ -1285,7 +1388,7 @@ void FStreet::Ragdoll(FPedestrian& H,V Kick)
     H.Down=true;
     H.AtImpact=H.Bind;
     SplitFabric(H,LoadScan(H.Id)[0]);
-    H.Model->SetMaterial(1,Surface(TEXT("cut")));
+    H.Model->SetMaterial(1,Surface(TEXT("wound")));
     H.Model->SetVisibility(true);
     UE_LOG(LogTemp,Display,TEXT("Ragdoll at %s with impulse speed %.1f"),*H.Last.ToCompactString(),Kick.Size());
     H.Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -1365,6 +1468,7 @@ void FStreet::Injure(FPedestrian& H,V Force,TOptional<V> Contact,EKick Delivery)
     V FragmentVelocity=V::ZeroVector;
     if(Tear) {
         H.Cuts.Add({H.TearCenter,Kg});
+        H.BloodAge=0.f;
         FragmentVelocity=Force.GetClampedToMaxSize(1620.)*.23+Up*276;
         if(Delivery==EKick::Transferred) {
             // BoneMass distributes the loss over all ten joints in
@@ -1614,6 +1718,9 @@ void FStreet::People(float Dt)
             H.Body->SetWorldLocation(H.Last); Solid(H.Body,false);
             H.Body->SetCollisionResponseToChannel(ECC_Camera,ECR_Ignore);
             H.Model=Model(H.Id,H.Last-Up*88,PedestrianHeight);
+            // Blood on clothing is soaked in through vertex colour; a
+            // projected street pool would only streak across the folds.
+            if(H.Model) H.Model->SetReceivesDecals(false);
             // Linear reflectance relative to the scanned fabric. Keep the
             // original garment in each rotation, and its wear on every dye.
             static const V Dye[]={{2.39,1.58,.85},{1.55,.47,.29},{.39,.71,.66},{.28,.29,.36},
@@ -1648,6 +1755,39 @@ void FStreet::People(float Dt)
             if(H.Bones.IsEmpty()) continue;
             BreakThrough(H,Dt);
             if(!H.Model->IsVisible()) H.Model->SetVisibility(true);
+            const float Before=H.BloodAge;
+            H.BloodAge+=Dt;
+            // Blood in the clothes dries with the blood on the street.
+            if(Before<Tune.BloodDry+1.f&&FMath::FloorToInt(Before*4.f)!=FMath::FloorToInt(H.BloodAge*4.f))
+                H.Model->SetCustomPrimitiveDataFloat(4,1.f-FMath::Clamp(H.BloodAge/Tune.BloodDry,0.f,1.f));
+            if(H.Eaten>0.f) {
+                // The emptied clothes lie on the street under each bone.
+                if((H.GroundAge+=Dt)>.4f) {
+                    H.GroundAge=0.f;
+                    const FTransform& Laid=H.Model->GetComponentTransform();
+                    for(int b=0;b<10&&b<H.Bones.Num();++b) {
+                        const V At=H.Bones[b]->GetComponentLocation();
+                        FHitResult Floor;
+                        if(World->LineTraceSingleByChannel(Floor,At+Up*4.,At-Up*160.,ECC_Camera,
+                            FCollisionQueryParams(SCENE_QUERY_STAT(RemainsFloor),false)))
+                            H.Ground[b]=Laid.InverseTransformPosition(Floor.ImpactPoint).Z;
+                        else H.Ground[b]=Laid.InverseTransformPosition(At-Up*12.).Z;
+                    }
+                }
+                // Empty clothes weigh a kilogram or two. Let them fall, then
+                // pin them so passing feet do not drag them across the road.
+                if(H.FleshLeft()<=.01f&&H.BloodAge>.5f&&H.Bones[0]->IsSimulatingPhysics())
+                    for(auto* Bone:H.Bones) {
+                        Bone->SetSimulatePhysics(false);
+                        Bone->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+                    }
+                // A still, emptied body needs no skinning until it moves
+                // or is bitten again. Skin it once more after it settles.
+                bool Still=H.BloodAge>.7f&&H.EmptiedFor==H.Eaten&&H.GroundAge>0.f;
+                for(auto* Bone:H.Bones) Still&=!Bone->IsAnyRigidBodyAwake();
+                if(Still&&H.Settled) continue;
+                H.Settled=Still;
+            }
             FTransform* Pose=QueueSkin();
             for(int i=0;i<10;i++)
                 Pose[i]=(H.Bind[i]*H.Bones[i]->GetComponentTransform()).GetRelativeTransform(H.Model->GetComponentTransform());
