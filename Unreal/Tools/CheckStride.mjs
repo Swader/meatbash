@@ -119,7 +119,7 @@ export function check(log,legacyRadius) {
 // Cover and Counter start on four feet. The leg centres can
 // look healthy while points on one paw stay on a distant obstacle.
 // PadBulk measures the spatial spread of the same rest vertices.
-export function checkPawSpread(log) {
+export function checkPawSpread(log,frames=288) {
     let count=0,peak=0,first;
     for(const [,frame,cut,text] of log.matchAll(/Foot bulk (\d+) mask \d+ cut (\d+) ratios ([^\r\n]+)/g)) {
         const pads=text.trim().split(/\s+/).map(Number);
@@ -134,7 +134,7 @@ export function checkPawSpread(log) {
             if(!first&&ratio>2) first='paw spread above twice rest at f'+frame+' leg '+leg+' ratio '+ratio;
         }
     }
-    if(count!==288) throw Error('expected 288 paw samples, got '+count);
+    if(count!==frames) throw Error('expected '+frames+' paw samples, got '+count);
     return {peak,issues:first?[first]:[]};
 }
 

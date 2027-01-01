@@ -158,7 +158,7 @@ export function collect(base,config,now=Date.now()){
         }finally{fs.closeSync(fd)}
         // Keep the original shoulder recording separate from the district run.
         let movie=completedTake(p,seconds)
-        if(!movie&&['Titan','Masonry'].includes(mode)){
+        if(!movie&&['Titan','Masonry','Counter'].includes(mode)){
           for(const duration of mode==='Titan'?[34,48]:[20]){
             seconds=duration
             movie=completedTake(p,seconds)

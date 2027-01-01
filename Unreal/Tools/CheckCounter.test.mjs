@@ -8,21 +8,22 @@ import fs from 'node:fs'
 const dir=fs.mkdtempSync(join(tmpdir(),'counter-'))
 const path=join(dir,'Counter.log')
 after(()=>{fs.unlinkSync(path);fs.rmdirSync(dir)})
+const frames=20*24
 const trace=[
   'Fighter bounds 0.62 player 0.2 0.5 rival 0.6 0.8',
   'Vertical bounds 0.62 player 0.1 0.9 rival 0.2 0.8',
   'Loaded muscle brute 0.62 inward faces 0 of 12540',
   'Counter dodge 0.583 grounded 1',
-  ...Array.from({length:288},(_,i)=>
+  ...Array.from({length:frames},(_,i)=>
     `Foot bulk ${i+1} mask 9 cut 0 ratios 1.006 1.014 1.012 0.985`),
   'Wrist caught at 0.667',
   'Pivot foot 0.681 pad 8 leg N V(Z=280.00)',
   'Wrist compression 0.695 load 0.742 indent 1.48 cm',
   'Wrist released at 0.945 arc 59.7 deg speed 1109.6',
   'Counter slam into vehicle at 1.153 work 5940.1 J arrest 995.0',
-  ...Array.from({length:288},(_,i)=>
+  ...Array.from({length:frames},(_,i)=>
     `Final edge ${i+1} initial 80 proposed 3 delivered 3 a 48 b 13 bone 9 holder None finish other`),
-  ...Array.from({length:287},(_,i)=>
+  ...Array.from({length:frames-1},(_,i)=>
     `Lens motion ${50+i} time ${((i+2)/24).toFixed(3)} pitch -18 yaw ${i<173?179:-179} boom 512`)
 ].join('\n')
 
@@ -36,9 +37,9 @@ test('a folded paw can spread across debris while every skin edge stays short',(
   const bad=run(trace.replace('147 mask 9 cut 0 ratios 1.006','147 mask 9 cut 0 ratios 9.353'))
   assert.equal(bad.status,1)
   assert.match(bad.stderr,/paw spread above twice rest at f147 leg 0 ratio 9.353/)
-  const missing=run(trace.replace(/Foot bulk 288 [^\n]*\n/,''))
+  const missing=run(trace.replace(/Foot bulk 480 [^\n]*\n/,''))
   assert.equal(missing.status,1)
-  assert.match(missing.stderr,/expected 288 paw samples, got 287/)
+  assert.match(missing.stderr,/expected 480 paw samples, got 479/)
   assert.equal(run(trace).status,0)
 })
 test('the bus turn cannot stack the fighters through a caught wrist',()=>{
@@ -67,7 +68,7 @@ test('a free forefoot cannot drop with its hip across a level catch',()=>{
   assert.equal(bad.status,1)
   assert.match(bad.stderr,/free foreleg with the hip at frame 53/)
   for(const sample of [flight.replace('53 mask 9','53 mask 11'),flight.replace('53 ground Road','53 ground Step'),
-    flight.replace('17.5','8.6'),flight.replace('68.96','79.01'),flight.replace('foot 1','foot 0')]) {
+    flight.replace('clearance cm 1.2 17.5','clearance cm 1.2 8.6'),flight.replace('68.96','79.01'),flight.replace('foot 1','foot 0')]) {
     const good=run(sample)
     assert.equal(good.status,0,good.stderr)
   }
@@ -140,7 +141,7 @@ test('measure both wrists and count half return only after maximum reach',()=>{
   assert.equal(hit.rival.halfReturnSeconds,.24)
 })
 test('a long natural seam cannot hide a shorter stretched fibre',()=>{
-  const growing=Array.from({length:288},(_,i)=>
+  const growing=Array.from({length:frames},(_,i)=>
     'Fibre growth '+(i+1)+' cm '+(i===23?'50.0000':'0.0000')+' a 54 b 47')
   const fault=run([trace,...growing].join('\n'))
   assert.equal(fault.status,1)

@@ -1133,6 +1133,9 @@ struct FPart
     bool HasBondedPair() const { return Area()>=2.*22.*CourseHeight(); }
     static constexpr double MinSplitMass=4.1;
     bool CastWall() const {return Kind==Wall&&Finish==TEXT("cement")&&Facing.IsEmpty();}
+    // The paint is part of the street atlas. The substrate and the
+    // exposed edges of a mural are fired brick, not a concrete panel.
+    bool Brickwork() const { return Finish==TEXT("brick")||Finish==TEXT("mural"); }
     // A solid shop bay keeps the storefront atlas after fracture.
     // Its paint does not replace the substrate with prop material.
     bool ShopInfill() const {
@@ -1141,10 +1144,10 @@ struct FPart
         if(Finish.EndsWith(TEXT("_pane"))) return true;
         return (Kind==Wall||Kind==Loose)&&(Finish.EndsWith(TEXT("_closed"))||
             Finish==TEXT("market")||Finish==TEXT("bakery")||Finish==TEXT("diner")||
-            Finish==TEXT("repair")||Finish==TEXT("pharmacy")||Finish==TEXT("mural"));
+            Finish==TEXT("repair")||Finish==TEXT("pharmacy"));
     }
     bool Masonry() const {
-        return ShopInfill()||Finish==TEXT("brick")||Finish==TEXT("cement")||Finish==TEXT("ph_edge")||
+        return ShopInfill()||Brickwork()||Finish==TEXT("cement")||Finish==TEXT("ph_edge")||
             HasWindows();
     }
     bool LoadBearing() const {
@@ -1167,7 +1170,7 @@ struct FPart
     void CompactJoint(double Depth);
     ESpall Spall() const {
         if(Glazing()) return ESpall::Glass;
-        return Finish==TEXT("brick")||Finish.StartsWith(TEXT("loft"))||Finish.StartsWith(TEXT("factory"))
+        return Brickwork()||Finish.StartsWith(TEXT("loft"))||Finish.StartsWith(TEXT("factory"))
             ?ESpall::Brick:ESpall::Concrete;
     }
     TArray<FPart> SplitBays(const FStreetTuning& Settings,V Tip=V::ZeroVector,TArray<FPart>* LostPanes=nullptr,TConstArrayView<V> Bearings={},TArray<V>* OpenBeds=nullptr,bool SingleBay=false) const;
@@ -1425,7 +1428,7 @@ struct FStreet
         // Keep the pursuit through the second turn at street pace.
         if(RaidRun) return 28;
         if(Demolition) return 32;
-        if(MasonryRun) return 20;
+        if(MasonryRun||CounterRun) return 20;
         // Stay at the junction long enough to see through the front
         // and judge the dust fifteen seconds after the last blow.
         if(TitanRun&&FollowPedestrian()<0) return 48;

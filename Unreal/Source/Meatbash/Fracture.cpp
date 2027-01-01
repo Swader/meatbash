@@ -133,7 +133,7 @@ double FPart::BreakingSpeed() const
         return PlateLimit(Span);
     // The long direction may be horizontal along a lintel or vertical
     // through a pier. Both can split when they strike a rigid object.
-    if((Finish==TEXT("brick")||Finish==TEXT("ph_edge"))&&Span>94.&&Area()>6350.) {
+    if((Brickwork()||Finish==TEXT("ph_edge"))&&Span>94.&&Area()>6350.) {
         // A 1.8 metre section can still weigh more than a tonne.
         // Losing the long lever makes the short section stronger,
         // but the remaining mortar joints can still open on impact.
@@ -838,7 +838,7 @@ double FPart::MortarContact(const FPart& Outer,const FPart& Inner,V& Contact)
 double FPart::SharedCut(const FPart& A,const FPart& B,double Crush,V& Contact,TPair<V,V>* Edge)
 {
     const V Gap=A.Angle.UnrotateVector(B.Center-A.Center);
-    const double Tol=.001+Crush*((A.Finish==TEXT("brick"))+(B.Finish==TEXT("brick")));
+    const double Tol=.001+Crush*(A.Brickwork()+B.Brickwork());
     if(FMath::Abs(Gap.Y)>.5*(A.Size.Y+B.Size.Y)+Tol||
        FMath::Abs(Gap.Z)>.5*(A.Size.Z+B.Size.Z)+Tol) return 0.;
     const Point Half(.5,.5),Left(A.Size.Y,A.Size.Z),Right(B.Size.Y,B.Size.Z);
@@ -1101,15 +1101,21 @@ TArray<FPart> FPart::PunchPlate(V Hit,double Radius,FRandomStream& Noise) const
             Anchors.Add(PointOfLoad+Across*((Gap+Depth*Lean)*Noise.FRandRange(.86,1.54)/Across.SizeSquared()));
         }
     } else {
+        // A punch spanning a narrow asphalt strip only has two banks.
+        // Extra radial cells can run along a distant bank and split it
+        // down its length, metres beyond the point of contact.
+        const bool AcrossStrip=Kind==Road&&FMath::Min(Bounds.X,Bounds.Y)<=Radius&&
+            FMath::Max(Bounds.X,Bounds.Y)>2.*Radius;
         const double Roll=Noise.FRandRange(-.3f,.3f);
-        for(int k=0;k<8;k++) {
+        const int First=AcrossStrip&&Bounds.Y>Bounds.X?2:0;
+        for(int k=First;k<8;k+=AcrossStrip?4:1) {
             const double A=Roll+(k+Noise.FRandRange(-.16f,.16f))*PI*.25;
             Anchors.Add(PointOfLoad+Point(FMath::Cos(A),FMath::Sin(A))*Radius*Noise.FRandRange(1.67f,2.14f));
         }
     }
     auto Pieces=Layer.Cells(Anchors);
     if(Pieces.IsEmpty()) return Pieces;
-    if(Kind==Wall&&Finish==TEXT("brick")&&Facing.IsEmpty()&&BulkDensity==0.) {
+    if(Kind==Wall&&Brickwork()&&Facing.IsEmpty()&&BulkDensity==0.) {
         // Every prism might later become a free body. Its true mass must
         // meet the 2 kg minimum before it can share a compound inertia.
         const double Whole=Layer.Area(),Minimum=2.*Whole/Layer.Kilograms();
@@ -1139,7 +1145,7 @@ TArray<FPart> FPart::PunchPlate(V Hit,double Radius,FRandomStream& Noise) const
         }
     }
     Pieces[0].Kind=Loose;
-    if(Kind==Wall&&(!Facing.IsEmpty()||CastWall())) {
+    if(Kind==Wall&&(!Facing.IsEmpty()||CastWall()||Finish==TEXT("mural"))) {
         for(int i=1;i<Pieces.Num();i++) {
             Pieces[i].ExposeCut(*this);
             Pieces[i].ExposeCut(Pieces[0]);
@@ -1243,7 +1249,7 @@ bool FPart::ExposeCut(const FPart& Piece)
 {
     // A top-storey bay still carries the original facade in Finish.
     // Only the jambs of a resolved opening put that scan in Facing.
-    if(Kind!=Wall||(Facing.IsEmpty()&&((!CastWall()&&!HasWindows())||Finish!=Piece.Finish))||Facing!=Piece.Facing||Site!=Piece.Site||
+    if(Kind!=Wall||(Facing.IsEmpty()&&((!CastWall()&&!HasWindows()&&Finish!=TEXT("mural"))||Finish!=Piece.Finish))||Facing!=Piece.Facing||Site!=Piece.Site||
        !Angle.Equals(Piece.Angle,.001)||FMath::Abs(Size.X-Piece.Size.X)>.01) return false;
     const bool Inherit=Piece.Kind==Wall;
     if(Inherit&&Piece.TornEdges.IsEmpty()) return false;

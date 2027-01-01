@@ -269,14 +269,15 @@ for(const file of files) {
     const snap=missDrops.find(d=>d.hipCm>9.1&&d.soleCm>9.1)
     if(snap) throw Error(file+' dropped the free foreleg with the hip at frame '+snap.frame)
     if(widest>1) throw Error(file+' lost the elbow contour between both muscle bellies on withdrawal')
-    // Cover every throw, including the second pass by a moving bus.
+    // Cover the throw and the entire aftermath at 24 frames per second.
+    const frames=20*24
     // The street camera flags any turn larger than 16 degrees. Check
     // both axes, including across the +/-180 yaw seam.
-    if(!camera.length||lens[0][0]!==50||lens.at(-1)[0]!==336||camera.length!==286)
+    if(!camera.length||lens[0][0]!==50||lens.at(-1)[0]!==48+frames||camera.length!==frames-2)
       throw Error(`${file} needs a continuous camera trace through the last recovery`)
-    checkSkinEdges(file,report.finalEdges,288)
+    checkSkinEdges(file,report.finalEdges,frames)
     // Many short edges can fan apart without a single 50 cm extension.
-    const paws=checkPawSpread(log)
+    const paws=checkPawSpread(log,frames)
     if(paws.issues.length) throw Error(file+' '+paws.issues[0])
     for(const block of deflections) if(!block.contact||block.sharedFrames<3)
       throw Error(`${file} lost a recoiling arm at ${block.time}`)

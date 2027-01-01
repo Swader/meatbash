@@ -8,7 +8,8 @@ $events=@{
     Titan=@('District walk','City camera','Streetlight released','Sign bracket released','Shoulder contact .* structure .* work')
     Contact=@('District walk','Shoulder contact .* work',"Observer .+ id $Observe speed","(Shoulder|Hand) catch .+ pedestrian $Observe other 1","Recover .+ id $Observe centre")
     Wreck=@('Bodywork dent cab','Engine fire cab','Fuel plume cab')
-    Counter=@('Wrist caught at','Wrist released at','Counter slam into (architecture|vehicle)')
+    Counter=@('Wrist caught at','Wrist released at','Counter slam into architecture',
+              'Local wall failure, [1-9][0-9]* kg released from [1-9][0-9]* kg','Wound .* solved 1 load')
     Sidewalk=@('Player struck standing tree','Sidewalk route 8\.')
     Masonry=@('Single sash lost','Local wall failure')
     Film=@('Separated leg','Strike seated on')
@@ -28,7 +29,7 @@ $events=@{
     Collapse=@('Gravity released','Loss of bearing','Span fractured','Traffic signal disconnected',
                'Player squeezing under debris','Player mantle recovered full radius','Free stride [0-9.]+ cm','Market escape on foot')
 }
-$duration=if($crossing){17}elseif($Mode -in 'Controls','Film','Counter','Arrival','Cover','Breach'){12}elseif($Mode -eq 'Forms'){17}elseif($Mode -eq 'Raid'){28}elseif($Mode -eq 'Collapse'){32}elseif($Mode -eq 'Masonry'){20}elseif($Mode -eq 'Titan'){48}else{9}
+$duration=if($crossing){17}elseif($Mode -in 'Controls','Film','Arrival','Cover','Breach'){12}elseif($Mode -eq 'Forms'){17}elseif($Mode -eq 'Raid'){28}elseif($Mode -eq 'Collapse'){32}elseif($Mode -in 'Masonry','Counter'){20}elseif($Mode -eq 'Titan'){48}else{9}
 if ($Mode -eq 'Cover') {
     node "$PSScriptRoot/CheckStride.mjs" --cover --check $Log
     if ($LASTEXITCODE) {throw 'Cover failed the paw volume or camera movement check. See the first reported frame above.'}

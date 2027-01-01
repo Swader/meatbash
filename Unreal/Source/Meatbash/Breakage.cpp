@@ -165,7 +165,7 @@ static void ReinforcingSteel(Skin* MeshBody,const FPart& Piece,const TArray<V>& 
 struct FShopElevation {
     static constexpr double Width=1736.,Height=410.;
     static bool Brick(const FPart& Piece) {
-        return Piece.Finish==TEXT("brick")&&Piece.Facing.IsEmpty()&&
+        return Piece.Brickwork()&&Piece.Facing.IsEmpty()&&
             FMath::IsNearlyEqual(Piece.Size.Y,Width*Piece.UV.R,.001)&&
             FMath::IsNearlyEqual(Piece.Size.Z,Height*Piece.UV.G,.001);
     }
@@ -674,8 +674,8 @@ Skin* FStreet::WallMesh(const FPart& Body,Skin* Existing,TArray<UBodySetup*>* Pe
         const bool Concrete=Pour||Infill;
         const bool Continuous=Concrete||(Stone&&ReturnWall);
         const bool Tapered=Stone&&P.Kind==FPart::Loose&&!Bonded&&!Pour&&!Faced&&P.Finish!=TEXT("brick");
-        const bool Masonry=Stone&&(P.Finish==TEXT("brick")||P.Finish==TEXT("ph_edge"));
-        const bool FiredClay=Masonry&&P.Finish==TEXT("brick");
+        const bool Masonry=Stone&&(P.Brickwork()||P.Finish==TEXT("ph_edge"));
+        const bool FiredClay=Masonry&&P.Brickwork();
         const bool BrickJamb=P.Kind==FPart::Wall&&Faced&&P.Finish==TEXT("brick");
         // Keep the broken faces within the original fracture planes.
         // Scaling each corner independently used to recess the end of
@@ -729,7 +729,7 @@ Skin* FStreet::WallMesh(const FPart& Body,Skin* Existing,TArray<UBodySetup*>* Pe
                     Bevel.Add(A);
                 }
                 Vert.Add(A);Normals.Add(V(Side,0,0));
-                if((Side>0&&(!Masonry||Faced))||Window) Coords.Emplace(1-(P.UV.B+C.X*P.UV.R),P.UV.A+(1-C.Y)*P.UV.G);
+                if((Side>0&&(!Masonry||Faced||P.Finish==TEXT("mural")))||Window) Coords.Emplace(1-(P.UV.B+C.X*P.UV.R),P.UV.A+(1-C.Y)*P.UV.G);
                 else if(ReturnWall) Coords.Add(FShopElevation::Lining(P,A));
                 else Coords.Emplace(A.Y/227.,-A.Z/227.);
             }
@@ -8399,7 +8399,7 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
             const FFractureBond PlateBond(*this,Object);
             const FDeckCut FormerPlate(P.Kind==FPart::Floor?Object:nullptr);
             Remove(Object);
-            if(Infill&&(!P.Facing.IsEmpty()||P.CastWall())) ExposeWallCuts(*this,Pieces);
+            if(Infill&&(!P.Facing.IsEmpty()||P.CastWall()||P.Finish==TEXT("mural"))) ExposeWallCuts(*this,Pieces);
             // The central plug and the edge stones share one strike.
             // Treat them as a single mass until the bonds separate.
             double Detached=0.;
@@ -8431,7 +8431,7 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
             // The loosened aggregate has to pass its own cut. Apply
             // the same physical seam width that the release impulse
             // below already assumes. The compacted edge keeps its mass.
-            if(Infill&&P.ShopInfill()) {
+            if(Infill&&(P.ShopInfill()||P.Finish==TEXT("mural"))) {
                 const double Pressure=FMath::SmoothStep(.0,CrushSpeed,Arrest);
                 for(auto& Chunk:ReleaseGroup) Chunk.CompactJoint(Tune.JointCrush*Pressure);
             }
@@ -8460,7 +8460,15 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
                     BackWork=FMath::Min(Left,.00005*StrikerKg*SpeedLeft*SpeedLeft)*FMath::Square(Axis|BehindPlug.ImpactNormal);
                 }
             } else if(!ReleaseGroup.IsEmpty()) {
-                const double Budget=FMath::Min(Arrest,Velocity.Size()*FMath::Sqrt(.45*Ratio/.121));
+                double Budget=FMath::Min(Arrest,Velocity.Size()*FMath::Sqrt(.45*Ratio/FPart::OpeningKineticFraction));
+                // The jamb confines the plug until it has travelled one
+                // wall thickness. Limit separation across the bed to the
+                // crushed joint in that time. The shared momentum still
+                // carries the full released mass into the room.
+                if(Infill&&FShopElevation::Brick(P)&&!Unseat) {
+                    const double Speed=FMath::Abs(Through|P.Angle.Vector());
+                    Budget=FMath::Min(Budget,Speed*Tune.JointCrush/P.Size.X);
+                }
                 Releases=FPart::Release(ReleaseGroup,At,H.ImpactNormal,Budget,Through,V::ZeroVector,Tune.JointCrush);
                 for(int i=0;i<ReleaseGroup.Num();i++) {
                     const auto& Chunk=ReleaseGroup[i];

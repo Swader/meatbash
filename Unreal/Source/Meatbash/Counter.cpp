@@ -245,8 +245,18 @@ void FStreet::TurnCounter(float Dt,bool Hold)
     // the tension runs across the planted shoulder. A long upward
     // pull instead carries the opponent over a car at release.
     const double Clearance=R*FMath::Clamp(.32*Strength/Ratio,.14,.53);
-    const double Lift=(Rival.Radius()-R+Clearance)*FMath::SmoothStep(.0,.176,Age);
-    const double Vertical=((Lift-Separation.Z)*91.-World->GetGravityZ())*FMath::Min(1.,Support)*Set-Relative.Z*14.;
+    // Dampen motion relative to the rising wrist. A damper aimed at
+    // zero velocity brakes the lift itself. Use the slope of the same
+    // lift curve and let a slack grip coast when the heel comes free.
+    constexpr double RiseTime=.176;
+    const double Rise=Rival.Radius()-R+Clearance;
+    const double Phase=FMath::Clamp(Age/RiseTime,0.,1.);
+    const double Lift=Rise*FMath::SmoothStep(0.,1.,Phase);
+    const double LiftSpeed=Rise*6.*Phase*(1.-Phase)/RiseTime;
+    const double Plant=FMath::Min(1.,Support)*Set;
+    const double Damping=Separation.Z<Lift&&Relative.Z>0.?Plant:1.;
+    const double Vertical=((Lift-Separation.Z)*91.-World->GetGravityZ()+14.*LiftSpeed)*Plant-
+        Relative.Z*(14.*Damping);
     const V Force=(Axis*Pull+Tangent*Angular+Up*Vertical).GetClampedToMaxSize(11900.*Strength)*Mr;
     // Combine the closing fingers with the force carried across their
     // contact. Both wrists use this pressure until the grip releases.
@@ -329,7 +339,21 @@ bool FStreet::CounterImpact(const FContact& Contact,float Dt,float& ApproachTime
     // increase the solver impulse beyond the actual closing stroke.
     const double Arrest=FMath::Min(Contact.Approach,FMath::Abs(Impulse|Hit.ImpactNormal)/FMath::Max(1.,Kg));
     const double Work=.00005*Kg*Arrest*Arrest;
-    if(Work<Tune.SlamWork) return false;
+    const double Force=FMath::Min(1.46,Work/14800.);
+    // The pane can fail before the shoulder tears. Spend that stop
+    // once, with the same approach and impulse limits as a hard slam.
+    // Leave glancing contact and a moving target to their own solvers.
+    if(Work<Tune.SlamWork) {
+        if(Counter.Turning()||Vehicle||Other->IsSimulatingPhysics()) return false;
+        const FPart* Face=Parts.Find(Other);
+        if(Face&&!(Face->Masonry()||Face->Glazing())) return false;
+        const double Yield=Face?FMath::Min(Tune.ChipThreshold(*Face),Tune.Threshold(*Face)):
+            FMath::Min3(Tune.GlassBreak,Tune.BrickChip,Tune.ConcreteChip);
+        if(Force<Yield) return false;
+        Counter.Landed=true;
+        Impact(Hit,-Hit.ImpactNormal*Arrest,Force,Kg,Rival.Body);
+        return true;
+    }
     if(Review&&Vehicle) {
         auto* Hull=CastChecked<Skin>(Other);
         UE_LOG(LogTemp,Display,TEXT("Visible bodywork %.3f %s separation %.2f cm at %s"),
@@ -353,7 +377,7 @@ bool FStreet::CounterImpact(const FContact& Contact,float Dt,float& ApproachTime
     // contact event drives its dent and ignition. Only immovable scenery
     // needs a separate fracture request here.
     if(!Other->IsSimulatingPhysics())
-        Impact(Hit,-Hit.ImpactNormal*Arrest,FMath::Min(1.46,Work/14800.),Kg,Rival.Body);
+        Impact(Hit,-Hit.ImpactNormal*Arrest,Force,Kg,Rival.Body);
     // The core has already stopped. The leading shoulder takes the
     // load while the pelvis keeps travelling. Feed the differential
     // velocity to the existing springs without a second body impulse.

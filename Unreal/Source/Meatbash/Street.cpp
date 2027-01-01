@@ -179,7 +179,7 @@ void AStreetPawn::BeginPlay()
     else if(S.FloodRun) Start=V(1231,539,100);
     else if(S.Demolition||S.PlaySlot==3) Start=V(2010,2321,106);
     else if(S.WreckRun) Start=V(1570,-470,104);
-    else if(S.CounterRun) Start=V(1201,-93,97);
+    else if(S.CounterRun) Start=V(-7390,-429,97);
     else if(S.SidewalkRun) Start=V(3385,-266,102);
     else if(S.PlaySlot==6) Start=V(1571,514,108);
     else if(S.Breach) Start=V(1740,195,95);
@@ -201,7 +201,7 @@ void AStreetPawn::BeginPlay()
     S.Spawn(S.Player,Start,S.PlaySlot==5?2:0);
     const bool Exposed=S.FinalRun||S.RaidRun;
     S.Rival.Mass=Exposed?15.f:120.f;
-    S.Spawn(S.Rival,Opening?V(3790,-221,113):Exposed?V(-393,0,51):Barricade?V(2050,0,105):S.CounterRun?V(1201,371,107):(S.FloodRun||S.WreckRun)?V(-3560,117,105):V(767,154,100),3);
+    S.Spawn(S.Rival,Opening?V(3790,-221,113):Exposed?V(-393,0,51):Barricade?V(2050,0,105):S.CounterRun?Start+V(0,464,10):(S.FloodRun||S.WreckRun)?V(-3560,117,105):V(767,154,100),3);
     if(S.SurgeRun||S.PlaySlot==2) {S.View.Yaw=180;S.Player.Facing=-V::ForwardVector;}
     if(S.FloodRun) {S.SideView=true;S.View.Yaw=142;S.Player.Facing=Dir(S.View.Vector());}
     if(S.Breach||S.PlaySlot==6||Barricade) {S.View.Yaw=90; S.Player.Facing=V::RightVector; S.SideView=S.Breach&&!FreeCamera;}
@@ -1018,16 +1018,23 @@ void FStreet::Step(APlayerController* PC,float Dt)
         Player.Facing=Dir(View.Vector());
     } else if(CounterRun) {
         // Same player inputs as a sidestep and a timed parry. Aim the
-        // release by letting go while the opponent arcs past the taxi.
+        // release toward the brick mural across the pavement.
         // A missed wrist leaves the previous dodge time intact. The
         // next windup is still a new opportunity for a human player.
-        if(!Counter.Turning()&&Rival.Charge>.63f&&Time-Counter.DodgeAt>1.f&&Time-Counter.Released>1.f) {
-            I.Move=Up^Player.Facing;
+        if(!Counter.Landed&&!Counter.Turning()&&Rival.Charge>.63f&&Time-Counter.DodgeAt>1.f&&Time-Counter.Released>1.f) {
+            I.Move=Player.Facing^Up;
             I.Dodge=true;
         }
         I.Parry=!Counter.Turning()&&Player.Parry<=0.f&&Rival.Charge>.71f;
         I.Brace=I.Parry||(Counter.Turning()&&Counter.Arc<46.);
-        if(Time>2.7&&Time<3.12) I.Move=-Player.Facing;
+        // Cut off the retreat along the curb, step in behind the
+        // follow-up, then circle back out into the lane to guard.
+        if(Counter.Landed&&Time>2.7) {
+            const V Guard=Time<5.4?V(-7400,-404,0):Time<10.?V(-7120,-304,0):
+                Time<17.2?V(-7550,-318,0):V(-7670,-99,0);
+            const V Coast=Flat(Player.Body->GetPhysicsLinearVelocity())*.22;
+            I.Move=((Guard-Flat(P)-Coast)/189.).GetClampedToMaxSize(1.);
+        }
         I.Strike=Time>4.22&&Time<5.02;
     } else if(SidewalkRun) {
         // Approach the street tree with ordinary movement held against

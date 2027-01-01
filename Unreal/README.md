@@ -10,11 +10,17 @@ Run `node Tools/Retention.mjs` from `Unreal` to preview. Add `--apply` to run th
 
 ## Current Windows prototype
 
-[Play Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) · [Compare Windows 2396](Builds/Continuity2396/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
+[Play Windows 2681](Builds/Continuity2681/Windows/Meatbash.exe) · [Watch the 20-second duel](Evidence/Windows2680/Counter/Counter.mp4) · [Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) · [Compare Windows 2396](Builds/Continuity2396/Windows/Meatbash.exe) · [Windows builds](Builds/) · [Watch the highlights](Evidence/Highlights/meatbash-highlights.mp4) · [Compare recordings](Evidence/Continuity.html)
 
 Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.exe`. Keep **Engine** and **Meatbash** beside the executable. Each build has its own save folder. Windows 2396, 2430 and 2455 write save format 037. Windows 2477 writes 038, which adds moving brick joints. Windows 2493 and 2523 write 03a and keep connected groups with more than one load path. Keep separate copies if you switch between builds.
 
-Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
+Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a wall or vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
+
+### Throw Saffron into a brick wall
+
+Start **2 · Bell Street**. Stand on level asphalt with a brick shop behind you. Lock on with **Tab**, step sideways with **Left Shift** as Saffron strikes, then hold **K** to catch the wrist. Let go as the swing lines up with the wall. A foot on the curb can cost you enough traction to miss. Glass can break at a lower impact energy than it takes to wound Saffron.
+
+[Watch the throw](Evidence/Windows2680/Counter/Counter.mp4) or [read its collision log](Evidence/Windows2680/Counter/PackageCounter.log). At 100 kg, Boulder throws 120 kg Saffron at 11.43 m/s. The wall takes a 6.69 kJ hit and sheds 445 kg. Look under the green poster as the dust clears. To record the duel with the normal controls, run `pwsh -File Tools/Run.ps1 -Mode Counter -Orbit` from `Unreal`. Windows 2681 adds a fix for impacts across narrow asphalt strips after the recording.
 
 ### Colossus playtest
 
