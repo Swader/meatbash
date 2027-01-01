@@ -2356,7 +2356,7 @@ struct FStreet
     float LessonDelay=0.f;
     float StageTime=0,DepartureHour=0,DepartureRain=0;
     TOptional<V> GlideDeck;
-    bool SidewalkRun=false,MasonryRun=false,ArrivalRun=false,FinalRun=false,RaidRun=false,FormsRun=false,WingsRun=false;
+    bool SidewalkRun=false,MasonryRun=false,ArrivalRun=false,FinalRun=false,RaidRun=false,FormsRun=false,WingsRun=false,WingTrial=false;
     Skin* Observer=nullptr;
     V DepartureEye=V::ZeroVector,DepartureTarget=V::ZeroVector;
     Skin* NextBird=nullptr;

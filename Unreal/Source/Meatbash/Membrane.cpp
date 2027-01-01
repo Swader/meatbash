@@ -1921,34 +1921,29 @@ void FStreet::DrawMembrane(const V* Nodes)
     auto Node=[&](int w,int i,int j) {
         return Nodes[(w*Ribs+FMath::Clamp(i,0,Ribs-1))*Steps+FMath::Clamp(j,0,Steps-1)];
     };
-    // Sample the bicubic patch through the control net. Ends are clamped.
-    auto Sample=[&](int w,double FI,double FJ) {
-        const int i=FMath::Min(int(FI),Ribs-2),j=FMath::Min(int(FJ),Steps-2);
-        const double TI=FI-i,TJ=FJ-j;
-        V Row[4];
-        for(int a=0;a<4;++a) {
-            const int ii=i-1+a;
-            Row[a]=CatmullRom(Node(w,ii,j-1),Node(w,ii,j),Node(w,ii,j+1),Node(w,ii,j+2),TJ);
-        }
-        return CatmullRom(Row[0],Row[1],Row[2],Row[3],TI);
-    };
-    TArray<V> P;
+    // Reused between frames: the membrane is redrawn every glide frame.
+    static TArray<V> P,N,Lane,CP,CN;
+    static TArray<float> Slack,Soft,ChordRun;
+    static TArray<FVector2D> UV0,UV1,CU0,CU1;
+    static TArray<FColor> Tag,CTag;
+    static TArray<FProcMeshTangent> T,CT;
+    static TArray<int32> Faces,CFaces;
+    // Separable bicubic refinement: first along the span of every control
+    // rib, then across the chord. Ends are clamped.
+    Lane.SetNumUninitialized(2*Ribs*NJ);
+    for(int w=0;w<2;++w) for(int ii=0;ii<Ribs;++ii) for(int j=0;j<NJ;++j) {
+        const double FJ=double(j)/CJ;
+        const int jj=FMath::Min(int(FJ),Steps-2);
+        Lane[(w*Ribs+ii)*NJ+j]=CatmullRom(Node(w,ii,jj-1),Node(w,ii,jj),Node(w,ii,jj+1),Node(w,ii,jj+2),FJ-jj);
+    }
+    auto LaneAt=[&](int w,int ii,int j){return Lane[(w*Ribs+FMath::Clamp(ii,0,Ribs-1))*NJ+j];};
     P.SetNumUninitialized(2*Bank);
-    for(int w=0;w<2;++w) for(int i=0;i<NI;++i) for(int j=0;j<NJ;++j)
-        P[w*Bank+i*NJ+j]=Sample(w,double(i)/CI,double(j)/CJ);
-    // The control net pleats between its rays to carry load; drawn as is,
-    // the pleats stack like petals. Relax them across the chord so each
-    // bank reads as one continuous sheet. The leading edge, the seam and
-    // the free tips keep their solved positions.
-    for(int Pass=0;Pass<3;++Pass) {
-        TArray<V> Soft=P;
-        for(int w=0;w<2;++w) for(int i=1;i<NI-1;++i) for(int j=1;j<NJ;++j) {
-            const int k=w*Bank+i*NJ+j;
-            const double Keep=FMath::SmoothStep(.85,1.,double(j)/(NJ-1));
-            const V Mean=(P[k-NJ]+P[k+NJ])*.5;
-            Soft[k]=FMath::Lerp(P[k],Mean,.5*(1.-Keep));
-        }
-        P=MoveTemp(Soft);
+    for(int w=0;w<2;++w) for(int i=0;i<NI;++i) {
+        const double FI=double(i)/CI;
+        const int ii=FMath::Min(int(FI),Ribs-2);
+        const double TI=FI-ii;
+        for(int j=0;j<NJ;++j)
+            P[w*Bank+i*NJ+j]=CatmullRom(LaneAt(w,ii-1,j),LaneAt(w,ii,j),LaneAt(w,ii+1,j),LaneAt(w,ii+2,j),TI);
     }
     // Both banks share the seam along the spine.
     for(int i=0;i<NI;++i) P[i*NJ]=P[Bank+i*NJ]=(P[i*NJ]+P[Bank+i*NJ])*.5;
@@ -1959,39 +1954,61 @@ void FStreet::DrawMembrane(const V* Nodes)
         return FMath::Pow(1.-FMath::Square(FMath::Sin(Finger)),3.);
     };
     const double Growth=FMath::Clamp(double(Web.Opening),0.,1.);
-    // The skin is slung between the fingers: each panel sags a little
-    // below the struts, deepest mid-span, taut at the body and the hem.
-    {
-        TArray<V> Slung=P;
-        for(int w=0;w<2;++w) for(int i=1;i<NI-1;++i) for(int j=1;j<NJ-1;++j) {
-            const int k=w*Bank+i*NJ+j;
-            const V Across=P[k+NJ]-P[k-NJ],Along=P[k+1]-P[k-1];
-            const V Dorsal=((Across^Along)*(w?-1.:1.)).GetSafeNormal(1.e-6,Up);
-            const double U=double(i)/(NI-1),Reach=double(j)/(NJ-1);
-            const double Panel=(1.-Vein(U))*FMath::Sin(PI*FMath::Min(1.,Reach*1.15))*
-                FMath::SmoothStep(.02,.1,U)*(1.-FMath::SmoothStep(.9,1.,U));
-            Slung[k]=P[k]-Dorsal*(R*.055*Panel*Growth);
+    // Struts: the leading edge, three fingers and the trailing flank.
+    int Struts[5]={0,0,0,0,NI-1};
+    for(int f=1;f<4;++f) {
+        double Best=-1.;
+        for(int i=0;i<NI;++i) {
+            const double U=double(i)/(NI-1);
+            if(FMath::Abs(U-.25*f)>.08) continue;
+            const double Score=Vein(U);
+            if(Score>Best) {Best=Score;Struts[f]=i;}
         }
-        P=MoveTemp(Slung);
+    }
+    // The solved net pleats between its rays to carry load; drawn as is
+    // the pleats stack like petals. Stretch each panel taut between its two
+    // struts instead: a ruled sheet that billows slightly, whose free edge
+    // is one catenary per span, drawn in toward the body between the tips.
+    for(int w=0;w<2;++w) for(int s=0;s<4;++s) {
+        const int I0=Struts[s],I1=Struts[s+1];
+        if(I1-I0<2) continue;
+        for(int j=1;j<NJ;++j) {
+            const double Reach=double(j)/(NJ-1);
+            const V& A=P[w*Bank+I0*NJ+j];
+            const V& B=P[w*Bank+I1*NJ+j];
+            const V RootMid=(P[w*Bank+I0*NJ]+P[w*Bank+I1*NJ])*.5;
+            const double Width=V::Dist(A,B);
+            const V Across=(B-A).GetSafeNormal(1.e-6,G.Facing);
+            const V Along=(P[w*Bank+((I0+I1)/2)*NJ+j]-P[w*Bank+((I0+I1)/2)*NJ+j-1]).GetSafeNormal(1.e-6,Up);
+            const V Dorsal=((Across^Along)*(w?-1.:1.)).GetSafeNormal(1.e-6,Up);
+            const double Taut=.9*FMath::SmoothStep(.0,.35,Reach);
+            for(int i=I0+1;i<I1;++i) {
+                const double t=double(i-I0)/(I1-I0),Bow=4.*t*(1.-t);
+                const V Base=FMath::Lerp(A,B,t);
+                const V Inward=(RootMid-Base).GetSafeNormal(1.e-6,-Along);
+                const V Ruled=Base+Inward*(Width*.24*Bow*Reach*Reach*Reach)
+                    -Dorsal*(Width*.05*Bow*FMath::Sin(PI*Reach)*Growth);
+                V& At=P[w*Bank+i*NJ+j];
+                At=FMath::Lerp(At,Ruled,Taut);
+            }
+        }
     }
     // Rest coordinates: arc length from the leading edge (chord) and
     // from the body (span), in metres. Keep the largest seen this glide.
     const bool FirstFrame=Web.Rest.Num()!=2*Bank;
     if(FirstFrame) Web.Rest.Init(FVector2f(0.f,0.f),2*Bank);
-    TArray<float> Slack;
     Slack.Init(0.f,2*Bank);
     for(int w=0;w<2;++w) {
-        TArray<float> Chord;
-        Chord.Init(0.f,NJ);
+        ChordRun.Init(0.f,NJ);
         for(int i=0;i<NI;++i) {
             double Span=0.;
             for(int j=0;j<NJ;++j) {
                 const int k=w*Bank+i*NJ+j;
                 double SpanStep=0.,ChordStep=0.;
                 if(j) {SpanStep=V::Dist(P[k],P[k-1])*.01;Span+=SpanStep;}
-                if(i) {ChordStep=V::Dist(P[k],P[k-NJ])*.01;Chord[j]+=ChordStep;}
+                if(i) {ChordStep=V::Dist(P[k],P[k-NJ])*.01;ChordRun[j]+=ChordStep;}
                 FVector2f& Seat=Web.Rest[k];
-                const FVector2f Now(Chord[j],float(Span));
+                const FVector2f Now(ChordRun[j],float(Span));
                 // Gathered tissue: the local step is shorter than it was
                 // when this patch was fully drawn.
                 if(!FirstFrame) {
@@ -2007,18 +2024,15 @@ void FStreet::DrawMembrane(const V* Nodes)
         }
     }
     // Slack spreads over a few cells so the wrinkles read as folds.
-    {
-        TArray<float> Soft=Slack;
-        for(int w=0;w<2;++w) for(int i=1;i<NI-1;++i) for(int j=1;j<NJ-1;++j) {
-            const int k=w*Bank+i*NJ+j;
-            Soft[k]=.4f*Slack[k]+.15f*(Slack[k-1]+Slack[k+1]+Slack[k-NJ]+Slack[k+NJ]);
-        }
-        Slack=MoveTemp(Soft);
+    Soft=Slack;
+    for(int w=0;w<2;++w) for(int i=1;i<NI-1;++i) for(int j=1;j<NJ-1;++j) {
+        const int k=w*Bank+i*NJ+j;
+        Soft[k]=.4f*Slack[k]+.15f*(Slack[k-1]+Slack[k+1]+Slack[k-NJ]+Slack[k+NJ]);
     }
-    TArray<V> N;
+    Swap(Slack,Soft);
     N.Init(V::ZeroVector,2*Bank);
     const bool Init=Web.Sheet->GetNumSections()==0;
-    TArray<int32> Faces;
+    if(Init) {Faces.Reset();CFaces.Reset();}
     for(int w=0;w<2;++w) for(int i=1;i<NI;++i) for(int j=1;j<NJ;++j) {
         const int k=w*Bank+i*NJ+j,a=k-NJ-1,b=k-NJ,c=k-1;
         V Cross=((P[k]-P[a])^(P[c]-P[b]))*.5;
@@ -2030,9 +2044,13 @@ void FStreet::DrawMembrane(const V* Nodes)
         }
     }
     for(int i=0;i<NI;++i) N[i*NJ]=N[Bank+i*NJ]=N[i*NJ]+N[Bank+i*NJ];
-    TArray<FVector2D> UV0,UV1;
-    TArray<FColor> Tag;
-    TArray<FProcMeshTangent> T;
+    // Occlusion where the sheet is sewn to the body and tucked against
+    // each strut, so it reads as attached rather than laid on top.
+    int StrutOf[NI];
+    for(int i=0,s=0;i<NI;++i) {
+        while(s<3&&i>Struts[s+1]) ++s;
+        StrutOf[i]=s;
+    }
     UV0.SetNumUninitialized(2*Bank);UV1.SetNumUninitialized(2*Bank);
     Tag.SetNumUninitialized(2*Bank);T.SetNumUninitialized(2*Bank);
     const V Right=Up^G.Facing;
@@ -2056,7 +2074,10 @@ void FStreet::DrawMembrane(const V* Nodes)
         const double Flank=(1.-FMath::SmoothStep(.05,.55,Reach))*(1.-.5*U);
         const double Hem=FMath::Max(.42*FMath::SmoothStep(.94,1.,U),.3*FMath::SmoothStep(.93,1.,Reach));
         const double Thick=FMath::Max(FMath::Max(Lead,.9*Seam),FMath::Max(FMath::Max(.85*Bone,.75*Flank),Hem));
-        Tag[k]=FColor(uint8(255*FMath::Clamp(Thick+.35*(1.-Growth),0.,1.)),uint8(255*Bone),150,
+        const int S0=Struts[StrutOf[i]],S1=Struts[StrutOf[i]+1];
+        const double Gap=FMath::Min(i-S0,S1-i)/FMath::Max(1.,.5*(S1-S0));
+        const double Tuck=1.-.62*(1.-FMath::SmoothStep(.0,.14,Reach))-.22*(1.-FMath::SmoothStep(.0,.35,Gap))*(1.-Reach*.5);
+        Tag[k]=FColor(uint8(255*FMath::Clamp(Thick+.35*(1.-Growth),0.,1.)),uint8(255*Bone),uint8(255*FMath::Clamp(Tuck,0.,1.)),
             uint8(255*FMath::Clamp(Slack[k]+.6*(1.-Growth),0.f,1.f)));
     }
     Web.Sheet->SetWorldLocation(Root);
@@ -2065,25 +2086,11 @@ void FStreet::DrawMembrane(const V* Nodes)
     // Fleshy cords: the leading edge and the three inner fingers. Each
     // is a tapered tube riding on its row of the sheet.
     constexpr int Sides=8;
-    int Cords[4]={0,0,0,0};
-    for(int f=1;f<4;++f) {
-        double Best=-1.;
-        for(int i=0;i<NI;++i) {
-            const double U=double(i)/(NI-1);
-            if(FMath::Abs(U-.25*f)>.08) continue;
-            const double Score=Vein(U);
-            if(Score>Best) {Best=Score;Cords[f]=i;}
-        }
-    }
-    TArray<V> CP,CN;
-    TArray<FVector2D> CU0,CU1;
-    TArray<FColor> CTag;
-    TArray<FProcMeshTangent> CT;
-    TArray<int32> CFaces;
+    CP.Reset();CN.Reset();CU0.Reset();CU1.Reset();CTag.Reset();CT.Reset();
     TArray<int,TInlineAllocator<8*NJ>> Spines;
     for(int w=0;w<2;++w) for(int f=0;f<4;++f) {
-        const int i=Cords[f];
-        const double Base=f?.1:.19,Tip=f?.024:.05;
+        const int i=Struts[f];
+        const double Base=f?.13:.24,Tip=f?.03:.06;
         const int First=CP.Num();
         for(int j=0;j<NJ;++j) {
             const int k=w*Bank+i*NJ+j;
@@ -2102,7 +2109,7 @@ void FStreet::DrawMembrane(const V* Nodes)
                 CN.Add(Out.GetSafeNormal());
                 CU0.Add(FVector2D(A*Radius*.01,Web.Rest[k].Y));
                 CU1.Add(FVector2D(Reach,double(i)/(NI-1)));
-                CTag.Add(FColor(255,f?255:120,170,0));
+                CTag.Add(FColor(255,f?255:120,uint8(255*(.55+.45*FMath::SmoothStep(.0,.15,Reach))),0));
                 CT.Add(FProcMeshTangent(Side,false));
                 if(j&&s<Sides) {
                     const int a=First+(j-1)*(Sides+1)+s,b=a+1,c=a+Sides+1,d=c+1;
