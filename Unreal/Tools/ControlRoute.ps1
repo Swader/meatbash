@@ -1,6 +1,6 @@
-param([string]$Mode,[switch]$Corner,[switch]$Hatch,[switch]$Snack,[switch]$Latch,[switch]$Cable,[switch]$Leap,[switch]$Hang,[switch]$Flank,[switch]$Kick,[switch]$MawClimb,[switch]$StriderClimb,[switch]$Traverse,[switch]$Pendulum,[switch]$Crossing,[switch]$Orbit)
-if ($Hatch -or $Snack -or $Corner -or $Latch -or $Cable -or $Leap -or $Hang -or $Flank -or $Kick -or $MawClimb -or $StriderClimb -or $Traverse -or $Pendulum -or $Crossing) {
-    $cases=@($Hatch,$Snack,$Corner,$Latch,$Cable,$Leap,$Hang,$Flank,$Kick,$MawClimb,$StriderClimb,$Traverse,$Pendulum,$Crossing) | Where-Object {$_}
+param([string]$Mode,[switch]$Corner,[switch]$Hatch,[switch]$Snack,[switch]$Latch,[switch]$Cable,[switch]$Leap,[switch]$Hang,[switch]$Flank,[switch]$Kick,[switch]$MawClimb,[switch]$StriderClimb,[switch]$Traverse,[switch]$Pendulum,[switch]$Crossing,[switch]$Circuit,[switch]$Orbit)
+if ($Hatch -or $Snack -or $Corner -or $Latch -or $Cable -or $Leap -or $Hang -or $Flank -or $Kick -or $MawClimb -or $StriderClimb -or $Traverse -or $Pendulum -or $Crossing -or $Circuit) {
+    $cases=@($Hatch,$Snack,$Corner,$Latch,$Cable,$Leap,$Hang,$Flank,$Kick,$MawClimb,$StriderClimb,$Traverse,$Pendulum,$Crossing,$Circuit) | Where-Object {$_}
     if ($Mode -ne 'Controls' -or @($cases).Count -ne 1) {throw 'Select one route with -Mode Controls.'}
 }
 if ($Orbit) {
@@ -19,6 +19,7 @@ if ($StriderClimb) { '-StreetStriderClimb' }
 if ($Traverse) { '-StreetTraverse' }
 if ($Pendulum) { '-StreetPendulum' }
 if ($Crossing) { '-StreetCrossing' }
+if ($Circuit) { '-StreetCircuit' }
 if ($Hatch -or $Snack) {
     '-StreetHatch'
 }

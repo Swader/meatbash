@@ -762,7 +762,9 @@ struct FMantleWire : FShaftSweep {
 
     static void ReadSkin(TArray<V>& Earlier,const FCreature& G,const FProcMeshSection& Last,const FTransform& PreviousSkin) {
         Earlier.Reserve(G.Pose.Num());
-        for(const auto& Pt:Last.ProcVertexBuffer) Earlier.Add(PreviousSkin.TransformPosition(Pt.Position));
+        const auto* History=G.LastPrint();
+        for(int i=0;i<Last.ProcVertexBuffer.Num();++i)
+            Earlier.Add(PreviousSkin.TransformPosition(FCreature::FPrint::Position(History,Last.ProcVertexBuffer,i)));
         for(const auto& Seam:G.SeamSources) Earlier[Seam.X]=Earlier[Seam.Y];
     }
 
@@ -932,12 +934,13 @@ static bool FoldOverdrawsPrint(FSkinPlane Plane,V Site,V OldSite,const FTransfor
 // overdraws even one of them and the earlier contact can pay the move.
 static FSkinPlane GuidePrint(const Chaos::FImplicitObject& Hull,const FBox& Bounds,FSkinPlane Seat,
     const int32* Face,TConstArrayView<V> Pose,TConstArrayView<FProcMeshVertex> Previous,
-    const FTransform& PriorToSkin,const FTransform& ToHull,double Stroke,const FLimbMotion* Moving=nullptr)
+    const FTransform& PriorToSkin,const FTransform& ToHull,double Stroke,const FLimbMotion* Moving=nullptr,
+    const FCreature::FPrint* History=nullptr)
 {
     auto Overdraw=[&](FSkinPlane Plane,const Chaos::FImplicitObject* Approach=nullptr) {
         for(int j=0;j<3;++j) {
             const int Id=Face[j];
-            if(FoldOverdrawsPrint(Plane,Pose[Id],Previous[Id].Position,PriorToSkin,ToHull,Stroke,Approach)) return true;
+            if(FoldOverdrawsPrint(Plane,Pose[Id],FCreature::FPrint::Position(History,Previous,Id),PriorToSkin,ToHull,Stroke,Approach)) return true;
         }
         return false;
     };
@@ -945,7 +948,7 @@ static FSkinPlane GuidePrint(const Chaos::FImplicitObject& Hull,const FBox& Boun
     V Old[3],Aim[3];
     for(int j=0;j<3;++j) {
         const int Id=Face[j];
-        Old[j]=ToHull.TransformPosition(PriorToSkin.TransformPosition(Previous[Id].Position));
+        Old[j]=ToHull.TransformPosition(PriorToSkin.TransformPosition(FCreature::FPrint::Position(History,Previous,Id)));
         Aim[j]=ToHull.TransformPosition(Pose[Id]);
     }
     FSkinPlane Stop;
@@ -1142,6 +1145,16 @@ bool CheckBuriedHeel()
     }
     return Valid;
 }
+
+// Only valid for the current physics step, through mesh publication.
+struct FCreature::FLoadedSkin {
+    TConstArrayView<V> FreeSurface;
+    double PadDraw=0.;
+    TArray<FBodyInstance*,TInlineAllocator<12>> Loose,Backing;
+    bool HasContacts() const { return !Loose.IsEmpty()||!Backing.IsEmpty(); }
+    V Heel[4]{};
+    bool Embedded[4]{};
+};
 
 void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform* PriorFrame,
                        TConstArrayView<FSoftTread> Pressed,TConstArrayView<FTransform> PriorJoints)
@@ -1413,6 +1426,9 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         return FMath::Lerp(Point,Into,Draw);
     };
     if(Enveloped>0.f) for(V& Point:Pose) Point=InThroat(Point,IntakePose);
+    // Capture reach before either last frame's print or this frame's
+    // load can draw a corner away from its moving joint.
+    TArray<V> FreeSurface=Pose;
     // Resolve the moving sole before fitting the skin to the crowd.
     // If a runner loses balance, the shin can roll over the new bones
     // instead of folding around a full-height capsule for one frame.
@@ -1420,10 +1436,12 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         const auto* Last=Hide->GetProcMeshSection(0);
         if(Last&&Last->ProcVertexBuffer.Num()==Pose.Num()&&Last->SectionLocalBox.IsValid) {
             const FBox Path=Last->SectionLocalBox.TransformBy(*PriorFrame)+
-                FBox(Pose.GetData(),Pose.Num()).TransformBy(Hide->GetComponentTransform());
+                FBox(FreeSurface.GetData(),FreeSurface.Num()).TransformBy(SkinFrame);
             Street.StepOnCrowd(*this,D,*PriorFrame,*Last,Path,Dt);
         }
     }
+    FLoadedSkin SkinBed;
+    TArray<FBodyInstance*,TInlineAllocator<12>> FoldSupports;
     // Each convex hull supplies a separating plane through its nearest
     // point. All vertices on its near side imply the same for the faces
     // between them, including the thin edges that radial samples missed.
@@ -1481,7 +1499,6 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         // between the pressure fit and the fold passes.
         struct FClearHook {FBodyInstance* Body; int Member; int Leg;};
         TArray<FClearHook,TInlineAllocator<4>> ClearHooks;
-        TArray<FBodyInstance*,TInlineAllocator<12>> FoldSupports;
         auto MountedHull=[](const FPart* Receiver) {
             // The same fixed support can change from a column to a pier
             // when the floor breaks. Its finite ends do not change.
@@ -1621,6 +1638,12 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                 // tile that overlapped the skin, including broken curbs.
                 auto* Rigid=Object->GetBodyInstance(NAME_None,true,Hit.GetItemIndex());
                 if(!Rigid) continue;
+                // Fixed pavement and a brick lying on it can present
+                // the same normal. Keep both surfaces for the final fit.
+                if(Mobile&&!Meal) {
+                    if(Rigid->IsInstanceSimulatingPhysics()) SkinBed.Loose.AddUnique(Rigid);
+                    else SkinBed.Backing.AddUnique(Rigid);
+                }
                 // A pad can touch a tread and run into the riser of the
                 // very same object. Test the actual members, not just
                 // the one nearest to the ankle. Preserve the support
@@ -2397,6 +2420,10 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                 CarriedSkin.SetTranslation(V::ZeroVector);
             }
         }
+        const auto* History=LastPrint();
+        auto PriorPointAt=[&](int Id) {
+            return FPrint::Position(History,PriorFold,Id);
+        };
         const double ReleasedPadStroke=PadSpeedLimit()*Dt/Scale;
         // Project the whole finite bound along the ankle's inward
         // normal. A print beyond its far support can keep all tangent
@@ -2422,7 +2449,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
             const auto* Carrier=Lip.Carrier;
             V First=V::ZeroVector,Last=V::ZeroVector;
             if(Carrier) {
-                const V OldWorld=PriorFrame->TransformPosition(PriorFold[Id].Position);
+                const V OldWorld=PriorFrame->TransformPosition(PriorPointAt(Id));
                 First=Carrier->Start.InverseTransformPositionNoScale(OldWorld);
                 Last=Carrier->End.InverseTransformPositionNoScale(OldWorld+Travel);
                 From=Anchor+(First-Last)/Scale;
@@ -2456,7 +2483,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
             V FromOld=V::ZeroVector;
             double Share=0.;
             if(Crushed&&Leg>=0&&D.P[Vertex].Z<.59&&!Toes[Leg].Seated&&!Toes[Leg].Embedded&&!PriorFold.IsEmpty()) {
-                FromOld=Center+Start-CarriedSkin.TransformPosition(PriorFold[Vertex].Position);
+                FromOld=Center+Start-CarriedSkin.TransformPosition(PriorPointAt(Vertex));
                 Share=D.PadInfluence(Vertex,false);
                 const double Reach=FMath::Max(ReleasedPadStroke,FromOld.Size());
                 const V Recovery=(FromOld+Request).GetClampedToMaxSize(Reach)-FromOld;
@@ -2608,7 +2635,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                     TOptional<V> PriorSole;
                     const bool Pinned=Crushed&&!Toe.Seated;
                     if(!PriorFold.IsEmpty()&&(Pinned||(Bone%3==0&&PriorJoints.IsValidIndex(Leg)))) {
-                        V Held=CarriedSkin.TransformPosition(PriorFold[i].Position)-Toe.Local;
+                        V Held=CarriedSkin.TransformPosition(PriorPointAt(i))-Toe.Local;
                         if(!Pinned) {
                             // A tread carries a seated ankle. A free ankle
                             // can step away while the stretched pad recovers.
@@ -2667,7 +2694,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                     // Keep the carried heel on its approach side instead
                     // of pulling it through to the ankle's tangent.
                     if(Pinned&&!Toe.Embedded&&!PriorFold.IsEmpty()&&Fitted!=Relative) {
-                        const V OldHeel=CarriedSkin.TransformPosition(PriorFold[i].Position)-Toe.Local;
+                        const V OldHeel=CarriedSkin.TransformPosition(PriorPointAt(i))-Toe.Local;
                         if(V::DistSquared(OldHeel,Fitted)>FMath::Square(ReleasedPadStroke)) {
                             V Step=Relative-OldHeel;
                             bool UsedEnd=false;
@@ -2712,7 +2739,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                     if(!(OpenSocket?Link.Open:Link.Closed)||D.Bones[Peer].R!=Bone||D.P[Peer].Z>=.18) continue;
                                     const V PriorPoint=PriorJoints[Leg].TransformPositionNoScale(Rest[Peer]);
                                     const V Other=Pads[Leg].Joint.TransformPositionNoScale(Rest[Peer])-Toe.Local+
-                                        CarriedSkin.TransformVector(PriorFold[Peer].Position-PriorPoint);
+                                        CarriedSkin.TransformVector(PriorPointAt(Peer)-PriorPoint);
                                     const double Limit2=FMath::Square(double(Street.Tune.FibreStretch))*Link.RestSquared+.000036;
                                     if(V::DistSquared(*PriorSole,Other)>FMath::Max(Toe.PrintRadius2,Limit2)) Allow(Other,Limit2);
                                 }
@@ -2740,7 +2767,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         // print before fitting the connected faces and sweep.
                         // A new radial projection can cross the whole panel.
                         if(Pinned&&!PriorFold.IsEmpty()) {
-                            const V Origin=CarriedSkin.TransformPosition(PriorFold[i].Position);
+                            const V Origin=CarriedSkin.TransformPosition(PriorPointAt(i));
                             Point=Center+SlideFibre(Origin-Center,Point-Origin,Leg,i);
                         } else Point=Center+(Point-Center)*FitMantle(Point-Center);
                     }
@@ -3135,7 +3162,11 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         // The gliding surface belongs to this skin. Fitting isolated
         // sail points last could thread a triangle through a mast.
         if(Spreading) {
+            // The web moves the skin itself. Carry that intentional travel
+            // into the free pose before any rails can pin the deployed hem.
+            const TArray<V> Folded=Pose;
             Street.Web.Spread(*this,D);
+            for(int i=0;i<Pose.Num();++i) FreeSurface[i]+=Pose[i]-Folded[i];
             // Share the chest tangent along the chord before seating
             // individual creases and hems.
             for(const auto& Press:SailRails) for(int i=0;i<Pose.Num();++i)
@@ -3283,6 +3314,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
             const int Common=OldSkin&&OldSkin->ProcVertexBuffer.Num()==Pose.Num()?
                 FMath::Min(Faces.Num(),OldSkin->ProcIndexBuffer.Num()):0;
             const auto PriorToSkin=Common?PriorFrame->GetRelativeTransform(Frame):FTransform::Identity;
+            auto OldPoint=[&](int Id) {return FPrint::Position(History,OldSkin->ProcVertexBuffer,Id);};
             for(int Pass=0;Pass<8;++Pass) {
                 MovedFrom.Init();
                 bool Changed=false;
@@ -3295,7 +3327,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                         FBox Bounds(ForceInit);
                         D.FoldCorners(k,i,Faces.Num(),PriorCount,[&](int Id,bool Earlier) {
                             Bounds+=Pose[Id];
-                            if(Earlier) Bounds+=PriorToSkin.TransformPosition(OldSkin->ProcVertexBuffer[Id].Position);
+                            if(Earlier) Bounds+=PriorToSkin.TransformPosition(OldPoint(Id));
                         });
                         Groups[k].Add(Bounds);
                     }
@@ -3468,7 +3500,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                         // rotation and any motion outside this local fold.
                                         V Old[3];
                                         for(int j=0;j<3;++j) {
-                                            const V Site=OldSkin->ProcVertexBuffer[Faces[Face+j]].Position;
+                                            const V Site=OldPoint(Faces[Face+j]);
                                             Old[j]=Carried?Carrier->Start.InverseTransformPosition(PriorFrame->TransformPosition(Site)):
                                                 ToHull.TransformPosition(PriorToSkin.TransformPosition(Site));
                                         }
@@ -3535,7 +3567,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                     if((!Moving||StillMember)&&Face<Common&&!Box.IsInside(A)&&!Box.IsInside(B)&&!Box.IsInside(C)) {
                                         V Old[3];
                                         for(int j=0;j<3;++j) Old[j]=ToHull.TransformPosition(PriorToSkin.TransformPosition(
-                                            OldSkin->ProcVertexBuffer[Faces[Face+j]].Position));
+                                            OldPoint(Faces[Face+j])));
                                         if(FSkinPlane::ClearsRim(Box,Old,Points)) continue;
                                     }
                                     // Separate the few affected faces first.
@@ -3575,7 +3607,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                                         }
                                         if((StillMember||FixedMember||Plate.IsSet())&&!Toes[k].Seated&&Face<Common)
                                             SeatPlane=GuidePrint(Hull,Box,SeatPlane,Faces.GetData()+Face,Pose,PriorFold,
-                                                PriorToSkin,ToHull,ReleasedPadStroke,Plate?&Plate.GetValue():nullptr);
+                                                PriorToSkin,ToHull,ReleasedPadStroke,Plate?&Plate.GetValue():nullptr,History);
                                         Out=SeatPlane.Normal;
                                         PlaneHeight=SeatPlane.Height;
                                     }
@@ -3632,7 +3664,8 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
             const auto* Last=Hide->GetProcMeshSection(0);
             if(Last&&Last->ProcVertexBuffer.Num()==Pose.Num()&&Last->SectionLocalBox.IsValid) {
                 const FTransform PreviousSkin=PriorFrame->GetRelativeTransform(Frame);
-                const FBox Range=Last->SectionLocalBox.TransformBy(PreviousSkin)+FBox(Pose.GetData(),Pose.Num());
+                FBox Range=Last->SectionLocalBox.TransformBy(PreviousSkin)+FBox(Pose.GetData(),Pose.Num());
+                if(History) Range+=History->Bounds.TransformBy(PreviousSkin);
                 for(const auto& Lead:Street.MovingWires) {
                     const auto* Track=Street.RigidReceivers.Find(Lead);
                     if(!Lead.IsValid()||!Track||Track->Step!=Street.Frame) continue;
@@ -3807,7 +3840,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         const double HideBegin=Street.Stress?FPlatformTime::Seconds():0.;
         if(Street.Stress) Street.Cost.SteelFold+=HideBegin-SteelBegin;
         if(PriorFrame&&SkinStep!=INDEX_NONE&&SkinStep+1==Street.Frame)
-            SlideHide(Street,D,*PriorFrame);
+            SlideHide(Street,D,*PriorFrame,FreeSurface);
         if(Street.Stress) Street.Cost.HideSlide+=FPlatformTime::Seconds()-HideBegin;
         PawStage(TEXT("slide"));
         SkinIntake=IntakePose;
@@ -3842,6 +3875,10 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                 UE_LOG(LogTemp,Display,TEXT("Wall tread %d id %d skin %.2f vertex %d at %s on %s slot %d normal %s"),
                     Street.Frame-48,k,FMath::Sqrt(Distance)*Scale,Closest,*Frame.TransformPosition(Pose[Closest]).ToCompactString(),
                     *GetNameSafe(Paw.Base.Get()),Paw.Instance,*Paw.Normal.ToCompactString());
+        }
+        if(SkinBed.HasContacts()) for(int k=0;k<4;++k) if(!(Severed&(1<<k))) {
+            SkinBed.Heel[k]=Toes[k].Local;
+            SkinBed.Embedded[k]=Toes[k].Embedded;
         }
         const int Tried=SupportMask>>6;
         if(Mobile) for(int j=Plants.Num()-1;j>=0;j--) {
@@ -3903,7 +3940,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
                 };
                 const int HeldTip=Plant.TreadDigit;
                 if(HeldTip!=Closest&&PriorFrame&&PriorFold.IsValidIndex(HeldTip)&&WithinTread(HeldTip)&&
-                   V::DistSquared(Frame.TransformPosition(Pose[HeldTip]),PriorFrame->TransformPosition(PriorFold[HeldTip].Position))<=
+                   V::DistSquared(Frame.TransformPosition(Pose[HeldTip]),PriorFrame->TransformPosition(PriorPointAt(HeldTip)))<=
                        TreadGap*TreadGap&&Touches(HeldTip,true)) continue;
                 if(Touches(Closest)) continue;
                 // The leading toe may overhang a step. Keep a heel
@@ -3924,7 +3961,9 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         }
     }
     WetHide(Street.Bursts,Dt);
-    PublishSkin(D);
+    SkinBed.FreeSurface=FreeSurface;
+    SkinBed.PadDraw=FScan::SeatReach(Street.Tune.FibreStretch);
+    PublishSkin(D,false,&SkinBed);
 }
 
 // Touch the deformed surface once. The vertex then carries the deposit
@@ -4017,24 +4056,312 @@ void FCreature::WetHide(TConstArrayView<FFlood> Pools,float Dt)
     });
 }
 
-void FCreature::PublishSkin(const FScan& D)
+// The last contact, pressure fit or debris pass can still unfold
+// a triangle after the compliant solver. Bound the actual draw mesh
+// independently of the received pose, including re-publication by
+// fragments and UV copies on the other side of a seam.
+void FScan::ReleaseFolds(TArray<V>& Surface,bool Open,TConstArrayView<FProcMeshVertex> Submitted,TConstArrayView<int> Changed) const
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_ReleaseFolds);
+    // The lip carries the attached limb. A short stitch should draw
+    // adjacent skin toward the lip instead of folding the aperture.
+    TBitArray<> Lip(false,Surface.Num());
+    for(int k=Open?0:1;k<Rims.Num();++k) for(int i:Rims[k]) {
+        if(NextCopy[i]==INDEX_NONE) continue;
+        int j=i;
+        do {
+            Lip[j]=true;
+            j=NextCopy[j];
+        } while(j!=i);
+    }
+    // A vertex that just took a load has much less freedom to move
+    // than its unsupported neighbours. Give all copies the same
+    // mobility. Retain some movement even for two opposed contacts.
+    for(int i:Changed) {
+        int j=i;
+        do {
+            Lip[j]=true;
+            j=NextCopy[j];
+        } while(j!=i);
+    }
+    // Some faces contain two different atlas indices at exactly
+    // the same rest point. They have no positive-length link.
+    if(Changed.IsEmpty()) for(int i=0;i<Surface.Num();++i) {
+        const int Next=NextCopy[i];
+        if(Next==i||Next==INDEX_NONE||Surface[i]==Surface[Next]) continue;
+        for(int Copy=Next;Copy!=i;Copy=NextCopy[Copy]) Surface[Copy]=Surface[i];
+    }
+    TArray<int,TInlineAllocator<128>> Pending;
+    auto Move=[&](int i,V At) {
+        if(At==Surface[i]) return;
+        int Copy=i;
+        do {
+            Surface[Copy]=At;
+            Copy=NextCopy[Copy];
+        } while(Copy!=i);
+        Pending.Add(i);
+    };
+    auto Inspect=[&](int i,bool First) {
+        for(int k=StretchOffset[i];k<StretchOffset[i+1];++k) {
+            const auto& Link=StretchEdges[k];
+            const int j=Link.Vertex;
+            if((First&&j<i)||!(Open?Link.Open:Link.Closed)) continue;
+            if(V::DistSquared(Surface[i],Surface[j])<=4.5*4.5*Link.RestSquared) continue;
+            // Project along the fibre, so an oblique pull cannot kink
+            // the ring as independent axis clamps would. Keep some
+            // slack between the correction and activation lengths.
+            V A=Surface[i],B=Surface[j];
+            const V Gap=A-B;
+            const double Target=4.*FMath::Sqrt(Link.RestSquared);
+            const V Excess=Gap*(1.-Target/Gap.Size());
+            const double Share=Lip[i]==Lip[j]?.5:Lip[i]?.02:.98;
+            A-=Excess*Share;
+            B+=Excess*(1.-Share);
+            Move(i,A);
+            Move(j,B);
+        }
+    };
+    // Once the full skin is fitted, pressure only disturbs the
+    // welded corners in the contact patch and their neighbours.
+    if(!Changed.IsEmpty()) Pending.Append(Changed.GetData(),Changed.Num());
+    else for(int i=0;i<Surface.Num();++i) if(NextCopy[i]!=INDEX_NONE) Inspect(i,true);
+    // Revisiting every changed fan closes the boundary of the repair.
+    // With fixed positive inverse masses each projection decreases
+    // squared mass-weighted distance to the feasible bind pose. The
+    // half-edge margin prevents a chase after sub-ulp corrections.
+    while(!Pending.IsEmpty()) Inspect(Pending.Pop(EAllowShrinking::No),false);
+
+    // A lodged fragment can press again after the limbs have been
+    // drawn. Their roots are already fixed. Carry the last safe fold
+    // out from each root only as far as the contact can overdraw it.
+    // Each restored fan is from the same bounded mesh and stays put.
+    if(Submitted.IsEmpty()) return;
+    check(Submitted.Num()==Surface.Num());
+    for(int i=0;i<Surface.Num();++i) if(Lip[i]) Move(i,Submitted[i].Position);
+    while(!Pending.IsEmpty()) {
+        const int i=Pending.Pop(EAllowShrinking::No);
+        for(int k=StretchOffset[i];k<StretchOffset[i+1];++k) {
+            const auto& Link=StretchEdges[k];
+            const int j=Link.Vertex;
+            if((Open?Link.Open:Link.Closed)&&V::DistSquared(Surface[i],Surface[j])>4.5*4.5*Link.RestSquared)
+                Move(j,Submitted[j].Position);
+        }
+    }
+}
+
+const FCreature::FPrint* FCreature::LastPrint() const
+{
+    return ContactPrint&&ContactPrint->Mesh.Get()==Hide&&ContactPrint->Compression.Num()==Pose.Num()?ContactPrint.Get():nullptr;
+}
+
+V FCreature::SocketVertex(int i) const
+{
+    // Attach to the visible membrane, not the underlying pressure node.
+    const auto* Mesh=Hide->GetProcMeshSection(0);
+    return Mesh&&Mesh->ProcVertexBuffer.Num()==Pose.Num()?Mesh->ProcVertexBuffer[i].Position:Pose[i];
+}
+
+// Carry a contact lift out along the actual welded fibres. The surface
+// starts within the strain limit. Moving only along N preserves the
+// transverse component of each fibre. Its remaining length sets how
+// far one end can rise before it must lift its neighbour too.
+static void LiftFold(const FScan& D,TArray<V>& Points,bool Open,int Corner,V Step,
+                     TArray<int,TInlineAllocator<128>>& Changed)
+{
+    const V N=Step.GetSafeNormal();
+    struct FLift { int Id; double Distance; };
+    TArray<FLift,TInlineAllocator<32>> Front;
+    auto Raise=[&](int Id,double Distance) {
+        const V Moved=Points[Id]+N*Distance;
+        int Copy=Id;
+        do {
+            Points[Copy]=Moved;
+            Copy=D.NextCopy[Copy];
+        } while(Copy!=Id);
+        Changed.Add(Id);
+        Front.Add({Id,Distance});
+    };
+    if(N.IsZero()) return;
+    Raise(Corner,Step.Size());
+    // Spread as a wave. A depth-first walk along a taut grid can
+    // revisit the same corner through every longer path first.
+    for(int Head=0;Head<Front.Num();++Head) {
+        const auto From=Front[Head];
+        for(int k=D.StretchOffset[From.Id];k<D.StretchOffset[From.Id+1];++k) {
+            const auto& Link=D.StretchEdges[k];
+            if(!(Open?Link.Open:Link.Closed)) continue;
+            const V Gap=Points[From.Id]-Points[Link.Vertex];
+            const double Limit2=4.5*4.5*Link.RestSquared;
+            const double Excess=Gap.SizeSquared()-Limit2;
+            if(Excess<=0.) continue;
+            const double Along=Gap|N;
+            if(Along<=0.) continue;
+            // Do not advance a neighbour farther than the driving point.
+            // Leave a narrow margin so roundoff cannot undo the seat.
+            const double Slack=FMath::Sqrt(FMath::Max(.0,Along*Along-Excess));
+            const double Carry=FMath::Min(From.Distance,Along-.98*Slack);
+            if(Carry>1.e-8) Raise(Link.Vertex,Carry);
+        }
+    }
+}
+
+// The last motion sweep can carry one foot over the corner of a
+// second rotating plate. Its pressure nodes must keep the paid stroke,
+// but the skin between them can still bend round the solid. Fit actual
+// skin triangles against the *current* hulls, revisiting fixed supports
+// after a moving contact, without applying a second impulse.
+static void SeatLoadedSkin(const FScan& D,TArray<V>& Points,bool Open,const FCreature& G,
+    const FCreature::FLoadedSkin& SkinBed)
+{
+    const FTransform& SkinFrame=G.Hide->GetComponentTransform();
+    const V Chest=G.Pos();
+    const double PadWidth=G.Radius()*FCreature::PadScale(1.);
+    TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_SeatLoadedSkin);
+    const auto& Faces=Open?D.Extended:D.Index;
+    constexpr int BatchSize=FScan::FoldBatch;
+    TArray<FBox,TInlineAllocator<128>> Groups[4];
+    TArray<int,TInlineAllocator<128>> Changed;
+    FBox LimbBounds[4];
+    for(int Pass=0;Pass<12;++Pass) {
+        for(int k=0;k<4;++k) {
+            if(G.Severed&(1<<k)) continue;
+            Groups[k].Reset();
+            LimbBounds[k].Init();
+            for(int j=0;j<D.LimbFaces[k].Num();j+=BatchSize) {
+                FBox Bounds(ForceInit);
+                D.FoldCorners(k,j,Faces.Num(),0,[&](int i,bool) {Bounds+=Points[i];});
+                LimbBounds[k]+=Bounds;
+                Groups[k].Add(Bounds);
+            }
+        }
+        Changed.Reset();
+        for(const auto* Set:{&SkinBed.Loose,&SkinBed.Backing}) for(auto* Rigid:*Set) {
+            VisitContactHulls(*Rigid,[&](const auto& Hull,const FTransform& BodyFrame,const FBox& Box) {
+                const FTransform Local=SkinFrame.GetRelativeTransform(BodyFrame);
+                const FBox Around=Box.TransformBy(Local.Inverse());
+                const V Centre=BodyFrame.InverseTransformPosition(Chest);
+                Chaos::FVec3 Axis;
+                const double Gap=Hull.PhiWithNormal(Centre,Axis);
+                if(Gap<=0.) return;
+                const FSkinPlane Bearing{Axis,(Centre|Axis)-Gap};
+                for(int k=0;k<4;++k) {
+                    if((G.Severed&(1<<k))||!LimbBounds[k].IsValid||!LimbBounds[k].Intersect(Around)) continue;
+                    const auto& Limb=D.LimbFaces[k];
+                    const V Heel=Local.TransformPosition(SkinBed.Heel[k]);
+                    TOptional<FSkinPlane> Common;
+                    for(int g=0;g<Groups[k].Num();++g) {
+                        if(!Groups[k][g].IsValid||!Groups[k][g].Intersect(Around)) continue;
+                        const int Stop=FMath::Min(Limb.Num(),(g+1)*BatchSize);
+                        for(int n=g*BatchSize;n<Stop&&Limb[n]<Faces.Num();++n) {
+                            const int First=Limb[n];
+                            V P[3];
+                            FBox Span(ForceInit);
+                            for(int j=0;j<3;++j) {
+                                P[j]=Local.TransformPosition(Points[Faces[First+j]]);
+                                Span+=P[j];
+                            }
+                            if(!Span.Intersect(Box)) continue;
+                            const double Slack=FMath::Min3(P[0]|Axis,P[1]|Axis,P[2]|Axis)-Bearing.Height;
+                            if(Slack>=-.04) continue;
+                            const V* Pad=FoldBearing(D,First,SkinBed.Embedded[k],Heel);
+                            FSkinPlane Seat=Bearing;
+                            if(Seat.SeatFold(Hull,Box,P,Centre,Pad,Slack)>=-.04) continue;
+                            V Witness;
+                            if(ProbeTriangle(Hull,P[0],P[1],P[2],Witness,.04)<=.04) continue;
+                            // A thin sash can pass between adjacent fibres
+                            // even when its long edge spans several feet.
+                            // Keep the whole pad on one side of loose stock
+                            // that fits between its heel and toe.
+                            if(Set==&SkinBed.Loose&&Box.GetSize().GetMin()<=PadWidth) {
+                                if(!Common.IsSet()) {
+                                    FSkinPlane Side=Bearing;
+                                    if(!SkinBed.Embedded[k]) GuideCalf(Hull,Centre,Axis,Gap,Heel,Side.Normal,Side.Height);
+                                    Common=Side;
+                                }
+                                Seat=Common.GetValue();
+                            }
+                            // All three corners must leave by the same side,
+                            // including either side of a split texture seam.
+                            for(int j=0;j<3;++j) {
+                                const int Id=Faces[First+j];
+                                const V Here=Local.TransformPosition(Points[Id]);
+                                const double Lift=Seat.Height+FSkinPlane::Clearance-(Here|Seat.Normal);
+                                if(Lift<=0.) continue;
+                                const V Step=Local.InverseTransformVector(Seat.Normal*Lift);
+                                LiftFold(D,Points,Open,Id,Step.GetClampedToMaxSize(.21),Changed);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        if(Changed.IsEmpty()) break;
+        // Contact cannot override the strain limit, even when a gap
+        // closes completely between two moving supports.
+        D.ReleaseFolds(Points,Open,{},Changed);
+    }
+}
+
+void FCreature::PublishSkin(const FScan& D,bool KeepSockets,const FLoadedSkin* SkinBed)
 {
     // LoadScan reverses the winding of the entire sculpt. Deciding
     // direction from the current angle to the bind pose flipped the
     // highlight by 180 degrees as a loaded fold turned past vertical.
     const bool Open=Tendon->IsVisible();
     const auto& Faces=Open?D.Extended:D.Index;
+    // Pose carries the contact solver's paid motion. Its nodes can
+    // still be recovering from opposing loads. The render skin spans
+    // those nodes elastically regardless of their remaining travel.
+    TArray<V> SkinPose=Pose;
+    const auto* Existing=Hide->GetProcMeshSection(0);
+    TConstArrayView<FProcMeshVertex> Submitted;
+    if(KeepSockets&&Existing&&Open==OpenShoulder&&Existing->ProcVertexBuffer.Num()==Pose.Num())
+        Submitted=MakeConstArrayView(Existing->ProcVertexBuffer);
+    // A chip pressing after the limb pass adds to the compressed
+    // surface that was just drawn, including any plate underneath.
+    if(!Submitted.IsEmpty()) if(const auto* Print=LastPrint())
+        for(int i=0;i<SkinPose.Num();++i) SkinPose[i]-=Print->Compression[i];
+    // A pressure node can be far from its unloaded joint inside a
+    // compressed fold. It must still spend a full stroke to recover.
+    // Reject only the outward draw of the visible membrane beyond
+    // both the moving anatomy and the width of its own pad. Never
+    // use last frame's stretched surface to extend either allowance.
+    if(SkinBed) {
+        const auto Free=SkinBed->FreeSurface;
+        const FBox Envelope(Free.GetData(),Free.Num());
+        const double Width=PadScale(1.),Draw=SkinBed->PadDraw;
+        for(int i=0;i<SkinPose.Num();++i) {
+            const double Gap=V::DistSquared(SkinPose[i],Free[i]);
+            if(Gap<=Width*Width) continue;
+            const double Outside=Envelope.ComputeSquaredDistanceToPoint(SkinPose[i]);
+            if(Outside<=Draw*Draw) continue;
+            const double Peel=FMath::SmoothStep(Draw*Draw,4.*Draw*Draw,Outside)*
+                FMath::SmoothStep(Width*Width,FMath::Square(Width+Draw),Gap);
+            SkinPose[i]=FMath::Lerp(SkinPose[i],Free[i],Peel);
+        }
+    }
+    D.ReleaseFolds(SkinPose,Open,Submitted);
+    if(SkinBed&&SkinBed->HasContacts()) SeatLoadedSkin(D,SkinPose,Open,*this,*SkinBed);
+    // A pressure node can travel only one recovery stroke per step.
+    // Preserve its offset from the bounded membrane. Re-publishing a
+    // pose must never spend a second stroke or displace its socket.
+    if(ContactPrint&&UsesPads()) {
+        ContactPrint->Mesh=Hide;
+        ContactPrint->Bounds=FBox(Pose.GetData(),Pose.Num());
+        ContactPrint->Compression.SetNumUninitialized(Pose.Num());
+        for(int i=0;i<Pose.Num();++i) ContactPrint->Compression[i]=Pose[i]-SkinPose[i];
+    }
     FaceFrames.SetNumUninitialized(Faces.Num()/3);
     ParallelFor(TEXT("MantleAreas"),FaceFrames.Num(),2048,[&](int i) {
         const int a=Faces[i*3],b=Faces[i*3+1],c=Faces[i*3+2];
-        const V B=Pose[b]-Pose[a],C=Pose[c]-Pose[a];
+        const V B=SkinPose[b]-SkinPose[a],C=SkinPose[c]-SkinPose[a];
         const V Normal=C^B;
         const auto Slope=D.GrainSlope[i];
         FaceFrames[i]={Normal,FVector3f((B*Slope.X+C*Slope.Y).GetSafeNormal()),float(Normal.Size())};
     });
-    Normals.SetNumUninitialized(Pose.Num());
-    Tangents.SetNumUninitialized(Pose.Num());
-    SkinDraw.SetNumUninitialized(Pose.Num());
+    Normals.SetNumUninitialized(SkinPose.Num());
+    Tangents.SetNumUninitialized(SkinPose.Num());
+    SkinDraw.SetNumUninitialized(SkinPose.Num());
     ParallelFor(TEXT("MantleNormals"),Normals.Num(),2048,[&](int i) {
         V N=V::ZeroVector,Along=V::ZeroVector;
         double Area=0.,Rest=0.;
@@ -4080,7 +4407,7 @@ void FCreature::PublishSkin(const FScan& D)
         V Axis=V::VectorPlaneProject(Along,Normals[i]);
         if(!Axis.Normalize()&&Range.X<Range.Y&&D.Adjacent[Range.X]<FaceFrames.Num()) {
             const int First=3*D.Adjacent[Range.X];
-            const V Edge=Pose[Faces[First+1]]-Pose[Faces[First]];
+            const V Edge=SkinPose[Faces[First+1]]-SkinPose[Faces[First]];
             Axis=V::VectorPlaneProject(Edge,Normals[i]).GetSafeNormal();
         }
         Tangents[i].TangentX=Axis;
@@ -4106,14 +4433,14 @@ void FCreature::PublishSkin(const FScan& D)
         if(OpenAmount<=0.) continue;
         const auto& Ring=D.Rims[k];
         V Centre=V::ZeroVector,Axis=V::ZeroVector;
-        for(int i:Ring) Centre+=Pose[i];
+        for(int i:Ring) Centre+=SkinPose[i];
         Centre/=Ring.Num();
         for(int j=0;j<Ring.Num();j++)
-            Axis+=(Pose[Ring[j]]-Centre)^(Pose[Ring[(j+1)%Ring.Num()]]-Centre);
+            Axis+=(SkinPose[Ring[j]]-Centre)^(SkinPose[Ring[(j+1)%Ring.Num()]]-Centre);
         Axis.Normalize();
         for(const auto& Point:D.Insertions[k].Collar) {
             const int i=Point.Vertex;
-            const V Side=V::VectorPlaneProject(Pose[i]-Centre,Axis).GetSafeNormal();
+            const V Side=V::VectorPlaneProject(SkinPose[i]-Centre,Axis).GetSafeNormal();
             const V Normal=(Side+Axis*.13).GetSafeNormal();
             const double Mix=OpenAmount*FMath::Square(Point.Influence)*.94;
             Normals[i]=FMath::Lerp(Normals[i],Normal,Mix).GetSafeNormal();
@@ -4127,11 +4454,10 @@ void FCreature::PublishSkin(const FScan& D)
             Tangents[i].TangentX=V::VectorPlaneProject(Along,Normals[i]).GetSafeNormal();
         }
     }
-    const auto* Existing=Hide->GetProcMeshSection(0);
-    if(Open!=OpenShoulder||!Existing||Existing->ProcVertexBuffer.Num()!=Pose.Num()) {
-        Hide->CreateMeshSection(0,Pose,Faces,Normals,D.UV,D.Grain,SkinFilm,SkinDraw,Pigment,Tangents,false);
+    if(Open!=OpenShoulder||!Existing||Existing->ProcVertexBuffer.Num()!=SkinPose.Num()) {
+        Hide->CreateMeshSection(0,SkinPose,Faces,Normals,D.UV,D.Grain,SkinFilm,SkinDraw,Pigment,Tangents,false);
         OpenShoulder=Open;
-    } else Hide->UpdateMeshSection(0,Pose,Normals,{},{},SkinFilm,SkinDraw,Pigment,Tangents);
+    } else Hide->UpdateMeshSection(0,SkinPose,Normals,{},{},SkinFilm,SkinDraw,Pigment,Tangents);
     SkinCuts=Severed;
     SeamSources.Empty();
     // An empty update preserves the old UVs. Publish the last dry
@@ -4158,7 +4484,24 @@ void FStreet::LoadTissue(UPrimitiveComponent* Body,V ForcePoint,V Direction,doub
         }
         Cut.Center=Bounds.GetCenter();
         Cut.Scale=Bounds.GetExtent().GetMax();
-        if(const auto* Part=Parts.Find(Body);Part&&Part->Kind==FPart::Meat&&
+        const auto* Part=Parts.Find(Body);
+        if(Part&&Part->Kind==FPart::Meat&&(Part->Leg>=0||Part->Finish==TEXT("cut"))) {
+            // Skin, muscle, fascia and marrow use the same positions.
+            // Fit their shared edge once, before drawing any section.
+            Cut.CutSkin=MakeShared<FScan>();
+            auto& Scan=*Cut.CutSkin;
+            Scan.P=Cut.Rest;
+            for(int s=0;s<Cut.Surface->GetNumSections();++s) {
+                const auto* CutLayer=Cut.Surface->GetProcMeshSection(s);
+                if(CutLayer&&CutLayer->ProcVertexBuffer.Num()==Scan.P.Num())
+                    for(uint32 Index:CutLayer->ProcIndexBuffer) Scan.Index.Add(Index);
+            }
+            TMap<V,int32> Unique;
+            TArray<int32> Weld;
+            for(int i=0;i<Scan.P.Num();++i) Weld.Add(Unique.FindOrAdd(Scan.P[i],i));
+            Scan.BindFans(Weld);
+        }
+        if(Part&&Part->Kind==FPart::Meat&&
            (Part->Finish==TEXT("rat")||Part->Finish==TEXT("cat")||Part->Finish==TEXT("dog"))) {
             Cut.Limbs.SetNum(11);
             Cut.Travel=Body->GetPhysicsLinearVelocity();
@@ -4196,6 +4539,7 @@ void FStreet::RelaxTissue(float Dt)
             if(!Cut.Release.IsEmpty()) Cut.Pose[i]+=(Cut.Release[i]+Unseat)*Cut.Extension;
         }
         if(!Cut.Limbs.IsEmpty()) RelaxAnimal(It.Key(),Cut,Dt);
+        if(Cut.CutSkin) Cut.CutSkin->ReleaseFolds(Cut.Pose,false);
         for(int s=0;s<Cut.Surface->GetNumSections();s++) {
             auto* Section=Cut.Surface->GetProcMeshSection(s);
             if(Section->ProcVertexBuffer.Num()!=Cut.Rest.Num()) continue;

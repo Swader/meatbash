@@ -896,20 +896,25 @@ void FScan::LoadRoots(const FString& Path)
         if((From.Y+1)%Edges.Num()==To.Y) Edges[From.Y]=FIntPoint(A,B);
         if((To.Y+1)%Edges.Num()==From.Y) Edges[To.Y]=FIntPoint(B,A);
     }
+    BindFans(Weld);
     for(int k=0;k<Count;k++) {
         auto& Site=Insertions[k];
-        const auto& Rim=Rims[k];
+        auto& Rim=Rims[k];
         auto Corner=[&](int j,int Id) {
             if(Id<0) UE_LOG(LogTemp,Fatal,TEXT("Open socket %s %d at %d"),*Path,k,j);
             return Rim[j]==Id?j:Rim.Num()+Site.Splits.AddUnique(FIntPoint(j,Id));
         };
+        // A cap-only UV copy no longer moves with the open mantle.
+        // Anchor its leg to the surviving corner of that same seam
+        // before assigning the strip's split UVs at either end.
+        for(int j=0;j<Rim.Num();++j)
+            if(NextCopy[Rim[j]]==INDEX_NONE&&Site.Edges[j].X>=0) Rim[j]=Site.Edges[j].X;
         for(int j=0;j<Rim.Num();j++) {
             const auto& Edge=Site.Edges[j];
             const int Start=Corner(j,Edge.X);
             Site.Strip.Emplace(Start,Corner((j+1)%Rim.Num(),Edge.Y));
         }
     }
-    BindFans(Weld);
     BindShoulder(Weld);
     // Pick a dorsal point once in the unposed sculpt. A height
     // maximum in world space would crawl across a rolling animal.

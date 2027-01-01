@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import assert from 'node:assert/strict'
 const log=fs.readFileSync(process.argv[2],'utf8')
 const crossing=log.includes('-StreetCrossing')
-const frames=crossing?408:288
+const circuit=log.includes('-StreetCircuit')
+const frames=circuit?1440:crossing?408:288
 const rows=[],eyes=[]
 for(const line of log.split(/\r?\n/)) {
   const match=/LogTemp: Display: (Controls|Orbit) (\d+) (.+)/.exec(line)
@@ -69,7 +70,7 @@ for(const [i,p] of rows.entries()){
     assert(Math.abs(y/x-b/a)*.63<.16,'Lateral player jump at '+p.shot)
     assert(Math.hypot(x-a,y-b,z-c)<r*1.65,'Camera jumped relative to the body at '+p.shot)
   }
-  if((latch||cable||leapAway||hang||kick||descend||pendulum)&&p.pitch>15.25) {
+  if((circuit||latch||cable||leapAway||hang||kick||descend||pendulum)&&p.pitch>15.25) {
     assert(delta(lens.yaw,p.yaw)<.02&&lens.pitch>=15.24&&lens.pitch<=p.pitch+.02&&p.pitch-lens.pitch<24,
       'Aim left frame while sliding over a ledge at '+p.shot)
   } else assert(delta(lens.yaw,p.yaw)<.02&&Math.abs(lens.pitch-p.pitch)<.02,'Lost camera control at '+p.shot)
@@ -77,7 +78,7 @@ for(const [i,p] of rows.entries()){
     const prev=rows[i-1]
     assert(delta(p.yaw,prev.yaw+p.dx*.15)<.02,'Horizontal sensitivity at '+p.shot)
     if(landing.has(p.shot)) {
-      assert((latch||crossing)&&p.dy===0&&p.pitch>=-15&&p.pitch<=prev.pitch&&prev.pitch-p.pitch<=3.81&&
+      assert((circuit||latch||crossing)&&p.dy===0&&p.pitch>=-15&&p.pitch<=prev.pitch&&prev.pitch-p.pitch<=3.81&&
         Math.abs(p.pitch-landing.get(p.shot))<.01&&p.pz>1200,'Uncommanded camera movement at '+p.shot)
     } else assert(Math.abs(p.pitch-prev.pitch-p.dy*.13)<.02,'Vertical sensitivity at '+p.shot)
   }
@@ -285,6 +286,19 @@ if(cable) {
   assert(loads.slice(0,-1).every(p=>p[2]<=2.4&&p[1]===loads.at(-1)[1]),'Reacquired a broken support')
   assert(rows.at(-1).feet>0&&rows.at(-1).pz<135,'Failed to settle after losing a hold')
   console.log('STREET CABLE PASS',loads.at(-1))
+  process.exit(0)
+}
+if(circuit) {
+  const high=rows.filter(p=>p.pz>1400&&p.feet>0)
+  assert(high.length>24&&Math.max(...high.map(p=>p.px))-Math.min(...high.map(p=>p.px))>700,'No roof crossing')
+  assert(rows.some(p=>p.shot>300&&p.pz<125),'Missing drop to the street')
+  const broken=log.match(/Local wall failure, [1-9][0-9]* kg released/)
+  assert(broken,'No market rubble')
+  const after=rows.filter(p=>p.shot>1008)
+  assert(after.some(p=>Math.hypot(p.px-1710,p.py-820)<220),'Missed the damaged pier')
+  const signal=Math.min(...after.map(p=>Math.hypot(p.px-739,p.py-712)))
+  assert(signal<125,'Missed the traffic signal by '+signal+' cm')
+  console.log('STREET CIRCUIT PASS',high.length,'roof frames, mast distance',signal)
   process.exit(0)
 }
 if(latch) {

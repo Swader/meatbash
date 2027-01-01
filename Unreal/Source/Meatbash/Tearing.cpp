@@ -9,7 +9,7 @@ void FStreet::Tear(FCreature& G,float Dt)
     constexpr int Bundles=FCreature::Bundles,Rings=FCreature::TieRings,Sides=FCreature::TieSides;
     const auto& FrameOf=G.Hide->GetComponentTransform();
     const int32 Bite=G.TearLinks.Num()==1&&G.TearLinks[0].Limb==INDEX_NONE?G.TearLinks[0].Mantle:INDEX_NONE;
-    V Root=FrameOf.TransformPosition(G.Pose.IsValidIndex(Bite)?G.Pose[Bite]:G.TearAt+G.Tissue.Sample(G.TearAt));
+    V Root=FrameOf.TransformPosition(G.Pose.IsValidIndex(Bite)?G.SocketVertex(Bite):G.TearAt+G.Tissue.Sample(G.TearAt));
     V Tip=Piece->GetComponentLocation();
     V Start[Bundles],End[Bundles];
     const bool Anchored=G.CutCenter!=INDEX_NONE&&G.TearLinks.Num()==Bundles;
@@ -20,7 +20,7 @@ void FStreet::Tear(FCreature& G,float Dt)
         Root=Tip=V::ZeroVector;
         for(int j=0;j<Bundles;j++) {
             const auto& Pair=G.TearLinks[j];
-            Start[j]=FrameOf.TransformPosition(G.Pose[Pair.Mantle]);
+            Start[j]=FrameOf.TransformPosition(G.SocketVertex(Pair.Mantle));
             End[j]=Piece->GetComponentTransform().TransformPosition(Limb[Pair.Limb].Position);
             Root+=Start[j];Tip+=End[j];
         }

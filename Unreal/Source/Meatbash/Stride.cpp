@@ -1771,7 +1771,7 @@ static bool FreeSeam(const FBox& Box,const V (&Old)[3],const V (&Goal)[3],
     return LeastWork<DBL_MAX;
 }
 
-void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Before)
+void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Before,TConstArrayView<V> FreeSurface)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_SlideHide);
     const auto* Last=Hide->GetProcMeshSection(0);
@@ -1786,7 +1786,10 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
     if(!Common) return;
     if(this==&Street.Player&&Street.InspectLimbTravel()) UE_LOG(LogTemp,Display,TEXT("Skin sweep %d previous %d triangles %d"),Street.Frame-48,SkinStep-48,Common/3);
     const FTransform& Now=Hide->GetComponentTransform();
-    FBox Path=Last->SectionLocalBox.TransformBy(Before)+FBox(Pose.GetData(),Pose.Num()).TransformBy(Now);
+    const FBox Offered=FBox(Pose.GetData(),Pose.Num()).TransformBy(Now);
+    const auto* History=LastPrint();
+    FBox Path=Last->SectionLocalBox.TransformBy(Before)+Offered;
+    if(History) Path+=History->Bounds.TransformBy(Before);
     FBox Searched=Path;
     FLimbReceivers Receivers;
     Receivers.Capture(Street,*this,Before.GetLocation());
@@ -1816,7 +1819,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
         const auto SweepPoints=MakeConstArrayView(Last->ProcVertexBuffer);
         const FTransform SweepOld=Before,SweepNow=Now;
         ParallelFor(TEXT("SkinSweepPoints"),Pose.Num(),2048,[&](int i) {
-            Start[i]=SweepOld.TransformPosition(SweepPoints[i].Position);
+            Start[i]=SweepOld.TransformPosition(FPrint::Position(History,SweepPoints,i));
             End[i]=SweepNow.TransformPosition(Pose[i]);
         });
         for(const auto& Seam:SeamSources) Start[Seam.X]=Start[Seam.Y];
@@ -1856,6 +1859,12 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
     const double SkinScale=Now.GetScale3D().X;
     const double Stretch=Street.Tune.FibreStretch;
     const double Draw=SkinScale*.21*(Stretch-1.);
+    // A paid stop may pin the underside of an entire compressed body.
+    // Peel when even a full roll cannot bring this seat back to the
+    // uncompressed pose. The last pressure imprint cannot enlarge it.
+    const FBox FreeShape=FreeSurface.IsEmpty()?Offered:
+        FBox(FreeSurface.GetData(),FreeSurface.Num()).TransformBy(Now);
+    const FBox ReachBox=FreeShape.ExpandBy(FreeRadius()*(2.+FScan::SeatReach(Stretch)));
     const bool WebActive=this==&Street.Player&&UsesPads()&&Street.Web.Opening>0.;
     auto Dorsal=[&](int Id){return WebActive&&D.P[Id].Z>.91&&D.P[Id].X<1.;};
     auto FibreSpan2=[&](int Id,int Other,double RestSquared) {
@@ -1872,6 +1881,13 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
     TArray<FDrawLink,TInlineAllocator<128>> Drawn;
     auto MoveCorner=[&](int Id,V Goal,UPrimitiveComponent* Surface) {
         const FIntPoint Fan=D.Fan[Id];
+        if(!ReachBox.IsInsideOrOn(Goal)&&ReachBox.ComputeSquaredDistanceToPoint(Goal)>
+           ReachBox.ComputeSquaredDistanceToPoint(Unloaded[Id])) {
+            Contacts.Remove(Fan.X);
+            Goal=Unloaded[Id];
+            Surface=nullptr;
+            ++Released;
+        }
         if(V::DistSquared(Goal,End[Id])<1.e-8) return false;
         Path+=Goal;
         for(int k=Fan.X;k<Fan.Y;++k) {
@@ -2005,7 +2021,7 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
         // because its relaxed triangle cuts the solid. Spread that pull
         // like a fixed stop. The cylindrical sweep seats each seam
         // around the shaft and allows it to slip round the far side.
-        if(!Wire&&V::DistSquared(Goal,Unloaded[Id])>Draw*Draw) Drawn.Add({Id,0});
+        if(!Wire&&V::DistSquared(End[Id],Unloaded[Id])>Draw*Draw) Drawn.Add({Id,0});
         else if(!Wire&&Fixed&&UsesPads()&&!Curl&&!D.Bones.IsEmpty()) {
             // Even a short stop can exhaust a short fibre. Let the
             // existing transfer pay just the excess within this free paw.
@@ -2571,7 +2587,20 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                                 const double Limit=FMath::Sqrt(Scale2*(Stretch*Stretch*V::DistSquared(D.P[Id],D.P[Other])+.000036));
                                 return V::DistSquared(End[Id]+Out*Push,End[Other])>FMath::Square(Limit+.079*FMath::Sqrt(Scale2));
                             };
-                            if(!Together&&!Rounding&&(Wing||(!Wire&&!Post&&(Stretched(Faces[t+(j+1)%3])||Stretched(Faces[t+(j+2)%3]))))) {
+                            // An entire toe can hang from a lip without stretching
+                            // either edge of this face. Price its pull from the
+                            // ankle even after the foot lands on another tread.
+                            auto TautToe=[&]() {
+                                if(TravelPose||!UsesPads()||Curl||D.Bones.IsEmpty()||Box.GetSize().GetMin()>Draw) return false;
+                                const int Bone=D.Bones[Id].R;
+                                if(Bone<3||Bone>12||Bone%3||(Severed&(1<<(Bone/3-1)))) return false;
+                                const auto& Pad=Pads[Bone/3-1];
+                                if(Pad.Support.Get()==Hit.Surface&&Pad.Instance==Hit.Slot) return false;
+                                const V Free=Now.TransformPosition(Pad.Joint.TransformPositionNoScale(D.P[Id]));
+                                return V::DistSquared(End[Id]+Out*Push,Free)>Draw*Draw;
+                            };
+                            if(!Together&&!Rounding&&(Wing||(!Wire&&!Post&&
+                               (Stretched(Faces[t+(j+1)%3])||Stretched(Faces[t+(j+2)%3])||TautToe())))) {
                                 const V Core=Frame.InverseTransformPosition(Pos());
                                 const auto& Motion=TravelPose?*TravelPose:Stationary;
                                 Slip=Frame.TransformVectorNoScale(Motion.Peel(Box,A[j],B[j],Core,Wall.Normal,Push));
@@ -2869,11 +2898,12 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
                     // return the unpaid part of the pull to this end. Both
                     // points must stay on their own supports. Only unwind
                     // a stretch, with a full contact sweep still to come.
-                    if(Goal!=Target) if(const auto* Stops=Contacts.Find(D.Fan[Id].X)) {
-                        V Back=End[Id]+(Goal-Target);
+                    const V Delivered=End[Other];
+                    if(Delivered!=Target) if(const auto* Stops=Contacts.Find(D.Fan[Id].X)) {
+                        V Back=End[Id]+(Delivered-Target);
                         FitSkinPlanes(*Stops,End[Id],Back);
                         if(V::DistSquared(Back,Unloaded[Id])<Pull.SizeSquared()&&
-                           V::DistSquared(Back,Goal)<V::DistSquared(End[Id],Goal)&&
+                           V::DistSquared(Back,Delivered)<V::DistSquared(End[Id],Delivered)&&
                            MoveCorner(Id,Back,Report?Holder[Id]:nullptr)) {
                             Pull=Back-Unloaded[Id];
                             Moved=true;
@@ -4337,7 +4367,7 @@ void FStreet::Stride(FCreature& G,float Dt)
                 // Start on the original moving edge, carrying the shoulder
                 // folds into the leg before the knee takes over the bend.
                 if(U<.28) {
-                    const V SkinPoint=SkinFrame.TransformPosition(G.Pose[Rim[k]]);
+                    const V SkinPoint=SkinFrame.TransformPosition(G.SocketVertex(Rim[k]));
                     const V SkinNormal=SkinFrame.TransformVectorNoScale(G.Normals[Rim[k]]);
                     const double Blend=FMath::SmoothStep(.0,.28,U);
                     Vertex=FMath::Lerp(SkinPoint+(Center-Hip)*.71,Vertex,Blend);

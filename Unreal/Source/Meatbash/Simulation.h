@@ -173,6 +173,9 @@ struct FScan
     }
     void BindSweeps();
     void BindFans(const TArray<int32>& Weld);
+    // One pad width, including its available elastic draw.
+    static double SeatReach(double Stretch) {return .21*Stretch;}
+    void ReleaseFolds(TArray<V>& Surface,bool Open,TConstArrayView<FProcMeshVertex> Submitted={},TConstArrayView<int> Changed={}) const;
     TConstArrayView<int32> StrokeCorners(int First,int Common) const;
     TArray<V> MantleFlow,CompressionFlow;
     TArray<float> SocketFree;
@@ -361,6 +364,20 @@ struct FCreature
     USphereComponent* Body=nullptr;
     FString Anatomy;
     Skin* Hide=nullptr;
+    // The compressed layer follows the mantle component between
+    // steps, even when a new stance takes over the same contact.
+    struct FPrint {
+        TWeakObjectPtr<Skin> Mesh;
+        TArray<V> Compression;
+        FBox Bounds{ForceInit};
+        static V Position(const FPrint* History,TConstArrayView<FProcMeshVertex> SkinPoints,int Id) {
+            const V P=SkinPoints[Id].Position;
+            return History?P+History->Compression[Id]:P;
+        }
+    };
+    TSharedPtr<FPrint> ContactPrint;
+    const FPrint* LastPrint() const;
+    V SocketVertex(int i) const;
     Skin* Ribbons=nullptr;
     Skin* Tendon=nullptr;
     Skin* Fibres=nullptr;
@@ -747,7 +764,7 @@ struct FCreature
     };
     void Deform(const FScan& D,FStreet& Street,float Dt,const FTransform* PriorFrame=nullptr,
                 TConstArrayView<FSoftTread> Pressed={},TConstArrayView<FTransform> PriorJoints={});
-    void SlideHide(FStreet& Street,const FScan& D,const FTransform& Before);
+    void SlideHide(FStreet& Street,const FScan& D,const FTransform& Before,TConstArrayView<V> FreeSurface={});
     // UV2.x drains. UV2.y stays on the sculpt, positive for dirt and
     // mineral dust, negative for blood. Fresh fluid covers either.
     TArray<FVector2D> SkinFilm;
@@ -756,7 +773,8 @@ struct FCreature
     bool CoatHide(V Centre,double Span,double Dose,double Aspect=1.,double Limit=1.);
     float FilmLife=0.f;
     void WetHide(TConstArrayView<FFlood> Pools,float Dt);
-    void PublishSkin(const FScan& D);
+    struct FLoadedSkin;
+    void PublishSkin(const FScan& D,bool KeepSockets=false,const FLoadedSkin* SkinBed=nullptr);
     double Compression=0;
     float Spring=0,Spread=0,Squeeze=0,Wading=0,Preload=0,JumpBuffer=0;
     V LaunchLean=V::ZeroVector;
@@ -1452,6 +1470,7 @@ struct FStreet
         // Test takes only: room for a residue review after the scripted part.
         int32 Longer=0;
         if(FParse::Value(FCommandLine::Get(),TEXT("ResidueReviewSeconds="),Longer)&&Longer>0) return Longer;
+        if(ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit"))) return 60;
         if(FormsRun||(ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetCrossing")))) return 17;
         // Keep the pursuit through the second turn at street pace.
         if(RaidRun) return 28;
@@ -1497,6 +1516,7 @@ struct FStreet
         V Center;
         double Scale;
         TArray<V> Rest,Normal,Pose,N,Release;
+        TSharedPtr<FScan> CutSkin;
         TArray<FVector2D> Plumage;
         V ReleaseShift=V::ZeroVector;
         double Extension=0,Rate=0;

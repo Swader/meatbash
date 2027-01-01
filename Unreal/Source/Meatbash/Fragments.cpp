@@ -607,7 +607,7 @@ void FStreet::BrushPast(FCreature& G)
                         Time,Id,Moved,Worst,Extended);
             }
         }
-        if(Pressed) G.PublishSkin(Data);
+        if(Pressed) G.PublishSkin(Data,true);
     }
     if(!Rendered.IsEmpty()) {
         // Body coverage alone cannot tell an airborne fragment in

@@ -3850,7 +3850,70 @@ void FStreet::ReplayControls(APlayerController* PC,float Dt)
     }
     const bool ClimbMaw=FParse::Param(FCommandLine::Get(),TEXT("StreetMawClimb"));
     const bool ClimbStrider=FParse::Param(FCommandLine::Get(),TEXT("StreetStriderClimb"));
-    if(ClimbMaw||ClimbStrider||FParse::Param(FCommandLine::Get(),TEXT("StreetLatch"))) {
+    const bool Circuit=FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit"));
+    if(Circuit&&Shot>220) {
+        // Follow the roof to its south edge. Cross the street to the
+        // market, jump-strike the brick pier, then cut back through the
+        // rubble to the traffic mast. Send mouse counts and keys only.
+        const V P=Player.Pos();
+        const V Coast=P+Flat(Player.Body->GetPhysicsLinearVelocity())*.21;
+        V Goal;
+        double Yaw,Pitch;
+        bool Hit=false,Leap=false;
+        if(Shot<280) {
+            Goal=V(-2340,1420,0);
+            Yaw=180.; Pitch=-16.;
+        } else if(Shot<420) {
+            Goal=V(-2300,0,0);
+            Yaw=Shot<355?-90.:0.; Pitch=Shot<355?-29.:-12.;
+            Leap=Shot>=308&&Shot<311;
+        } else if(Shot<675) {
+            Goal=V(1571,P.X<1100?0:514,0);
+            Yaw=Shot<615?0.:90.; Pitch=Shot<615?-12.:29.;
+        } else if(Shot<1008) {
+            const int Elapsed=Shot-675,Beat=Elapsed%67;
+            Goal=Elapsed<46?V(1571,514,0):Elapsed<99?V(1890,565,0):V(1710,525,0);
+            Yaw=Elapsed<46?90.:(V(1710,830,0)-P).Rotation().Yaw;
+            Pitch=29.;
+            Leap=Beat>=13&&Beat<16;
+            Hit=Beat>=8&&Beat<30;
+        } else if(Shot<1110) {
+            // Step over the fallen transom, then turn inside the
+            // awning at the same pier that took the shoulder blows.
+            Goal=Shot<1065?V(1860,770,0):V(1700,740,0);
+            Leap=Shot>=1020&&Shot<1023;
+            Yaw=45.; Pitch=-29.;
+        } else if(Shot<1260) {
+            // Pass the hydrant on its street side before leaning
+            // across the kerb into the signal mast.
+            Goal=P.X>930?V(825,520,0):V(739,712,0);
+            Yaw=180.; Pitch=-23.;
+        } else {
+            Goal=V(-1490,Shot<1310?635:380,0);
+            Yaw=180.; Pitch=-14.;
+        }
+        auto Turn=[](double Angle,double Sensitivity) {
+            // The controller has one sample in flight. Feed a quarter
+            // of the remaining angle to converge without hunting.
+            return FMath::Clamp(FMath::RoundToInt(.25*Rot::NormalizeAxis(Angle)/Sensitivity),-48,48);
+        };
+        const int Mouse=Turn(Yaw-View.Yaw,Tune.MouseYaw);
+        Axis(EKeys::MouseX,Mouse);
+        Axis(EKeys::MouseY,Turn(Pitch-View.Pitch,Tune.MousePitch));
+        const V Ahead=Rot(0.,View.Yaw+Mouse*Tune.MouseYaw,0.).Vector();
+        const V ToGoal=Flat(Goal-Coast);
+        auto Hold=[&](FKey Button,bool Press) {
+            if(Press!=PC->IsInputKeyDown(Button)) Key(Button,Press?Shot:-1,Press?-1:Shot);
+        };
+        Hold(EKeys::W,(ToGoal|Ahead)>38.);
+        Hold(EKeys::S,(ToGoal|Ahead)<-38.);
+        Hold(EKeys::A,(ToGoal|(Up^Ahead))<-38.);
+        Hold(EKeys::D,(ToGoal|(Up^Ahead))>38.);
+        Hold(EKeys::SpaceBar,Leap);
+        Hold(EKeys::J,Hit);
+        return;
+    }
+    if(Circuit||ClimbMaw||ClimbStrider||FParse::Param(FCommandLine::Get(),TEXT("StreetLatch"))) {
         if(ClimbMaw||ClimbStrider) {
             Key(ClimbMaw?EKeys::Two:EKeys::Three,1,3);
             if(Shot==74) UE_LOG(LogTemp,Display,TEXT("Climbing form %d"),Player.Form);

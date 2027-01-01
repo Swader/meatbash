@@ -218,7 +218,10 @@ void AStreetPawn::BeginPlay()
     S.Spawn(S.Player,Start,S.PlaySlot==5?2:0);
     const bool Exposed=S.FinalRun||S.RaidRun;
     S.Rival.Mass=Exposed?15.f:120.f;
-    S.Spawn(S.Rival,Opening?V(3790,-221,113):Exposed?V(-393,0,51):Barricade?V(2050,0,105):S.CounterRun?Start+V(0,464,10):(S.FloodRun||S.WreckRun||S.RemainsRun)?V(-3560,117,105):V(767,154,100),3);
+    // Use the hunt's far end of the block for the traversal lap so
+    // the test crosses the market instead of starting a duel there.
+    const bool FarStart=Opening||(S.ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit")));
+    S.Spawn(S.Rival,FarStart?V(3790,-221,113):Exposed?V(-393,0,51):Barricade?V(2050,0,105):S.CounterRun?Start+V(0,464,10):(S.FloodRun||S.WreckRun||S.RemainsRun)?V(-3560,117,105):V(767,154,100),3);
     if(S.RemainsRun) {S.Rival.Stun=1.e4f;S.Hour=15.2f;S.Rainfall=0;}
     if(S.SurgeRun||S.PlaySlot==2) {S.View.Yaw=180;S.Player.Facing=-V::ForwardVector;}
     if(S.FloodRun) {S.SideView=true;S.View.Yaw=142;S.Player.Facing=Dir(S.View.Vector());}

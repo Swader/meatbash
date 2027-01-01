@@ -57,6 +57,7 @@ void FCreature::ResetPose()
     OpenShoulder=false;
     SkinStep=INDEX_NONE;
     SkinCuts=0;
+    ContactPrint=MakeShared<FPrint>();
     SeamSources.Empty();
     Feet.Init(Pos(),10);
     Pose.Reset();
@@ -282,7 +283,7 @@ void FStreet::BindWound(FCreature& G,int32 Leg,V CutOrigin)
     TArray<int> SourceVertices;
     for(int j=0;j<D.P.Num();++j) if(CutRegion(D,j)==Leg) {
         SourceVertices.Add(j);
-        V Posed=Debris.InverseTransformPosition(Source.TransformPosition(G.Pose[j])-Cut->ReleaseShift);
+        V Posed=Debris.InverseTransformPosition(Source.TransformPosition(G.SocketVertex(j))-Cut->ReleaseShift);
         Cut->Release[k]=Posed-Cut->Rest[k];
         ++k;
     }
@@ -411,6 +412,9 @@ static void CloseWounds(FCreature& G,const FScan& Scan)
         G.Rest[i]+=Inward.GetSafeNormal()*Travel;
         G.Pigment[i]=FColor(0,255,255,255);
     }
+    // A cut creates a new rest bed. Resolve it before the next
+    // pressure solve so the scar doesn't pull on the surviving sole.
+    Scan.ReleaseFolds(G.Rest,false);
 }
 
 // The sole is clear on the far side of the panel. Its old vertices
@@ -3783,11 +3787,12 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
         // lunging, the chosen landing can already lie a full stride
         // behind the hip. Redirect the heel before probing so that
         // the planted pad and its two-link solve use the same point.
+        const V RestFoot=Frame.TransformPosition(Home+Crouching*Crawl);
+        const double ReturnReach=G.Radius()*.756;
         bool LongReturn=false;
         if(Catch) {
-            const V RestFoot=Frame.TransformPosition(Home+Crouching*Crawl);
             const V Along=Flat(Foot-RestFoot);
-            double Reach=G.Radius()*.756;
+            double Reach=ReturnReach;
             // A fully extended braking leg can begin outside the normal
             // return arc. Retain only its previous reach along that ray.
             // The joint stop below still enforces the real limit.
@@ -3802,6 +3807,14 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                 Reach=FMath::Max(Reach,CarriedReach);
             }
             Foot+=Along.GetClampedToMaxSize(Reach)-Along;
+            // A braking print is fixed in the street. Once the hip passes
+            // it, carrying the old extension to touchdown drags the leg.
+            // Recover only the trailing distance on the existing swing.
+            if(CatchingPad[i]&&Speed>=.1&&!TurnLoad&&!G.Swing&&!G.Charge&&!Clinging&&!G.Wading) {
+                const V StrideAxis=Dir(CoreTravel);
+                const double Overrun=FMath::Min((RestFoot-LandingPoint)|StrideAxis,(RestFoot-Foot)|StrideAxis);
+                Foot+=StrideAxis*(Progress*FMath::Max(.0,Overrun));
+            }
         }
         if(HandWidth>0.&&Crowding(Foot)>.17*HandWidth) {
             // Tuck the free wrist and raise it out of the partner's
@@ -4523,7 +4536,8 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
         // The socket has a three-dimensional limit as well as the
         // horizontal one above. Retain the same departing heel here.
         // Clipping it twice would pull it a full stroke on toe-off.
-        double SocketReach=.768+.28*ForePull;
+        const double SwingReach=.768+.28*ForePull;
+        double SocketReach=SwingReach;
         if(LongReturn) SocketReach=FMath::Max(SocketReach,
             V::Distance(Frame.InverseTransformPosition(LastAnkle+CoreTravel),Home));
         Offset=Offset.GetClampedToMaxSize(SocketReach);
@@ -4576,7 +4590,11 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
         // The airborne ankle still has to swing up from its last
         // position. A ceiling or a lifting support acts on it later.
         if((RisingStep||FreeReturn)&&Frame.TransformPosition(Sole).Z>HighestHeel) ReachingTread=true;
-        if(FreeDescent||ReachingTread) {
+        // A released foot can still be above the hip as the body
+        // falls past a thin ledge. Losing that tread cannot pay for
+        // an instantaneous swing to the floor below it.
+        const bool LeavingLip=Catch&&OffGround&&!Hold.Support.IsValid()&&PreviousZ>G.Pos().Z;
+        if(FreeDescent||ReachingTread||LeavingLip) {
             // Budget the final free pose, including toe curl and lift.
             // Adding the lift to the last raised heel every step would
             // hold it in the air. Let the usual swept contacts act next.
@@ -4801,7 +4819,11 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
         // into the hip before solving the remaining leg extension.
         const bool DrivingHeel=OnWall&&Hind&&Paw.Seated&&!Paw.Reaction.IsNearlyZero()&&
             !Street.Strand.LaunchVelocity.IsNearlyZero();
-        const V HipStep=DrivingHeel?Sole-Home:Offset;
+        // A heel beside a blocker can trail by both the leg swing
+        // and the travel of its socket. Bound the total here, not
+        // just the free sweep, before feeding it into the pelvis.
+        const double ShoulderTravel=.49+.13*Crawl;
+        const V HipStep=DrivingHeel?Sole-Home:Offset.GetClampedToMaxSize(SwingReach+ShoulderTravel);
         V Hip=Scan.Hips[i]+HipStep*.18+Delta[0]*.27+G.HipShift*.71+
             V(HipTravel*(Hind?.73:.41)-.047*Transfer,Home.Y*(Transfer*.115+BraceDown*.38),
                 -.195*Transfer-BraceDown+(Hind?-.136:.107)*Recover);
@@ -5167,7 +5189,6 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             const V SocketStep=CarryStep?
                 Frame.InverseTransformVector(Step)*(FMath::Max(.0,1.-BearingOnFoot)*(1.-FreeHeel)):V::ZeroVector;
             V SeatedHip=LegSeat.Place(Sole,WithinReach,MaxReach,Minimum,SocketStep);
-            const double ShoulderTravel=.49+.13*Crawl;
             // The compression already carried by this leg sets the
             // elbow bend. At the bottom of the stroke its velocity
             // passes through zero while it still carries the landing.
@@ -5254,6 +5275,18 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                     Street.Frame-48,i,Ready,Spare*G.FreeRadius(),DrawIn.Size()*G.FreeRadius());
             }
             const V Adjustment=SeatedHip-Hip;
+            // A clear return stroke carries the previous heel with the
+            // trunk. Let the free socket follow within the same bounded
+            // swing, without spending a second step on the way back.
+            // A hit on the heel or digit takes away that extra travel.
+            const bool FreeStroke=FreeReturn&&!Hold.Support.IsValid()&&!ObstructedReturn&&
+                !LongReturn&&Soft.IsEmpty();
+            const double SocketLimit=FreeStroke?SwingReach:ShoulderTravel;
+            // During a handoff the other foot may still be airborne.
+            // Release at the return reach even if the socket can stretch
+            // farther. Use the resting pad's travel to include turns.
+            const bool PastReach=Seated&&FreeTrot&&FreeRebound&&!Catch&&
+                ((RestFoot-Frame.TransformPosition(Sole))|Dir(RestFoot-PriorFrame.TransformPosition(Home)))>ReturnReach;
             // A departing slab cannot drag a planted leg beyond the
             // shoulder's travel. Release it and swing back to a real
             // support. Both endpoints move together, so the two link
@@ -5266,8 +5299,8 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                 Hip=SeatedHip+Return;
                 Sole+=Return-SoleUp*FMath::Min(.0,Return|SoleUp);
                 Foot=Frame.TransformPosition(Sole);
-            } else if((Hold.Support.IsValid()||LongReturn)&&Adjustment.SizeSquared()>FMath::Square(ShoulderTravel)) {
-                V Return=Adjustment.GetClampedToMaxSize(ShoulderTravel)-Adjustment;
+            } else if(!OnWall&&(PastReach||Adjustment.SizeSquared()>FMath::Square(SocketLimit))) {
+                V Return=Adjustment.GetClampedToMaxSize(SocketLimit)-Adjustment;
                 Return-=SoleUp*FMath::Min(.0,Return|SoleUp);
                 // Drawing the shoulder back cannot pull the swept heel
                 // through a case or grant another stride. Keep both links
@@ -5283,15 +5316,20 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                     if(Stop.bBlockingHit) Draw=Draw.GetClampedToMaxSize(FMath::Max(.0,Stop.Distance-.15));
                     Return=Frame.InverseTransformVector(Draw);
                 }
-                Sole+=Return;
-                Hip=SeatedHip+Return;
+                // An unsupported toe can snag a parapet just as a planted
+                // toe can. A blocked return may shorten the heel sweep,
+                // never increase the shoulder's excursion. RoutePad below
+                // sweeps the reachable endpoint against the same lip.
+                Hip+=(Adjustment+Return).GetClampedToMaxSize(SocketLimit);
+                Sole=Hip+(Sole+Return-Hip).GetClampedToMaxSize(MaxReach);
+                Foot=Frame.TransformPosition(Sole);
                 if(Hold.Support.IsValid()) {
                     // Reaching the joint stop breaks contact immediately,
                     // but the same braking print still pays for the catch.
                     Hold.Release=Frame.TransformPosition(Sole);
                     if(!Catch&&PassingLoad&&FreeRebound&&PriorSeat->Floor==Hold.Support&&PriorSeat->Instance==Hold.Instance)
                         LandingCatch(Velocity-Hold.Support->GetComponentVelocity());
-                    else Hold.StartStep(i);
+                    else Hold.StartStep(i,0.,PastReach?G.LegSwingRate():1.);
                     Hold.Support.Reset();
                 }
             } else Hip=SeatedHip;
@@ -7171,11 +7209,13 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                     Move+=(Depth-Move)*(1.-FMath::SmoothStep(.0,Width*Width,Gap));
                 }
                 if(FreeCut) {
-                    // An edge crossing the pad only resists the fibres
-                    // over the face. Measure the overlap where they
-                    // entered, even as the arm starts to withdraw.
-                    const V Probe=Struck?Point+Axis*Depth:Point;
-                    Move=FBearingPatch::LocalBend(Footprint,From+Frame.InverseTransformVectorNoScale(Probe),Width,Depth,Move);
+                    // On an oblique cut the projection can miss the edge
+                    // while the fibre itself is buried. Cover that depth
+                    // within the local bend width, without adding travel.
+                    const V Local=From+Frame.InverseTransformVectorNoScale(Point);
+                    Move=FBearingPatch::LocalBend(Footprint,Struck?Local+Normal*Depth:Local,Width,Depth,Move);
+                    if(Struck&&Move<Depth)
+                        Move=FMath::Max(Move,FBearingPatch::LocalBend(Footprint,Local,Width,FMath::Min(Depth,Width),0.));
                 }
                 Point+=Axis*Move;
             }
@@ -8594,7 +8634,7 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
             Vertex-=CapAxis*(Cleft*.17*Girth*FMath::Sin(Angle*2.)*(1.-Load*.964));
             // The first row uses the sculpt's exact perimeter, including
             // corners split by UV islands. At rest the cap folds onto it.
-            const V Edge=Frame.TransformPosition(G.Pose[Rim[j%Sides]])-Root;
+            const V Edge=Frame.TransformPosition(G.SocketVertex(Rim[j%Sides]))-Root;
             // A shallow convex closure recedes from the upper ridge
             // toward the lower lip. Keeping the pad in the plane of
             // the perimeter produced a circular flat face on return.
@@ -10985,7 +11025,7 @@ void FStreet::Hurt(FCreature& G,float Amount,V Push,TOptional<V> At,bool Solved)
                 FBox Bounds(ForceInit),Posed(ForceInit);
                 for(int j=0;j<D.P.Num();++j) if(CutRegion(D,j)==Lump.Leg) {
                     Bounds+=D.P[j];
-                    Posed+=G.Pose.IsValidIndex(j)?G.Pose[j]:D.P[j];
+                    Posed+=G.Pose.IsValidIndex(j)?G.SocketVertex(j):D.P[j];
                 }
                 Lump.Angle=SkinAtHit.Rotator();
                 Lump.Size=V(Bounds.GetSize().GetMax()*SkinAtHit.GetScale3D().X);
@@ -10997,7 +11037,7 @@ void FStreet::Hurt(FCreature& G,float Amount,V Push,TOptional<V> At,bool Solved)
         // The scar belongs to the material point. Its loose piece leaves
         // from the displaced surface, which can be a whole stride away.
         const bool Partial=Lump.Leg<0&&PatchVertex!=INDEX_NONE;
-        const V OpenFace=SkinAtHit.TransformPosition(Partial?G.Pose[PatchVertex]:G.ContactPatch);
+        const V OpenFace=SkinAtHit.TransformPosition(Partial?G.SocketVertex(PatchVertex):G.ContactPatch);
         const V Normal=(OpenFace-G.Pos()).GetSafeNormal();
         const double Width=Lump.Size.GetMax()*.5+1.;
         if(Lump.Leg>=0) G.Wounds.Add({G.ContactPatch,1.f});

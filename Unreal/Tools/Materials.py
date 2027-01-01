@@ -362,8 +362,16 @@ return lerp(dyed,blood,saturate(soak*1.6)*.95);
             float patchiness=lerp(lerp(cells.x,cells.y,f.x),lerp(cells.z,cells.w,f.x),f.y);
             float ridges=saturate(.89*grain+.72*patchiness-.24);
             float dust=smoothstep(.24,.57,amount+.36*(ridges-.5));
-            if(Deposit.y>0.) coverage*=lerp(.4,.96,smoothstep(.18,.79,ridges));
-            float3 powder=lerp(float3(.061,.039,.022),float3(.157,.151,.142)*(.63+.62*patchiness),dust);
+            // Powder catches on raised fibres first. Even a heavy coat
+            // leaves the wet channels transmitting the underlying red.
+            // Blood retains its own full coverage and drying curve.
+            if(Deposit.y>0.) {
+                float depositLoad=smoothstep(.025,.76,amount*broken);
+                float peaks=smoothstep(.29,.91,ridges);
+                float wet=saturate(Deposit.x);
+                coverage=depositLoad*lerp(.065,.55,peaks)*(.38+.62*Intact)*(1.-.56*wet);
+            }
+            float3 powder=lerp(float3(.061,.039,.022),float3(.127,.094,.072)*(.63+.62*patchiness),dust);
             float3 clot=float3(.059,.004,.002)*(.35+grain);
             return float4(Deposit.y<0. ? clot : powder*(.58+.76*grain),coverage);
         """)

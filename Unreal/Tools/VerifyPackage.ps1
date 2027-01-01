@@ -3,7 +3,7 @@ param([string]$Build="$PSScriptRoot\..\Builds\Playtest\Windows",
       [switch]$CaptureGpu,[switch]$CrashDetails,
       [switch]$WaterSight,[switch]$Orbit,
       [int]$Observe=-1,
-      [switch]$Corner,[switch]$Hatch,[switch]$Snack,[switch]$Latch,[switch]$Cable,[switch]$Leap,[switch]$Hang,[switch]$Flank,[switch]$Kick,[switch]$LimbSweep,[switch]$MawClimb,[switch]$StriderClimb,[switch]$Traverse,[switch]$Pendulum,[switch]$Crossing,
+      [switch]$Corner,[switch]$Hatch,[switch]$Snack,[switch]$Latch,[switch]$Cable,[switch]$Leap,[switch]$Hang,[switch]$Flank,[switch]$Kick,[switch]$LimbSweep,[switch]$MawClimb,[switch]$StriderClimb,[switch]$Traverse,[switch]$Pendulum,[switch]$Crossing,[switch]$Circuit,
       [string]$TuningFile,
       [ValidateSet("Write","Read","Profile","Stress","Trial","Menu","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Masonry","Sidewalk","Counter","Wreck","Titan","TitanProfile")]
       [string[]]$Modes=@("Write","Read","Profile"),
@@ -27,7 +27,7 @@ foreach ($mode in $Modes) {
     if ($mode -eq 'TitanProfile') {$flags+=@('-StreetTitan','-StreetProfile')}
     elseif ($mode -eq 'SurgeProfile') {$flags+=@('-StreetSurge','-StreetProfile')}
     else {$flags+="-Street$mode"}
-    $flags+=@(& "$PSScriptRoot/ControlRoute.ps1" -Mode $Mode -Corner:$Corner -Hatch:$Hatch -Snack:$Snack -Latch:$Latch -Cable:$Cable -Leap:$Leap -Hang:$Hang -Flank:$Flank -Kick:$Kick -MawClimb:$MawClimb -StriderClimb:$StriderClimb -Traverse:$Traverse -Pendulum:$Pendulum -Crossing:$Crossing -Orbit:$Orbit)
+    $flags+=@(& "$PSScriptRoot/ControlRoute.ps1" -Mode $Mode -Corner:$Corner -Hatch:$Hatch -Snack:$Snack -Latch:$Latch -Cable:$Cable -Leap:$Leap -Hang:$Hang -Flank:$Flank -Kick:$Kick -MawClimb:$MawClimb -StriderClimb:$StriderClimb -Traverse:$Traverse -Pendulum:$Pendulum -Crossing:$Crossing -Circuit:$Circuit -Orbit:$Orbit)
     if ($WaterSight) {
         if ($Mode -ne 'Surge') { throw 'Use -WaterSight with Surge.' }
         $flags+='-WaterSight'

@@ -165,6 +165,16 @@ static bool CheckCalfRim()
         Valid&=FMath::Abs(Stopped-(Blocked?.04:.22))<1.e-6&&
             FMath::Abs(Loaded[14].X*Side+.22)<1.e-6&&
             (Blocked?Span<=Limit+1.e-6&&Forward>.14:Loaded[13].Equals(Ring.P[13],1.e-6));
+        // Replay an exhausted print after the last receiver pass. A
+        // whole strip can be off the muscle even if its own edges fit.
+        const V Opposite=Loaded[14];
+        for(int i:{8,9,12,13,16,17}) Loaded[i]+=V(32.*Side,-19.,-56.);
+        Ring.ReleaseFolds(Loaded,Blocked);
+        for(int i=0;i<Ring.Index.Num();++i) {
+            const int a=Ring.Index[i],b=Ring.Index[i-i%3+(i+1)%3];
+            Valid&=V::Distance(Loaded[a],Loaded[b])<=4.5*V::Distance(Ring.P[a],Ring.P[b]);
+        }
+        Valid&=Loaded[14]==Opposite;
     }
     return Valid;
 }

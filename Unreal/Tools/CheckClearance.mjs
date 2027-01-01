@@ -14,7 +14,7 @@ for(const path of paths){
   const clock=log.match(/Replay clock (\d+) Hz step ([\d.]+)/)
   const hz=clock?Number(clock[1]):24
   if(clock)assert(hz>=24&&Math.abs(Number(clock[2])*hz-1)<.001,'Unexpected game step in '+path)
-  const count=hz*(log.includes('-StreetCrossing')?17:/-Street(Wings|Surge)\b/.test(log)?9:12)
+  const count=hz*(log.includes('-StreetCircuit')?60:log.includes('-StreetCrossing')?17:/-Street(Wings|Surge)\b/.test(log)?9:12)
   const samples=new Set()
   for(const [,f,n] of log.matchAll(/Contact audit (\d+) body (\d+)/g)){
     if(+f>0&&+f<=count&&+n>0)samples.add(+f)
