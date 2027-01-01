@@ -315,27 +315,35 @@ void AStreetHUD::DrawTuning(const FStreet& S)
     const FLinearColor Line(.57f,.62f,.60f,.27f);
     Box(0,79,1240,1,Line);
     Write(0,103,TEXT("PAGE UP   /   PAGE DOWN"),Quiet,.95f);
-    int Page=0;
-    for(int i=0;i<SettingCount;i++) if(i==0||!SameGroup(i,i-1)) {
-        const float Y=140+Page++*31;
-        const bool Active=SameGroup(E.Row,i);
-        if(Active) Box(0,Y-3,4,29,Mint);
-        Write(19,Y,StreetSettings[i].Group,Active?Mint:Quiet,1.f);
+    const int First=StartRow(E.Row);
+    TArray<int,TInlineAllocator<16>> Pages;
+    for(int i=0;i<SettingCount;i++) if(i==0||!SameGroup(i,i-1)) Pages.Add(i);
+    const int VisiblePages=FMath::Min(14,Pages.Num());
+    const int TopPage=FMath::Clamp(Pages.IndexOfByKey(First)-VisiblePages/2,0,Pages.Num()-VisiblePages);
+    for(int i=0;i<VisiblePages;i++) {
+        const int Page=Pages[TopPage+i];
+        const float Y=140+i*25;
+        const bool Active=First==Page;
+        if(Active) Box(0,Y-2,4,22,Mint);
+        Write(19,Y,StreetSettings[Page].Group,Active?Mint:Quiet,1.f);
     }
     Write(365,103,TEXT("SETTING"),Quiet,.95f);
     Write(813,103,TEXT("EDIT"),Mint,.95f);
     Write(960,103,TEXT("LIVE"),Quiet,.95f);
     Write(1100,103,TEXT("DEFAULT"),Quiet,.95f);
-    const int First=StartRow(E.Row);
     const int Next=NextPage(First);
     const int Rows=(Next?Next:SettingCount)-First;
-    const float Spacing=FMath::Min(43.f,337.f/Rows);
-    for(int i=First;i<First+Rows;i++) {
+    // Keep a full-height line for every glyph, even on the longest page.
+    const int Visible=FMath::Min(10,Rows);
+    const int Top=FMath::Clamp(E.Row-Visible/2,First,First+Rows-Visible);
+    if(Visible<Rows)
+        Write(652,103,FString::Printf(TEXT("%d / %d"),E.Row-First+1,Rows),Quiet,.95f);
+    for(int i=Top;i<Top+Visible;i++) {
         const auto& F=StreetSettings[i];
-        const float Y=147+(i-First)*Spacing;
+        const float Y=145+(i-Top)*34;
         const float Draft=E.Draft.*(F.Member);
         const float Actual=S.Tune.*(F.Member);
-        if(i==E.Row) Box(353,Y-6,887,35,FLinearColor(.07f,.26f,.2f,.7f));
+        if(i==E.Row) Box(353,Y-6,887,31,FLinearColor(.07f,.26f,.2f,.7f));
         Write(365,Y,F.Name,i==E.Row?Mint:Bone,1.07f);
         Write(813,Y,Number(Draft),Draft==Actual?Mint:Flesh,1.07f);
         Write(960,Y,Number(Actual),Quiet);
@@ -343,7 +351,19 @@ void AStreetHUD::DrawTuning(const FStreet& S)
     }
     Box(0,495,1240,1,Line);
     Write(0,516,FString(Selected.Key)+TEXT("     ")+Number(Selected.Low)+TEXT(" - ")+Number(Selected.High),Mint,.99f);
-    Write(365,516,Selected.Description,Bone,.99f);
+    FString Description=Selected.Description;
+    float TextWidth=0,TextHeight=0;
+    Measure(Description,TextWidth,TextHeight,.99f*U);
+    if(TextWidth>870.f*U) {
+        int32 Space=Description.Len();
+        while(TextWidth>870.f*U&&Space>0) {
+            --Space;
+            while(Space>0&&Description[Space]!=TEXT(' ')) --Space;
+            Measure(Description.Left(Space),TextWidth,TextHeight,.99f*U);
+        }
+        if(Space>0) Description[Space]=TEXT('\n');
+    }
+    Write(365,516,Description,Bone,.99f);
     if(E.Confirm) {
         Write(0,574,TEXT("Make these values the defaults for all streets in this build? This also clears your overrides."),Flesh,1.12f);
         Write(0,622,TEXT("ENTER   Bake and keep a backup             ESC   Cancel"),Bone,1.1f);

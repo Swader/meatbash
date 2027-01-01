@@ -5,6 +5,7 @@
 #include "Engine/GameViewportClient.h"
 #include "GameFramework/PlayerController.h"
 #include "InputKeyEventArgs.h"
+#include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 
@@ -277,11 +278,12 @@ void FStreet::VerifyMenu(APlayerController* PC)
         if(PlaySlot==2) {
             Check(Tuning.Error&&Tune.Gravity==970.f&&Tuning.Draft.Gravity==970.f,TEXT("invalid profile rejects all changes"));
             FFileHelper::SaveStringToFile(TEXT("Gravity = 420\nCarYield = 150\nVehicleWeight = 2\nSpinInertia = 2\nCoverMass = 61\nFibreStretch = 1.45\nCameraHold = 0.4\nSurgeImpulse = 29\n"
-                "GlassBreak = 0.16\nBrickBreak = 0.33\nConcreteBreak = 1.1\nWoodBreak = 0.83\nPropBreak = 0.35\nCaseTear = 0.72\n"),*Tuning.Path);
+                "RenderScale = 74\nSharpen = 0.20\nGlassBreak = 0.16\nBrickBreak = 0.33\nConcreteBreak = 1.1\nWoodBreak = 0.83\nPropBreak = 0.35\nCaseTear = 0.72\n"),*Tuning.Path);
             Tap(EKeys::L);
         }
         if(PlaySlot==3) Tap(EKeys::B);
         if(PlaySlot==4) Tap(EKeys::Escape);
+        if(PlaySlot==5) Tap(EKeys::Right);
         if(PlaySlot==6) Tap(EKeys::PageDown);
     }
     if(MenuFrame==27) {
@@ -290,11 +292,18 @@ void FStreet::VerifyMenu(APlayerController* PC)
             TEXT("the corrected profile loads without a restart"));
         if(PlaySlot==3) Check(Tuning.Confirm&&Tuning.Defaults.Gravity==980.f,TEXT("baking needs confirmation"));
         if(PlaySlot==4) Check(!Tuning.Visible&&Tune.Gravity==420.f,TEXT("Escape discards the edit"));
+        if(PlaySlot==5) Tap(EKeys::Down);
         if(PlaySlot==6) Tap(EKeys::PageDown);
     }
+    if(MenuFrame==28&&PlaySlot==5) Tap(EKeys::Right);
     if(MenuFrame==28&&PlaySlot==6)
         FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("TuningMasonry.png"),true,false);
-    if(MenuFrame==29&&PlaySlot!=4) Tap(PlaySlot<4?EKeys::Enter:EKeys::Escape);
+    if(MenuFrame==29&&PlaySlot==5) {
+        Check(Tuning.Draft.RenderScale==75.f&&Tuning.Draft.Sharpen==.25f&&
+            Tune.RenderScale==74.f&&Tune.Sharpen==.20f,TEXT("Display edits are staged until Enter"));
+        FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("TuningDisplay.png"),true,false);
+    }
+    if(MenuFrame==29&&PlaySlot!=4) Tap(PlaySlot<=5?EKeys::Enter:EKeys::Escape);
     if(MenuFrame==31) {
         Check(Menu&&!Tuning.Visible&&!Tuning.Error,TEXT("return to pause with valid settings"));
         if(!PlaySlot) Check(World->GetGravityZ()==-970.f,TEXT("applied gravity updates the live world"));
@@ -308,6 +317,15 @@ void FStreet::VerifyMenu(APlayerController* PC)
                   TEXT("reloading a profile changes existing monsters and cars"));
         }
         if(PlaySlot==3) Check(Tuning.Defaults.Gravity==420.f,TEXT("baking promotes current values"));
+        if(PlaySlot==5||PlaySlot==6) {
+            const auto* Scale=IConsoleManager::Get().FindConsoleVariable(TEXT("r.ScreenPercentage"));
+            const auto* Sharp=IConsoleManager::Get().FindConsoleVariable(TEXT("r.Tonemapper.Sharpen"));
+            Check(Scale&&Sharp&&Tune.RenderScale==75.f&&Tune.Sharpen==.25f&&
+                Scale->GetFloat()==Tune.RenderScale&&Sharp->GetFloat()==Tune.Sharpen,
+                TEXT("both Display edits reach the renderer and survive a street change"));
+            UE_LOG(LogTemp,Display,TEXT("Display slot %d live resolution %.0f%% sharpening %.2f"),PlaySlot,
+                Scale?Scale->GetFloat():-1.f,Sharp?Sharp->GetFloat():-1.f);
+        }
         if(PlaySlot>=2&&PlaySlot<=4) {
             // Ask the same material selector that resolves a live strike.
             auto RoutesWork=[](const FStreetTuning& Profile) {
