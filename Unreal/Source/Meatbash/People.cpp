@@ -224,6 +224,7 @@ struct FDrapeGraph
 {
     TArray<int32> Weld,Rep;            // vertex -> welded id, welded id -> a vertex
     TArray<FIntPoint> Edges,Bends,All; // cloth edges, cross-edge bending pairs, every edge
+    TArray<FIntPoint> Rim;             // cloth edges on a hem, cuff or collar
     TArray<float> Length,Reach;
     TArray<uint8> Skin;                // welded id: face, hair or hands
 };
@@ -248,11 +249,14 @@ const FDrapeGraph& DrapeGraph(const FScan& D,const FPedestrian& H)
     for(int32 i=0;i<Count;++i) if(H.Emptied[Count+i]>.5f) G.Skin[G.Weld[i]]=1;
     // Each edge with the vertices opposite it in its (up to two) faces.
     TMap<uint64,FIntVector> Faces;
+    TMap<uint64,int32> Cloth;
     for(int32 t=0;t+2<D.Index.Num();t+=3) {
         const int32 W[3]={G.Weld[D.Index[t]],G.Weld[D.Index[t+1]],G.Weld[D.Index[t+2]]};
         if(W[0]==W[1]||W[1]==W[2]||W[0]==W[2]) continue;
+        const bool Fabric=!G.Skin[W[0]]&&!G.Skin[W[1]]&&!G.Skin[W[2]];
         for(int k=0;k<3;++k) {
             const int32 A=FMath::Min(W[k],W[(k+1)%3]),B=FMath::Max(W[k],W[(k+1)%3]);
+            if(Fabric) ++Cloth.FindOrAdd(uint64(A)<<32|uint32(B));
             FIntVector& Entry=Faces.FindOrAdd(uint64(A)<<32|uint32(B),FIntVector(-1,-1,0));
             if(Entry.Z==0) Entry.X=W[(k+2)%3]; else if(Entry.Z==1) Entry.Y=W[(k+2)%3];
             ++Entry.Z;
@@ -264,6 +268,7 @@ const FDrapeGraph& DrapeGraph(const FScan& D,const FPedestrian& H)
         if(G.Skin[A]||G.Skin[B]) continue;
         G.Edges.Emplace(A,B);
         G.Length.Add(float(V::Dist(D.P[G.Rep[A]],D.P[G.Rep[B]])));
+        if(Cloth.FindRef(Key)==1) G.Rim.Emplace(A,B);
         if(Entry.Z==2&&Entry.X!=Entry.Y&&!G.Skin[Entry.X]&&!G.Skin[Entry.Y]) {
             G.Bends.Emplace(Entry.X,Entry.Y);
             G.Reach.Add(float(V::Dist(D.P[G.Rep[Entry.X]],D.P[G.Rep[Entry.Y]])));
@@ -344,6 +349,17 @@ void DrapeClothes(FPedestrian& H,const FScan& D)
             X[u].Z=FMath::Max(X[u].Z,Floor[u]);
         }
     }
+    // Straighten the outline itself: the same passes along each hem, cuff
+    // and collar only, so a cut edge of the scan lies as one sewn line.
+    for(int pass=0;pass<16;++pass) {
+        const double Step=pass%2?-.53:.5;
+        Sum.Init(V::ZeroVector,M);Links.Init(0,M);
+        for(const auto& E:G.Rim) {Sum[E.X]+=X[E.Y];Sum[E.Y]+=X[E.X];++Links[E.X];++Links[E.Y];}
+        for(int32 u=0;u<M;++u) if(Free[u]&&Links[u]==2) {
+            X[u]+=(Sum[u]/2.-X[u])*Step;
+            X[u].Z=FMath::Max(X[u].Z,Floor[u]);
+        }
+    }
     // Skin goes under the nearest cloth, reached through the mesh.
     TArray<int32> From;From.SetNumUninitialized(M);
     for(int32 u=0;u<M;++u) From[u]=G.Skin[u]?INDEX_NONE:u;
@@ -369,8 +385,8 @@ void DrapeClothes(FPedestrian& H,const FScan& D)
         H.Drape[i]=V(X[s].X,X[s].Y,Floor[s]-.008);
         H.DrapeFrom[i]=G.Rep[s];
     }
-    UE_LOG(LogTemp,Display,TEXT("Draped %s: %d vertices, %d welded, %d edges, %d bends in %.1f ms"),
-        *H.Id,Count,M,G.Edges.Num(),G.Bends.Num(),(FPlatformTime::Seconds()-Start)*1000.);
+    UE_LOG(LogTemp,Display,TEXT("Draped %s: %d vertices, %d welded, %d edges, %d bends, %d hem in %.1f ms"),
+        *H.Id,Count,M,G.Edges.Num(),G.Bends.Num(),G.Rim.Num(),(FPlatformTime::Seconds()-Start)*1000.);
 }
 
 // Shade the collapsed cloth from its own folds: area-weighted face normals

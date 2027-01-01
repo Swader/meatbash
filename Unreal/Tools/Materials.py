@@ -182,7 +182,11 @@ float wet=saturate(Fresh);
 // the dark lining instead. Boots and trousers are not skin-hued.
 float luma=dot(Cloth,float3(.213,.715,.072));
 float3 tone=Cloth/max(.002,luma);
-float flesh=smoothstep(1.18,1.45,tone.r/max(.001,tone.g))*smoothstep(1.02,1.2,tone.g/max(.001,tone.b));
+float warm=tone.r/max(.001,tone.g);
+float flesh=smoothstep(1.18,1.45,warm)*smoothstep(1.02,1.2,tone.g/max(.001,tone.b));
+// The field jacket and walker scans wear a maroon undershirt. Laid flat
+// and lit from above it read as raw meat, so it shows as lining too.
+flesh=max(flesh,smoothstep(2.,3.,warm));
 Cloth=lerp(Cloth,float3(.012,.011,.01)+.25*luma,flesh*saturate(1.-2.*Stain.g));
 float3 blood=lerp(float3(.0045,.0018,.0013),float3(.0085,.0009,.0007),wet);
 // Fibres take up the pigment: the garment keeps its own colour and weave,
