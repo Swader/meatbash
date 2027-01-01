@@ -1449,6 +1449,9 @@ struct FStreet
     void Ambience(float Dt);
     FString ReviewFolder() const;
     int32 ReviewSeconds() const {
+        // Test takes only: room for a residue review after the scripted part.
+        int32 Longer=0;
+        if(FParse::Value(FCommandLine::Get(),TEXT("ResidueReviewSeconds="),Longer)&&Longer>0) return Longer;
         if(FormsRun||(ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetCrossing")))) return 17;
         // Keep the pursuit through the second turn at street pace.
         if(RaidRun) return 28;
@@ -2262,6 +2265,8 @@ struct FStreet
         double SurfaceTime() const { return Kick>0?.48:.27; }
     };
     void WetStep(const FCreature::FPlant& Foot,V Velocity,double Radius,double Kg,bool PushOff=false);
+    // Prints, smears and stains left by the flesh. See Residue.h.
+    TSharedPtr<struct FResidue> Filth;
     TArray<FSplash> Impacts;
     FRandomStream WeatherNoise{775};
     Skin* Ripples=nullptr;

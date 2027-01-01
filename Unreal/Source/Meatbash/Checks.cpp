@@ -6,6 +6,7 @@
 #include "GameFramework/PlayerInput.h"
 #include "Kismet/GameplayStatics.h"
 #include "Simulation.h"
+#include "Residue.h"
 #include "StreetOutfits.h"
 #include "StreetLens.h"
 #include "BearingPatch.h"
@@ -2413,6 +2414,8 @@ void FStreet::Verify(bool Write)
         if(Player.Fouled) Require(Player.SkinFilm.Num()==LoadScan(Player.Anatomy)[0].P.Num()&&
             Player.SkinFilm[0]==FVector2D(0.,1.)&&Player.SkinFilm.Last()==FVector2D(0.,-1.),
             TEXT("Dried mortar and blood return to the same skin vertices without the wet sheen"));
+        Require(!Filth||Filth->VerifyCheck(),
+            TEXT("A saved print returns to the same street patch with its moisture, powder and open sky"));
         const bool GrowingFixture=FixtureVersion>=0x4D420031u||Stage==Feeding;
         UE_LOG(LogTemp,Display,TEXT("Meal checkpoint %08x stage %d fold %.5f curl %.5f radius %.5f open %.5f cm"),
             FixtureVersion,int(Stage),Player.HatchFold,Player.Curl,Player.Radius(),Player.OpenRadius());
@@ -65953,6 +65956,7 @@ void FStreet::Verify(bool Write)
         Player.SkinFilm[0]=FVector2D(.82,1.);
         Player.SkinFilm.Last()=FVector2D(.67,-1.);
         Player.Fouled=true;
+        if(Filth) Filth->SeedCheck();
         Require(Save(),TEXT("Save the street during first-meal expansion"));
         Player.Body->SetSphereRadius(StandingRadius);
     }

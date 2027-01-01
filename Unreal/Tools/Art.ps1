@@ -90,5 +90,11 @@ if (Test-Path Tools/Materials.py) {
             throw "$material import failed. Check $log"
         }
     }
+    # Prints, smears and stains left by the flesh on the street and glass.
+    $log="$PWD\Saved\Residue-import.log"
+    & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "$PWD\Meatbash.uproject" -run=pythonscript "-script=$PWD\Tools\Residue.py" "-abslog=$log" -AllowCommandletRendering -RenderOffscreen -unattended -nosound -nop4 -NoSplash -stdout -FullStdOutLogOutput
+    if ($LASTEXITCODE -or (Select-String -Quiet -LiteralPath $log -Pattern 'Failed to compile Material')) {
+        throw "Residue import failed. Check $log"
+    }
 }
 } finally { Pop-Location }
