@@ -208,11 +208,11 @@ STREET_SETTING("Growth", PanelSeam, 7.5, 3, 60, 0.5, "Broken mortar band  cm", "
 STREET_SETTING("Growth", PanelGrip, 0.62, 0, 1, 0.02, "Shoulder overlap", "Spread a heavy contact towards the centre of each bay. Lower values spin the outer panels more.")
 STREET_SETTING("Growth", TitanMass, 32000, 1000, 64000, 1000, "Colossus start  kg", "Starting mass for a fresh Colossus street. Restart that street to use a new mass.")
 
-STREET_SETTING("Display", RenderScale, 0, 0, 100, 1, "3D resolution  %", "Rendered width and height before temporal upscaling to the display. 0 picks from the display size. 100 renders every display pixel and costs the most.")
-STREET_SETTING("Display", Sharpen, 0, 0, 2, 0.05, "Sharpening", "Edge contrast added after upscaling. Too much outlines fine texture.")
-
 STREET_SETTING("Residue", ResidueAmount, 1, 0, 3, 0.05, "Residue", "Blood, serum and fat left wherever the flesh touches. Feeding and wounds make it heavier for the following steps.")
 STREET_SETTING("Residue", ResidueDrying, 240, 20, 1800, 10, "Drying  s", "Time for a thin fresh print to dry to a dark crust in dry air. Damp weather and thick deposits take longer.")
 STREET_SETTING("Residue", ResidueWash, 1, 0, 5, 0.05, "Rain wash", "How fast rain and running water thin and carry off exposed residue. Sheltered places are not washed.")
 STREET_SETTING("Residue", ResidueStain, 1, 0, 4, 0.05, "Staining", "How much pigment soaks into concrete, brick and asphalt and stays after washing. Glass and paint hold little.")
 STREET_SETTING("Residue", ResidueTiles, 3000, 200, 12000, 100, "Residue patches", "Memory budget. Beyond it the faintest, oldest, most distant patches fade out. Each patch covers 2 to 32 m.")
+
+STREET_SETTING("Display", RenderScale, 0, 0, 100, 1, "3D resolution  %", "Rendered width and height before temporal upscaling to the display. 0 picks from the display size. 100 renders every display pixel and costs the most.")
+STREET_SETTING("Display", Sharpen, 0, 0, 2, 0.05, "Sharpening", "Edge contrast added after upscaling. Too much outlines fine texture.")

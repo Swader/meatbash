@@ -271,35 +271,56 @@ static double ShapeAt(FResidue::EShape Shape,double X,double Y,double R,double L
     case EShape::Palm: {
         // A fleshy sole: a broad heel pad and short digits, pressed so
         // hard that the fibres of the muscle print across it.
+        // Every contact differs: the heel lands where the weight fell, a
+        // digit may not touch, and a moving foot skids forward before it
+        // grips. Weight sets the amount, so the heel carries most of it.
         const bool Hand=Shape==EShape::Palm;
-        const double HX=(X+.08*R)/(.66*R),HY=Y/(.6*R);
-        double Best=1.-(HX*HX+HY*HY);
+        auto J=[&](int32 K){return Hash(K,K*7+3,Seed)-.5;};
+        const double WX=X+(Coarse-.5)*.34*R,WY=Y+(Coarse-.5)*.2*R+(Fine-.5)*.06*R;
+        const double HX=(WX+(.1+.12*J(1))*R)/((.6+.16*J(2))*R),HY=(WY-.1*J(3)*R)/((.5+.14*J(4))*R);
+        const double Heel=1.-(HX*HX+HY*HY);
+        double Best=Heel,Weight=Heel>0.?1.:.5;
         const int32 Digits=Hand?4:3;
+        const int32 Missing=Hash(Digits,9,Seed)<.3?int32(Hash(Digits,11,Seed)*Digits):-1;
         for(int32 D=0;D<Digits;D++) {
+            if(D==Missing) continue;
             const double T=D/(Digits-1.)-.5;
-            const double CY=T*(Hand?1.2:.98)*R;
-            const double CX=(Hand?.82:.66)*R-(Hand?.22:.08)*R*FMath::Abs(T)*2.;
-            const double RX=(Hand?.34:.23)*R,RY=(Hand?.14:.19)*R;
-            const double DX=(X-CX)/RX,DY=(Y-CY)/RY;
-            Best=FMath::Max(Best,1.-(DX*DX+DY*DY));
+            const double CY=(T*(Hand?1.2:.98)+.12*J(20+D))*R;
+            const double CX=((Hand?.82:.66)-(Hand?.44:.16)*FMath::Abs(T)+.14*J(30+D))*R;
+            const double RX=((Hand?.32:.22)+.08*J(40+D))*R,RY=((Hand?.13:.17)+.05*J(50+D))*R;
+            const double DX=(WX-CX)/RX,DY=(WY-CY)/RY;
+            const double Toe=1.-(DX*DX+DY*DY);
+            if(Toe>Best) {Best=Toe;Weight=.5+.2*J(60+D);}
         }
-        const double Edge=Best+(Coarse-.5)*.6+(Fine-.5)*.42;
+        // Skid: a streaked tongue pushed ahead of the heel.
+        const double Skid=(.25+.6*(J(70)+.5))*R;
+        if(WX>-.1*R&&WX<Skid+.5*R) {
+            const double Along=FMath::Clamp((WX+.1*R)/(Skid+.6*R),0.,1.);
+            const double Tongue=1.-FMath::Abs(WY-.15*J(71)*R)/((.42-.3*Along)*R);
+            if(Tongue>Best) {Best=Tongue;Weight=.55*(1.-.6*Along);}
+        }
+        // Broken rim: big bites from the coarse noise, fine tearing at the edge.
+        const double Edge=Best+(Coarse-.5)*.75+(Fine-.5)*.5;
         if(Edge<=0.) return 0.;
-        const double Fibre=.9+.1*FMath::Sin(Y/(R*.06)+Coarse*9.+X/(R*.5))*Fine;
-        return FMath::SmoothStep(0.,.42,Edge)*Fibre;
+        const double Lane=Noise(WY/(R*.055)+Seed%61,WX/(R*1.4),Seed+9u);
+        const double Fibre=.55+.45*Lane;
+        return FMath::SmoothStep(0.,.35,Edge)*Fibre*Weight;
     }
     case EShape::Drag:
     case EShape::Belly: {
         const double T=L>0.?FMath::Clamp(X/L,0.,1.):0.;
-        const double Width=R*(Shape==EShape::Belly?1.:.82)*(1.-.28*T)*(.82+.36*Coarse);
-        const double Beyond=X<0.?-X:X>L?X-L:0.;
+        // A long thin wipe that narrows and runs dry toward its end.
+        const double Width=R*(Shape==EShape::Belly?.9:.55)*(1.-.45*T)*(.78+.44*Coarse);
+        const double Beyond=X<0.?-X*1.6:X>L?(X-L)*.7:0.;
         const double D=FMath::Sqrt(Beyond*Beyond+Y*Y);
-        const double Edge=1.-D/Width+(Fine-.5)*.34;
+        const double Edge=1.-D/Width+(Fine-.5)*.4+(Coarse-.5)*.3;
         if(Edge<=0.) return 0.;
-        // Streaks follow the direction of travel. Their lanes drift slowly.
-        const double Lane=Noise(Y/(R*.1)+Seed%97,X/(R*2.2),Seed);
-        const double Broad=Noise(Y/(R*.45)+Seed%89,X/(R*3.),Seed+3u);
-        return FMath::SmoothStep(0.,.38,Edge)*(.45+.35*Lane+.2*Broad)*(1.-.4*T);
+        // Fibre streaks follow the direction of travel; lanes break up as
+        // the wipe runs dry, leaving separate scratches at the tail.
+        const double Lane=Noise(Y/(R*.06)+Seed%97,X/(R*2.6),Seed);
+        const double Broad=Noise(Y/(R*.3)+Seed%89,X/(R*3.),Seed+3u);
+        const double Streak=FMath::SmoothStep(.1+.3*T,.9,.6*Lane+.4*Broad);
+        return FMath::SmoothStep(0.,.3,Edge)*(.3+.7*Streak)*(1.-.55*T);
     }
     case EShape::Slick: {
         const double D=FMath::Sqrt(X*X+Y*Y)/R;
@@ -460,14 +481,15 @@ void FResidue::Evolve(FTile& T,double Dt)
         else M=FMath::Max(0.,M-Dt/DryTime*(1.25-.7*A));
         if(A>0.) {
             // Pigment soaks into porous surfaces while the deposit is wet.
-            St=FMath::Min(FMath::Max(St,.8*double(T.Porosity)),St+A*T.Porosity*StainK*Dt*(.12+.88*M));
+            // Thin films barely mark; a standing pool soaks in deep.
+            St=FMath::Min(FMath::Max(St,.6*double(T.Porosity)),St+A*A*1.6*T.Porosity*StainK*Dt*(.12+.88*M));
             if(Water>.005) {
                 // Water finds channels: smooth over a few centimetres, not per texel.
                 const double Uneven=.35+1.3*Noise(X*.19,Y*.19,uint32(T.Key));
                 const double Lost=A*FMath::Min(1.,Water*Dt*WashK*(.3+.7*M)*Uneven);
                 A-=Lost;
                 P=FMath::Max(0.,P-Lost*.5);
-                St=FMath::Min(1.,St+Lost*T.Porosity*.22*Tune.ResidueStain);
+                St=FMath::Min(1.,St+Lost*A*T.Porosity*.3*Tune.ResidueStain);
                 if(Running) Carry[Y*Res+X]+=float(Lost*.3);
             } else if(T.Facing>1&&M>.55&&A>.42&&Running) {
                 // Fresh, thick residue sags down a wall in a few runs.
@@ -513,7 +535,7 @@ void FResidue::Evolve(FTile& T,double Dt)
                 const float Keep=Moving*.12f*float(FMath::SmoothStep(.45,.75,Channel))*Edge;
                 C.R=uint8(FMath::Min(255,C.R+FMath::RoundToInt(Keep*255.f)));
                 C.G=uint8(FMath::Max<int32>(C.G,Keep>.002f?200:C.G));
-                C.B=uint8(FMath::Min(255,C.B+FMath::RoundToInt(Keep*T.Porosity*25.f)));
+                C.B=uint8(FMath::Min(255,C.B+FMath::RoundToInt(Keep*T.Porosity*60.f)));
                 Next[TY*Res+TX]+=Moving-Keep;
                 NX0=FMath::Min(NX0,TX);NY0=FMath::Min(NY0,TY);NX1=FMath::Max(NX1,TX);NY1=FMath::Max(NY1,TY);
             }
@@ -712,13 +734,14 @@ void FResidue::Track(FCreature& G,FTrail& Trail,float Dt)
     }
     if(Trail.LastWounds>=0&&G.Wounds.Num()>Trail.LastWounds) Trail.Load+=.55;
     Trail.LastMass=G.Mass;Trail.LastWounds=G.Wounds.Num();
-    const double Floor=.16+.45*Trail.Blood;
+    // A foot runs dry over a few prints unless it steps back into wet.
+    const double Floor=.1+.35*Trail.Blood;
     Trail.Load=FMath::Clamp(Trail.Load,Floor,1.6);
     const V Velocity=G.Body->GetPhysicsLinearVelocity();
     const V Travel=Velocity.Size2D()>20.?Dir(Velocity):Dir(G.Facing);
-    const double Heavy=1.+.14*FMath::LogX(10.,FMath::Max(1.,Kg/100.));
+    const double Heavy=1.+.2*FMath::LogX(10.,FMath::Max(1.,Kg/100.));
     auto Amount=[&](double Scale) {
-        return Tune.ResidueAmount*FMath::Clamp(.2+.58*Trail.Load,0.,1.)*Heavy*Scale;
+        return Tune.ResidueAmount*FMath::Clamp(.2+.55*Trail.Load,0.,1.)*Heavy*Scale;
     };
     auto Moisture=[&]() {return FMath::Clamp(.62+.3*Trail.Load,0.,1.);};
     auto NearPool=[&](V P,double Reach) {
@@ -739,22 +762,37 @@ void FResidue::Track(FCreature& G,FTrail& Trail,float Dt)
             Print.At=Plant.Point;Print.Normal=Plant.Normal;Print.Surface=Surface;
             Print.Along=FMath::Abs(Plant.Normal.Z)>.62?Travel:V::VectorPlaneProject(Up,Plant.Normal);
             Print.Radius=Pad*(.9+.14*Press);
-            Print.Amount=Amount(.72+.28*Press);
+            Print.Amount=Amount(.75+.25*Press);
             Print.Moisture=Moisture();Print.Paste=FMath::Min(1.,Trail.Dust*1.4);
             Print.Shape=EShape::Pad;
             if(Stilt) Print.Radius*=.8;
             Print.Seed=Mix(++Trail.Seed);Print.Level=Level;
             const double Under=Paint(Print);
-            Trail.Load+=.3*Under-.028*Print.Amount;
-            if(NearPool(Plant.Point,Pad)) Trail.Load+=.4;
+            Trail.Load+=.6*Under-.08*Print.Amount;
+            if(NearPool(Plant.Point,Pad)) Trail.Load+=.5;
+            // Heavy feet throw fine spatter off the rim as they land.
+            const int32 Flecks=FMath::Clamp(int32(1.+2.*FMath::LogX(10.,FMath::Max(1.,Kg/100.))*Print.Amount*2.),0,8);
+            for(int32 k=0;k<Flecks;++k) {
+                const uint32 Fs=Mix(++Trail.Seed);
+                const double Yaw=Hash(k,1,Fs)*2.*PI,Reach=Print.Radius*(1.05+.9*Hash(k,2,Fs));
+                V Out=V(FMath::Cos(Yaw),FMath::Sin(Yaw),0.);
+                Out=V::VectorPlaneProject(Out+Travel*.6,Plant.Normal).GetSafeNormal();
+                FStamp Fleck;
+                Fleck.At=Plant.Point+Out*Reach;Fleck.Normal=Plant.Normal;Fleck.Surface=Surface;
+                Fleck.Along=Out;Fleck.Radius=Print.Radius*(.025+.05*Hash(k,3,Fs));
+                Fleck.Length=Fleck.Radius*(1.+3.*Hash(k,4,Fs));
+                Fleck.Amount=Print.Amount*(.5+.6*Hash(k,5,Fs));Fleck.Moisture=Print.Moisture;
+                Fleck.Shape=EShape::Run;Fleck.Seed=Fs;Fleck.Level=FMath::Max(0,Level-1);
+                Paint(Fleck);
+            }
             Kept.Add({Plant.Index,Plant.Point,Plant.Normal,Surface});
         } else {
             const V Slip=Plant.Point-Prior->Point;
             if(Slip.Size()>.33*Pad&&Slip.Size()<5.*Pad) {
                 FStamp Smear;
                 Smear.At=Prior->Point;Smear.Normal=Plant.Normal;Smear.Surface=Surface;
-                Smear.Along=Slip;Smear.Length=Slip.Size();Smear.Radius=Pad*.72;
-                Smear.Amount=Amount(.65);Smear.Moisture=Moisture();Smear.Paste=Trail.Dust;
+                Smear.Along=Slip;Smear.Length=Slip.Size();Smear.Radius=Pad*.55;
+                Smear.Amount=Amount(.5);Smear.Moisture=Moisture();Smear.Paste=Trail.Dust;
                 Smear.Shape=EShape::Drag;Smear.Seed=Mix(++Trail.Seed);Smear.Level=Level;
                 Paint(Smear);
                 Trail.Load-=.01*Smear.Amount;
@@ -770,8 +808,11 @@ void FResidue::Track(FCreature& G,FTrail& Trail,float Dt)
         FStamp Flick;
         Flick.At=Old.Point;Flick.Normal=Old.Normal;Flick.Surface=Surface;
         Flick.Along=FMath::Abs(Old.Normal.Z)>.62?Travel:V::VectorPlaneProject(Up,Old.Normal);
-        Flick.Length=Pad*.55;Flick.Radius=Pad*.42;
-        Flick.Amount=Amount(.42);Flick.Moisture=Moisture();Flick.Paste=Trail.Dust;
+        // The toes drag ahead as the foot lifts; a heavy stride draws a long
+        // streak toward the next print.
+        const double Stride=FMath::Clamp(FMath::LogX(10.,FMath::Max(1.,Kg/100.))/2.5,0.,1.);
+        Flick.Length=Pad*(.5+1.6*Stride);Flick.Radius=Pad*(.3-.08*Stride);
+        Flick.Amount=Amount(.32);Flick.Moisture=Moisture();Flick.Paste=Trail.Dust;
         Flick.Shape=EShape::Drag;Flick.Seed=Mix(++Trail.Seed);Flick.Level=Level;
         Paint(Flick);
         if(FMath::Abs(Old.Normal.Z)<.62||Old.Normal.Z<-.62) Drip(Old.Point,Old.Normal,Surface,Pad*.32,Amount(.5)*Trail.Load,Mix(++Trail.Seed),Level);

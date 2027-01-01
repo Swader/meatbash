@@ -81,24 +81,28 @@ FIELD = """
     float age=saturate(Age/2.5);
     // Albedo of real blood is low: a thin film is a dark translucent red
     // over the surface, a pool is near black with a bright wet highlight.
-    float3 fresh=lerp(float3(.2,.014,.01),float3(.062,.003,.0022),t);
+    float3 fresh=lerp(float3(.05,.0055,.004),float3(.016,.0011,.0009),t);
     // Serum and fat at the very edge of a smear: slightly warmer, no pink.
-    fresh=lerp(float3(.17,.03,.02),fresh,smoothstep(.03,.2,h));
-    float3 dried=lerp(float3(.066,.017,.01),float3(.02,.0055,.0035),t);
-    float3 aged=lerp(float3(.048,.03,.024),float3(.018,.011,.008),t);
+    fresh=lerp(float3(.045,.008,.006),fresh,smoothstep(.03,.2,h));
+    float3 dried=lerp(float3(.032,.0095,.006),float3(.0085,.0029,.0021),t);
+    float3 aged=lerp(float3(.02,.011,.008),float3(.0075,.0045,.0035),t);
     dried=lerp(dried,aged,age);
     float3 col=lerp(dried,fresh,wetF);
     // Rain dilutes a thin deposit into watery red, losing opacity first.
     float dil=(1.-smoothstep(.1,.45,h))*smoothstep(.55,.95,m)*Rain;
-    col=lerp(col,float3(.17,.03,.024),dil*.6);
+    col=lerp(col,float3(.05,.012,.009),dil*.6);
     // Powder from broken masonry turns the print into a pale paste.
-    col=lerp(col,float3(.2,.11,.09)*(1.-.35*age),paste*.6);
+    // Dust soaks up the liquid into a dull grey-brown paste.
+    col=lerp(col,float3(.075,.055,.045)*(1.-.35*age),paste*.45);
     col*=1.-.5*crack;
     col*=.88+.24*fine*(1.-wetF);
-    float alphaR=cov*(.5+.48*smoothstep(.05,.55,h))*lerp(1.,.45,dil);
+    // Most contact residue is a thin film that lets the ground show
+    // through; only thick beads and pools hide it.
+    float alphaR=cov*(.45+.52*smoothstep(.2,.7,h))*lerp(1.,.45,dil);
     // The stain is the pigment that stayed in the pores after washing.
-    float stainA=saturate(stain*1.7)*lerp(.35,1.,Porosity)*.85*(.72+.56*coarse)*(.8+.4*fine);
-    float3 stainC=lerp(float3(.085,.028,.019),float3(.055,.03,.024),age);
+    float stainA=smoothstep(.06,.7,stain)*lerp(.2,1.,Porosity)*.8*(.6+.8*coarse)*(.75+.5*fine);
+    // A desaturated rust-brown darkening of the surface, never pink.
+    float3 stainC=lerp(float3(.03,.018,.013),float3(.022,.016,.013),age);
     float A=alphaR+stainA*(1.-alphaR);
     float3 C=(col*alphaR+stainC*stainA*(1.-alphaR))/max(A,1e-4);
     // Only the surfaces facing the tile receive it. The depth of the
@@ -109,12 +113,13 @@ FIELD = """
     A*=inside*facing*depthMask*(1.-Fade);
     // Height in centimetres: fresh liquid stands a few millimetres proud
     // and draws a meniscus at the rim. Dry crust shrinks and flattens.
-    float lift=lerp(.04,.15,wetF)*(1.+.8*(1.-t));
+    // Only thick liquid stands proud; a film follows the surface.
+    float lift=lerp(.02,.12,wetF)*smoothstep(.25,.75,h);
     float2 grad=float2(aR-aL,aU-aD)*(res/(2.*size))*lift*size*.55;
-    float2 ripple=(float2(fine,coarse)-.5)*(1.-wetF)*.25*cov;
+    float2 ripple=(float2(fine,coarse)-.5)*lerp(.25,.07,wetF)*cov;
     float2 groove=(fine-.5)*crack*float2(.8,-.8);
     float3 WN=normalize(N-U*(grad.x+ripple.x+groove.x)-W*(grad.y+ripple.y+groove.y));
-    float roughWet=lerp(.14,.065,t);
+    float roughWet=lerp(.3,.09,smoothstep(.2,.75,h));
     float roughDry=lerp(.74,.4,t)+.18*crack;
     float rough=lerp(roughDry,roughWet,wetF);
     rough=lerp(rough,.82,paste*.7);
