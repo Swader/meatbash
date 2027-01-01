@@ -16,3 +16,6 @@
 - Windows2640. The optional pre-leap swing left a long sheet of flesh attached to the overhead traffic signal. Remove that extra test input. The underlying stretch remains parked as instructed.
 - Windows2643. The long trailing sheet that appeared during the first leap stayed in view for much of the take. Skin stretch remains parked.
 - Item 1, Windows2644. Three mortar-width trials (12, 10 and 9 cm) gave 21.7, 20.7 and 14.5 fps median. Contacts varied before the first wall break. The results do not justify changing the 7.5 cm default.
+- Windows2648–49. Astra saw dust drift over the creature at 39–41 s after the strikes in 2648. Long skin stretch across the first crossing in 2649 remains parked.
+- Windows2650. Following the wave down the side street put the camera behind masonry at 35 s. Reject this route. Per-replay camera work stays parked.
+- Windows2651. Frame 1148 has a skin contact at X 77.89 m after the player reached 156 m. Severe stretch through the last two blocks stays parked.

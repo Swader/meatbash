@@ -8994,7 +8994,10 @@ void FStreet::FeelBreak()
     const V Normal=Dir(B.Out);
     const V Side=Up^Normal;
     const V Vent=B.At+B.Out*42.;
-    const double Strength=FMath::Min(1.,Load);
+    // A hard, local punch can grind the same mass into finer powder
+    // than a falling slab. Keep the work needed for a camera jolt
+    // independent of the material's optical yield.
+    const double Strength=FMath::Min(1.,Load*FMath::Pow(600./Tune.DustMass,.33));
     const float Size=float(180.+(Bay?735.:610.)*Strength);
     const float Life=Tune.DustLife*(1.f-.31f*RainIntensity());
     // Fast dense core and a slower, finer suspension. The side lobes
@@ -9023,12 +9026,40 @@ void FStreet::FeelBreak()
             Wake->Life=Life*1.23f;
             Wake->Draft=Normal*22.-Up*(80.+FMath::Min(1150.,B.At.Z)*.27)+Slip*.21;
         }
-        if(!Bay) continue;
-        const V Bed=V(Vent.X,Vent.Y,92.)+Normal*109.;
-        const V Sweep=Side*(Sign*1270.*Strength)*Tune.DustLift;
-        if(auto* Front=Plume(Bed,Sweep+Normal*150.,813.f,.83f,3.8f)) {
-            Front->Draft=Sweep+Normal*41.;
-            Front->Life=Life*.63f;
+    }
+    if(!Bay||Normal.IsNearlyZero()) return;
+    // A diagonal railing hit can vent into both streets. Split the
+    // powder between the road channels reached by the pressure patch,
+    // instead of forcing both ends of a jet into the opposite shops.
+    const V Outlet(Vent.X,Vent.Y,92.);
+    const V Junction=Flat(Outlet.GridSnap(CityBlockCm));
+    struct FChannel {V Along,Across; double Gap;};
+    TArray<FChannel,TInlineAllocator<2>> Streets;
+    for(const V& Axis:{V::ForwardVector,V::RightVector}) {
+        const V Across=Up^Axis;
+        const double Distance=(Junction-Outlet)|Across;
+        if(FMath::Abs(Distance)>Size) continue;
+        Streets.Add({Axis,Across*FMath::Sign(Distance),FMath::Abs(Distance)});
+    }
+    if(Streets.IsEmpty()) Streets.Add({Side,Normal,109.});
+    for(const FChannel& Road:Streets) {
+        // The leading edge leaves the kerb first. Trace its initial
+        // displacement so an enclosed room cannot vent through a wall.
+        const V Exit=Outlet+Road.Across*FMath::Min(.5*Size,Road.Gap);
+        FHitResult Stop;
+        const FCollisionObjectQueryParams Walls(ECC_TO_BITFIELD(ECC_WorldStatic)|ECC_TO_BITFIELD(ECC_WorldDynamic));
+        const bool Blocked=World->LineTraceSingleByObjectType(Stop,Outlet,Exit,Walls);
+        const V Spread=(Exit-Outlet)*(Blocked?Stop.Time:1.f);
+        constexpr int Layers=3;
+        for(double Sign:{-1.,1.}) for(int Layer=Layers;Layer>0;--Layer) {
+            const double Flow=double(Layer)/Layers;
+            const double Share=2.*Flow/((Layers+1.)*Streets.Num());
+            const V Sweep=Road.Along*(Sign*Tune.DustRush*Strength*Flow)*Tune.DustLift;
+            const V Bed=Outlet+Spread*Flow;
+            if(auto* Front=Plume(Bed,Sweep+Road.Across*(150.*Flow),813.f,.83f,float(3.8*Share))) {
+                Front->Draft=Sweep+Road.Across*(41.*Flow);
+                Front->Life=Life*.63f;
+            }
         }
     }
 }
@@ -9210,7 +9241,12 @@ void FStreet::DustStep(float Dt)
         float T=Cloud.Age/Cloud.Life;
         const float Fine=Cloud.Surge;
         const double Roll=FMath::Sin(Cloud.Roll+T*9.);
-        const double Front=Fine*(1.-FMath::SmoothStep(1.3,3.8,double(Cloud.Age)));
+        // A sustained ground current can outlast the initial pulse.
+        // While the speed head exceeds the cloud depth, air still
+        // sweeps along the pavement. An obstruction can stop it early.
+        const double Jet=Cloud.Draft.IsZero()?0.:FMath::SmoothStep(0.,2.*Tune.Gravity*Cloud.Radius,
+            (Cloud.Velocity-Wind*.36).SizeSquared2D());
+        const double Front=Fine*FMath::Max(Jet,1.-FMath::SmoothStep(1.3,3.8,double(Cloud.Age)));
         // Fast air squeezed out at contact rolls upwards, then the
         // rising powder joins the same crosswind as the falling rain.
         // The foot of the wave outruns its crest. As the jet slows
@@ -9233,9 +9269,15 @@ void FStreet::DustStep(float Dt)
             Turnover=RollFree*FMath::SmoothStep(.0,2.*Cloud.Radius,Cloud.RollTravel);
         }
         const double Rise=Front*Crest*Turnover;
+        const double Decay=FMath::SmoothStep(.0,7.,double(Cloud.Age));
+        // The rising current entrains grit at first. Once the draft
+        // dies, these grains drift down through the crosswind. Do not
+        // keep lifting them on the residual buoyancy of the blast.
+        const double Settling=Tune.DustFall*(1.+RainIntensity())*Tune.Gravity/980.;
+        const double Vertical=Cloud.Draft.IsZero()?39.:FMath::Lerp(39.,-Settling,Decay);
         const V Current=Wind*(.29+.48*FMath::SmoothStep(32.,479.,Cloud.Center.Z))+
-            V(Roll*44,0,39+Roll*26-Fine*32+Rise*(264.+Roll*113.))+
-            Cloud.Draft*(1.-FMath::SmoothStep(.0,7.,double(Cloud.Age)));
+            V(Roll*44,0,Vertical+Roll*26-Fine*32+Rise*(264.+Roll*113.))+
+            Cloud.Draft*(1.-Decay);
         if(!Seated) {
             Cloud.Velocity=FMath::VInterpTo(Cloud.Velocity,Current,Dt,1.08f-.58f*Front);
             Cloud.Velocity.Z=FMath::Lerp(Cloud.Velocity.Z,Current.Z,1.-FMath::Exp(-1.6*Rise*Dt));
@@ -9421,6 +9463,18 @@ void FStreet::DustStep(float Dt)
             const double NearField=(1.-FMath::SmoothStep(.82,2.38,Gap))*
                 FMath::SmoothStep(.28,.92,Ahead);
             Density*=FMath::Lerp(.08,1.,FMath::SmoothStep(.64,1.35,Gap))*(1.-.88*NearField);
+            // Several vents can overlap halfway down the boom even
+            // when the lens itself is clear. Let the initial puff land,
+            // then thin only the foreground mist crossing the sightline.
+            const V Sight=Player.Pos()-Camera;
+            const double Reach=Sight.Size();
+            const double Along=(Sight|ToCloud)/FMath::Max(Reach,1.);
+            if(Along>0.&&Along<Reach) {
+                const double Offset=(ToCloud-Sight*(Along/Reach)).Size();
+                const double Cover=1.-FMath::SmoothStep(.24,1.12,Offset/Radius);
+                const double Foreground=FMath::SmoothStep(.0,Radius*.6,Reach-Along);
+                Density*=1.-.93*Cover*Foreground*FMath::SmoothStep(.52,.96,double(Cloud.Age));
+            }
         }
         DepositAir(Hub,Radius,Density,
             Cloud.Age,Cloud.Roll,Stretch,Cloud.Albedo,FLinearColor::Black,

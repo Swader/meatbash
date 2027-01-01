@@ -970,6 +970,11 @@ void FStreet::Step(APlayerController* PC,float Dt)
                     } else if(Time>=27.3&&Time<29.1) {
                         I.Move=Dir(V(-1.,1.,0.));
                         I.Dodge=Time-Dt<27.3;
+                    } else if(Time>=29.1) {
+                        // Keep running along the avenue to the next crossing.
+                        // Leave the two damaged corners in sight behind us.
+                        const double Ahead=FMath::Clamp((3.*CityBlockCm-Coast.X)/640.,-1.,1.);
+                        I.Move=V(Ahead,FMath::Clamp(-Coast.Y/407.,-.71,.71),0.).GetClampedToMaxSize(1.);
                     }
                 }
             }
