@@ -177,10 +177,11 @@ return lerp(textile,float3(.016,.004,.005),saturate(Opening*1.35));
 float soak=saturate(1.-Stain.r);
 float wet=saturate(Fresh);
 float3 blood=lerp(float3(.0045,.0018,.0013),float3(.0085,.0009,.0007),wet);
-// Fibres take up the pigment: the weave keeps its value structure but
-// shifts towards the blood, and heavy soaking covers it completely.
-float3 dyed=Cloth*lerp(float3(1.,1.,1.),float3(.08,.012,.01),saturate(soak*1.6));
-return lerp(dyed,blood,saturate(soak*1.6)*.95);
+// Fibres take up the pigment: the garment keeps its own colour and weave,
+// darkened and drawn towards maroon where it soaked. Only the heaviest
+// patches go fully over to blood.
+float3 stained=Cloth*lerp(float3(1.,1.,1.),float3(.16,.035,.028),smoothstep(0.,.8,soak));
+return lerp(stained,blood,smoothstep(.55,1.,soak)*.75);
 """,description='Blood soaked into cloth',output_type=u.CustomMaterialOutputType.CMOT_FLOAT3)
         wear_soak=node('VertexColor',-420,-820)
         wear_fresh=node('ScalarParameter',-420,-640,parameter_name='BloodFresh',default_value=1.,

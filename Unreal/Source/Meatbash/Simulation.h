@@ -1014,6 +1014,8 @@ struct FPedestrian
     // (consumed with the flesh) and how much blood the cloth holds.
     TArray<float> Emptied;
     TArray<FColor> Soak;
+    // Pieces torn from this body, taken with the last mouthful.
+    TArray<TWeakObjectPtr<UPrimitiveComponent>> Scraps;
     float EmptiedFor=-1.f;
     int SoakedCuts=-1;
     bool Settled=false;

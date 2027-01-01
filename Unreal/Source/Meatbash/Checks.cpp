@@ -7,6 +7,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Simulation.h"
 #include "Residue.h"
+#include "Components/DecalComponent.h"
 #include "StreetOutfits.h"
 #include "StreetLens.h"
 #include "BearingPatch.h"
@@ -71404,6 +71405,27 @@ void FStreet::Verify(bool Write)
                 const auto& FullPool=Parts.FindChecked(Fresh[MarkEnd+j]);
                 SameFlight&=Pool.Center.Equals(FullPool.Center,.01)&&Flat(Pool.Size).Equals(Flat(FullPool.Size)*Fraction,.01);
             }
+            // Street blood is projected liquid: every control stain carries
+            // one decal, its film stays hidden, and washing thins the decal.
+            if(BloodPool&&Fresh.Num()>MarkEnd) {
+                bool Projected=true;
+                for(int j=MarkEnd;j<Fresh.Num();++j) {
+                    auto* Film=Cast<Skin>(Fresh[j]);
+                    int Decals=0;
+                    if(Film) for(USceneComponent* Child:Film->GetAttachChildren())
+                        if(auto* Decal=Cast<UDecalComponent>(Child)) Decals+=Decal->GetDecalMaterial()==BloodPool;
+                    Projected&=Film&&Decals==1&&!Film->IsMeshSectionVisible(0);
+                }
+                auto* Washed=Cast<Skin>(Fresh.Last());
+                Parts.FindChecked(Washed).Residue=.5f;
+                WashFilm(Washed,.5f);
+                float Left=0.f;
+                for(USceneComponent* Child:Washed->GetAttachChildren())
+                    if(auto* Decal=Cast<UDecalComponent>(Child)) Left=FMath::Frac(Decal->DecalColor.B)/.9f;
+                UE_LOG(LogTemp,Display,TEXT("Blood decals projected %d, washed residue %.2f"),int(Projected),Left);
+                Require(Projected&&FMath::IsNearlyEqual(Left,.5f,.01f),
+                    TEXT("Each blood stain is one projected liquid decal and washing water thins it"));
+            } else UE_LOG(LogTemp,Display,TEXT("Blood pool decal material missing; run Tools/Art.ps1"));
             while(Fresh.Num()>MarkEnd) Remove(Fresh.Last());
             UE_LOG(LogTemp,Display,TEXT("Flock spray %d drops %d pools flight %d span %.3f of %.3f cm"),
                 DropCount,MarkCount,int(SameFlight),Width,FullWidth);

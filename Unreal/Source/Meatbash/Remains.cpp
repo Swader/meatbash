@@ -52,6 +52,25 @@ void FStreet::DryStains(float Dt)
         if(Publish||Done) StainDecal(Cast<Skin>(Film),*Deposit);
         if(Done) Drying.RemoveAtSwap(i);
     }
+    // Rain rinses blood from open ground twice a second. Pavement under an
+    // awning, a doorway or a car keeps its stain, and the stain soaked
+    // into asphalt and concrete never washes out completely.
+    static float Rinse=0.f;
+    if((Rinse+=Dt)<.5f) return;
+    const float Step=Rinse;
+    Rinse=0.f;
+    if(Rainfall<.02f||Tune.RainWash<=0.f) return;
+    constexpr float Stained=.2f;
+    const FCollisionQueryParams RainQuery(SCENE_QUERY_STAT(RemainsRain),false);
+    for(auto& [Film,Part]:Parts) {
+        if(Part.Kind!=FPart::Stain||Part.Finish!=TEXT("blood")||Part.Residue<=Stained) continue;
+        const V At=Film->GetComponentLocation();
+        FHitResult Cover;
+        if(World->LineTraceSingleByChannel(Cover,At+Up*20.,At+Up*4000.,ECC_Visibility,RainQuery)) continue;
+        Part.Residue=FMath::Max(Stained,Part.Residue-Step*Rainfall*Tune.RainWash);
+        WashFilm(Film,Part.Residue);
+        Dirty=true;
+    }
 }
 
 UPrimitiveComponent* FStreet::Bleed(V At,V Along,double Length,double Width,float Kind)
@@ -172,7 +191,23 @@ bool FStreet::FeedOnRemains(FCreature& G,float Dt,float Range,double Mouth)
     Dirty=true;
     if(H.FleshLeft()<=.01f) {
         Sound(TEXT("gulp1"),G.Pos());
-        UE_LOG(LogTemp,Display,TEXT("Walker %d eaten. Clothes remain."),Best);
+        // Torn pieces of this body still lying near it go down with the
+        // last mouthful, so a finished meal leaves only clothes and blood.
+        TArray<UPrimitiveComponent*> Scraps;
+        float ScrapKg=0.f;
+        for(const auto& Weak:H.Scraps) {
+            UPrimitiveComponent* Piece=Weak.Get();
+            const FPart* Part=Piece?Parts.Find(Piece):nullptr;
+            if(!Part||Part->Kind!=FPart::Meat||Piece==G.Grip.Get()||V::Dist(Piece->GetComponentLocation(),Hips)>300.) continue;
+            Scraps.Add(Piece);ScrapKg+=Part->Food;
+        }
+        for(auto* Piece:Scraps) Remove(Piece);
+        H.Scraps.Reset();
+        if(ScrapKg>0.f) {
+            G.Mass+=ScrapKg;
+            G.Body->SetMassOverrideInKg(NAME_None,G.PhysicalMass(),true);
+        }
+        UE_LOG(LogTemp,Display,TEXT("Walker %d eaten. Clothes remain. %d torn pieces, %.2f kg, taken with it."),Best,Scraps.Num(),ScrapKg);
         MealOf=INDEX_NONE;
     }
     return true;
@@ -186,7 +221,9 @@ void FStreet::RemainsRoute(FInputFrame& I,float Dt)
 {
     RouteEye.Reset();
     if(Crowd.Num()<2) return;
-    auto& Meal=Crowd[0];
+    int32 MealIndex=0;
+    FParse::Value(FCommandLine::Get(),TEXT("StreetRemainsMeal="),MealIndex);
+    auto& Meal=Crowd[FMath::Clamp(MealIndex,0,1)];
     auto Centre=[&](const FPedestrian& H) {
         return H.Bones.IsEmpty()?H.Body->GetComponentLocation():H.Bones[0]->GetComponentLocation();
     };
@@ -211,6 +248,8 @@ void FStreet::RemainsRoute(FInputFrame& I,float Dt)
             if(H.Bones.Num()!=10) continue;
             const V Hips=H.Bones[0]->GetComponentLocation();
             H.Eaten=H.FleshLeft();H.BloodAge=0.f;H.Settled=false;
+            for(const auto& Weak:H.Scraps) if(UPrimitiveComponent* Piece=Weak.Get()) Remove(Piece);
+            H.Scraps.Reset();
             for(int i=0;i<10;++i) H.Bones[i]->SetMassOverrideInKg(NAME_None,H.BoneMass(i),true);
             Bleed(Hips,V::ForwardVector,170.,136.,RemainsStain::Pool);
             Bleed(Hips+V(30,20,0),V::RightVector,110.,92.,RemainsStain::Pool);
@@ -219,6 +258,27 @@ void FStreet::RemainsRoute(FInputFrame& I,float Dt)
                 const double Reach=Random.FRandRange(25.,170.);
                 Bleed(Hips+Fling*Reach,Fling,12.*(1.+Reach/120.),12.,d%4==3?RemainsStain::Pool:RemainsStain::Drop);
             }
+        }
+        if(FParse::Param(FCommandLine::Get(),TEXT("StreetRemainsGallery"))) {
+            // One close photograph of each emptied walker: every outfit,
+            // and whether face, hair and hands went with the flesh.
+            static int32 Shown=0,GalleryWait=0;
+            if(Time<6.f||Fallen.IsEmpty()) return;
+            if(Shown>=Fallen.Num()) {FPlatformMisc::RequestExit(false);return;}
+            const auto& H=Crowd[Fallen[Shown]];
+            const V At=Centre(H);
+            const V Eye=At+V(-125,-135,120);
+            RouteEye=FRouteEye{Eye,(At-Eye).Rotation(),50.f};
+            if(++GalleryWait<8) return;
+            GalleryWait=0;
+            FString Tag=TEXT("gallery");
+            FParse::Value(FCommandLine::Get(),TEXT("StreetRemainsTag="),Tag);
+            const FString Folder=FPaths::ProjectSavedDir()/TEXT("Remains");
+            IFileManager::Get().MakeDirectory(*Folder,true);
+            FScreenshotRequest::RequestScreenshot(Folder/FString::Printf(TEXT("%s-%02d-%s.png"),*Tag,Shown,*H.Id),false,false);
+            UE_LOG(LogTemp,Display,TEXT("Remains gallery %d %s eaten %.2f, %.2f kg left"),Shown,*H.Id,H.Eaten,H.FleshLeft());
+            ++Shown;
+            return;
         }
         if(!Fallen.IsEmpty()) {
             V Mid=V::ZeroVector;
@@ -298,7 +358,12 @@ void FStreet::RemainsRoute(FInputFrame& I,float Dt)
         I.Feed=Feeding;
     }
     static const float Played[]={1.7f,4.f,7.f,10.f,14.f,19.f,25.f,32.f,41.f,55.f};
-    static const float Reloaded[]={2.5f,6.f};
+    // The reload pass also shows the remains in evening shade, at night,
+    // and through a shower that rinses the open street.
+    static const float Reloaded[]={2.5f,6.f,10.f,30.f,58.f};
+    if(Reload&&Time>=4.f&&Time-Dt<4.f) Hour=18.9f;
+    if(Reload&&Time>=8.f&&Time-Dt<8.f) Hour=23.f;
+    if(Reload&&Time>=12.f&&Time-Dt<12.f) {Hour=15.2f;Rainfall=1.f;Wet=1.f;}
     const float* Stops=Reload?Reloaded:Played;
     const int32 Count=Reload?UE_ARRAY_COUNT(Reloaded):UE_ARRAY_COUNT(Played);
     static int Next=0,Sub=0,Hold=0;
@@ -319,8 +384,10 @@ void FStreet::RemainsRoute(FInputFrame& I,float Dt)
             const FString Folder=FPaths::ProjectSavedDir()/TEXT("Remains");
             IFileManager::Get().MakeDirectory(*Folder,true);
             FScreenshotRequest::RequestScreenshot(Folder/FString::Printf(TEXT("%s-%02d-%s.png"),*Tag,int(Stops[Next]),Views[Sub]),false,false);
-            UE_LOG(LogTemp,Display,TEXT("Remains shot %.2f %s mass %.2f corpse %s eaten %.2f"),
-                Time,Views[Sub],Player.Mass,*C.ToCompactString(),Meal.Eaten);
+            double Residue=0.;int32 Blood=0;
+            for(const auto& [Film,Part]:Parts) if(Part.Kind==FPart::Stain&&Part.Finish==TEXT("blood")) {Residue+=Part.Residue;++Blood;}
+            UE_LOG(LogTemp,Display,TEXT("Remains shot %.2f %s mass %.2f corpse %s eaten %.2f hour %.1f rain %.2f, %d blood stains at mean residue %.2f"),
+                Time,Views[Sub],Player.Mass,*C.ToCompactString(),Meal.Eaten,Hour,Rainfall,Blood,Blood?Residue/Blood:0.);
             Hold=0;
             if(++Sub==4) {Sub=0;++Next;}
         }

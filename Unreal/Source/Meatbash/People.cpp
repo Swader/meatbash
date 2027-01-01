@@ -141,49 +141,108 @@ void SoakMap(FPedestrian& H,const FScan& D)
             const double Reach=.09+.05*FMath::Min(1.f,W.Kg/4.f);
             Soak=FMath::Max(Soak,1.-FMath::SmoothStep(.35*Reach,Reach,V::Dist(Rest,W.Center)));
         }
-        if(Empty) Soak=FMath::Max(Soak,FMath::Min(1.,H.Emptied[i]*1.25));
-        // Blood runs down the fabric in uneven streaks, not a clean ring.
-        const double Streak=.72+.28*FMath::Sin(57.*Rest.Y+9.*Rest.Z)*FMath::Cos(23.*Rest.Z-31.*Rest.X);
-        Soak=FMath::Clamp(Soak*Streak,0.,1.);
+        // Blood wicks into the fabric in broad irregular patches, heaviest
+        // around the open wounds and the bite, leaving dry cloth between.
+        const double Blot=.5+.3*FMath::Sin(13.*Rest.Y+7.*Rest.Z+1.3)*FMath::Cos(11.*Rest.Z-9.*Rest.X)
+            +.2*FMath::Sin(29.*Rest.X+23.*Rest.Y-17.*Rest.Z);
+        if(Empty) {
+            const double Near=1.-FMath::SmoothStep(.12,.42,V::Dist(Rest,H.BiteAt));
+            const double Patch=FMath::SmoothStep(.38,.72,Blot+.35*Near);
+            Soak=FMath::Max(Soak,H.Emptied[i]*FMath::Max(Patch,.85*Near));
+        }
+        Soak=FMath::Clamp(Soak*(.8+.2*Blot),0.,1.);
         H.Soak[i]=FColor(uint8(FMath::RoundToInt(255.*(1.-Soak))),255,255,255);
     });
     H.SoakedCuts=H.Cuts.Num();
 }
 
-// Lay the emptied clothes on the street. The cloth keeps its own layer
-// order (the back panel under the front), spreads as a collapsed tube
-// does and wrinkles, while skin shrinks away into the collar and cuffs.
+// Lay the emptied clothes on the street. Each limb's cloth is a tube that
+// collapses into a flat double layer: the upper half of its circumference
+// unrolls across the top, the lower half under it, and the two meet in a
+// soft fold at the sides. Vertices blend their skinning joints so the
+// garment stays one continuous surface across shoulders, hips and knees.
+// Skin (face, hair, hands) shrinks away into the collar and cuffs.
 void EmptyClothes(FPedestrian& H,const FScan& D,const FTransform* Pose)
 {
     const int Count=D.P.Num();
     if(H.Emptied.Num()!=2*Count) return;
-    V From[10],To[10];
-    for(int j=0;j<10;++j) {From[j]=Pose[j].TransformPosition(Joints[j]);To[j]=Pose[j].TransformPosition(TipOf(j));}
+    V From[10],To[10],Axis[10],Side[10],Over[10];
+    for(int j=0;j<10;++j) {
+        From[j]=Pose[j].TransformPosition(Joints[j]);To[j]=Pose[j].TransformPosition(TipOf(j));
+        Axis[j]=(To[j]-From[j]).GetSafeNormal(1.e-6,V::ForwardVector);
+        Side[j]=(Axis[j]^Up).GetSafeNormal(1.e-6,V::RightVector);
+        Over[j]=(Side[j]^Axis[j]).GetSafeNormal(1.e-6,Up);
+    }
     ParallelFor(Count,[&](int i) {
         const double E=H.Emptied[i],Skin=H.Emptied[Count+i];
         if(E<=0.) return;
-        const int Lead=D.Bones[i].R;
-        const double Floor=H.Ground[Lead];
         V P=H.Deformed[i];
+        const auto B=D.Bones[i],W=D.Weights[i];
+        const uint8 Joint[]={B.R,B.G,B.B,B.A},Weight[]={W.R,W.G,W.B,W.A};
         if(Skin>0.) {
             // Shrink into the nearest opening: the collar or the cuff.
-            const V Into=Lead==9||Lead==0?From[9]:To[Lead];
+            const V Into=B.R==9||B.R==0?From[9]:To[B.R];
             P=FMath::Lerp(P,Into,E*Skin);
         }
-        const V Q=FMath::ClosestPointOnSegment(P,From[Lead],To[Lead]);
-        const V R=P-Q;
         const V Rest=D.P[i];
-        const double Crease=.0042*FMath::Sin(47.*Rest.Z+29.*Rest.Y)*FMath::Cos(38.*Rest.X-21.*Rest.Z)+
-            .0021*FMath::Sin(113.*Rest.Z-71.*Rest.Y);
-        const double Layer=.0034+.0115*FMath::Clamp(.5+R.Z/.15,0.,1.)+Crease*(1.-.6*Skin);
-        const double Spread=1.+.52*E*(1.-Skin);
-        const V Laid(Q.X+R.X*Spread,Q.Y+R.Y*Spread,FMath::Min(Q.Z+R.Z,Floor+Layer));
+        V Laid=V::ZeroVector;
+        double Total=0.;
+        for(int k=0;k<4;++k) {
+            const int J=Joint[k];
+            if(!Weight[k]||J>9) continue;
+            const V Q=FMath::ClosestPointOnSegment(P,From[J],To[J]);
+            const V R=P-Q;
+            const double Across=R|Side[J],Above=R|Over[J];
+            const double Radius=FMath::Sqrt(Across*Across+Above*Above);
+            const double Angle=FMath::Atan2(Across,Above);
+            // A deflated tube: the section squashes into a low ellipse, wider
+            // than the limb was and a few centimetres high. Nested layers keep
+            // their order because the outer garment has the larger radius.
+            const double Top=.5+.5*FMath::Cos(Angle);
+            // Broad soft folds along the limb and across it, not crumpled foil.
+            const double Along=(Q-From[J])|Axis[J];
+            const double Fold=.0038*FMath::Sin(17.*Along+2.*Angle+1.7*J)+.0016*FMath::Sin(31.*Along-3.*Angle+J);
+            const double Lift=.0026+Radius*.24*Top+Fold*Top*(1.-Skin);
+            const V Flat=V(Q.X,Q.Y,H.Ground[J])+Side[J]*(Across*1.38+Fold*.6*FMath::Cos(Angle));
+            Laid+=(Flat+Up*Lift)*Weight[k];
+            Total+=Weight[k];
+        }
+        if(Total<=0.) return;
+        Laid/=Total;
+        Laid.Z=FMath::Min(Laid.Z,P.Z);
         H.Deformed[i]=FMath::Lerp(P,Laid,E);
-        const V Facing=H.Normals[i].Z>=-.2?Up:-Up;
-        H.Normals[i]=FMath::Lerp(H.Normals[i],Facing,.7*E).GetSafeNormal(1.e-6,Facing);
     });
 }
 
+// Shade the collapsed cloth from its own folds: area-weighted face normals
+// of the laid surface, blended in as far as each vertex has emptied.
+void ClothNormals(FPedestrian& H,const FScan& D)
+{
+    const int Count=D.P.Num();
+    if(H.Emptied.Num()!=2*Count) return;
+    TArray<V> Sum;
+    Sum.Init(V::ZeroVector,Count);
+    // Which way the scan's triangles wind, from its own rest normals.
+    double Winding=0.;
+    for(int t=0;t+2<D.Index.Num()&&t<3000;t+=3) {
+        const int A=D.Index[t],B=D.Index[t+1],C=D.Index[t+2];
+        Winding+=((D.P[C]-D.P[A])^(D.P[B]-D.P[A]))|(D.N[A]+D.N[B]+D.N[C]);
+    }
+    const double Sign=Winding<0.?-1.:1.;
+    for(int t=0;t+2<D.Index.Num();t+=3) {
+        const int A=D.Index[t],B=D.Index[t+1],C=D.Index[t+2];
+        if(H.Emptied[A]<=0.f&&H.Emptied[B]<=0.f&&H.Emptied[C]<=0.f) continue;
+        const V Face=(H.Deformed[C]-H.Deformed[A])^(H.Deformed[B]-H.Deformed[A]);
+        Sum[A]+=Face;Sum[B]+=Face;Sum[C]+=Face;
+    }
+    ParallelFor(Count,[&](int i) {
+        const double E=H.Emptied[i];
+        if(E<=0.) return;
+        const V Folded=Sum[i].GetSafeNormal()*Sign;
+        if(Folded.IsZero()) return;
+        H.Normals[i]=FMath::Lerp(H.Normals[i],Folded,E).GetSafeNormal(1.e-6,Folded);
+    });
+}
 // The same phase drives the upper body, ankle goals and support.
 // Tracks 10 and 11 store the step clock and spinal alignment.
 // The last two carry the direction from each wrist to its knuckles.
@@ -1070,6 +1129,7 @@ void Deform(FPedestrian& H,const FScan& D,const FTransform* Pose,double Now,doub
     if(H.Down&&H.Eaten>0.f) {
         if(H.EmptiedFor!=H.Eaten) {EmptyMap(H,D);Refill=true;}
         EmptyClothes(H,D,Pose);
+        ClothNormals(H,D);
         for(int32 i=0;i<H.Deformed.Num();++i) {
             const V Delta=Laid.Num()==H.Deformed.Num()?Laid[i]-H.Deformed[i]:V::ZeroVector;
             H.PreviousXY[i]=FVector2D(Delta.X,Delta.Y);
@@ -1493,7 +1553,7 @@ void FStreet::Injure(FPedestrian& H,V Force,TOptional<V> Contact,EKick Delivery)
     FPart Food; Food.Kind=FPart::Meat; Food.Finish=TEXT("cut");Food.Food=Kg;
     Food.Size=V(52,42,38)*FMath::Pow(Kg/18.,1./3.);
     Food.Center=Hit+Force.GetSafeNormal()*(24.+Food.Size.X*.5)+Up*15;
-    Add(Food,FragmentVelocity,Random.VRand()*7);
+    if(auto* Lump=Add(Food,FragmentVelocity,Random.VRand()*7)) H.Scraps.Add(Lump);
     UE_LOG(LogTemp,Display,TEXT("Impact %.1f cm/s released %.2f kg. Remaining body %.2f kg"),Speed,Kg,64.-H.LostKg());
 }
 
