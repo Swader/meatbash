@@ -5,7 +5,7 @@
 
 // Kinds of deposit, kept in the stain's UV.B: a pool, a thrown droplet,
 // or a smear dragged along local X. Its age in seconds is kept in Food.
-namespace RemainsStain {constexpr float Pool=0.f,Drop=.5f,Smear=1.f;}
+namespace RemainsStain {constexpr float Pool=0.f,Drop=.5f,Smear=1.f,Seep=1.5f;}
 
 void FStreet::StainDecal(Skin* Film,const FPart& Part)
 {
@@ -32,7 +32,9 @@ void FStreet::StainDecal(Skin* Film,const FPart& Part)
     Decal->DecalSize=V(Drop?3.:6.5,.56*Part.Size.Y,.56*Part.Size.X);
     Decal->SetDecalColor(State);
     // Pools draw last so drops that landed in them merge into the liquid.
-    Decal->SortOrder=Drop?0:Kind>.75f?1:2;
+    // Seeps draw over the pool they crept from, so its rim does not show
+    // as a ring inside the merged stain.
+    Decal->SortOrder=Drop?0:Kind>1.25f?3:Kind>.75f?1:2;
     Decal->SetFadeScreenSize(.0008f);
     Decal->SetupAttachment(Film);
     Decal->SetRelativeLocationAndRotation(V::ZeroVector,Rot(-90.,0.,0.));
@@ -106,7 +108,7 @@ UPrimitiveComponent* FStreet::Bleed(V At,V Along,double Length,double Width,floa
     Mark.Angle=FRotationMatrix::MakeFromZX(Ground.ImpactNormal,Heading).Rotator();
     Mark.UV.B=Kind;
     // A pool spreads from a smaller patch. Smears and drops land whole.
-    Mark.Wear=Kind==RemainsStain::Pool?.02f:1.f;
+    Mark.Wear=Kind==RemainsStain::Pool||Kind==RemainsStain::Seep?.02f:1.f;
     return Add(Mark);
 }
 
@@ -188,7 +190,7 @@ bool FStreet::FeedOnRemains(FCreature& G,float Dt,float Range,double Mouth)
                 // The pool creeps outward under the bitten part.
                 const V Spread=Goal+Flat(Random.VRand())*Random.FRandRange(20.,55.);
                 const double Size=Random.FRandRange(60.,105.);
-                Bleed(Spread,Spread-Hips,Size*Random.FRandRange(1.05,1.4),Size,RemainsStain::Pool);
+                Bleed(Spread,Spread-Hips,Size*Random.FRandRange(1.05,1.4),Size,RemainsStain::Seep);
             } else {
                 // Spatter thrown off the tearing mouth: small near, beads far.
                 const V Fling=(Flat(Random.VRand())*.6f+Flat(Out)*-.4f).GetSafeNormal2D();

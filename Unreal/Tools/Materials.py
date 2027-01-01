@@ -177,6 +177,13 @@ return lerp(textile,textile*float3(.2,.07,.06)+float3(.003,.0006,.0005),saturate
         soaked=node('Custom',-40,-700,inputs=pins,code="""
 float soak=saturate(1.-Stain.r);
 float wet=saturate(Fresh);
+// Where the body has gone, skin the scan baked into the garment (a neck
+// above the collar, a wrist in the cuff, chest in an open front) shows
+// the dark lining instead. Boots and trousers are not skin-hued.
+float luma=dot(Cloth,float3(.213,.715,.072));
+float3 tone=Cloth/max(.002,luma);
+float flesh=smoothstep(1.18,1.45,tone.r/max(.001,tone.g))*smoothstep(1.02,1.2,tone.g/max(.001,tone.b));
+Cloth=lerp(Cloth,float3(.012,.011,.01)+.25*luma,flesh*saturate(1.-2.*Stain.g));
 float3 blood=lerp(float3(.0045,.0018,.0013),float3(.0085,.0009,.0007),wet);
 // Fibres take up the pigment: the garment keeps its own colour and weave,
 // darkened and drawn towards maroon where it soaked. Only the heaviest

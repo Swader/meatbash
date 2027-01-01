@@ -2,7 +2,7 @@
 
 The decal colour of each component carries its state:
 R seed, G dryness (0 fresh, 1 dried), B the kind index (0 pool,
-1 droplet, 2 smear) plus .9 times the residue left by washing water.
+1 droplet, 2 smear, 3 seep under a pool) plus .9 times the residue left by washing water.
 Drawn in decal space, so the same pool wraps across asphalt, gutter and kerb without any geometry of its own.
 """
 import unreal as u
@@ -74,7 +74,7 @@ shape = shader([(uv, 'UV'), (tag, 'Tag')], """
         }
         n-=.47;
         float h;
-        if(kind<.25){
+        if(kind<.25||kind>1.25){
             // Lobed pool. Low frequencies bend the outline, the higher
             // octaves break it into the ragged creep of liquid on asphalt.
             float r=length(q);
@@ -148,9 +148,14 @@ body = shader([(shape, 'Shape'), (uv, 'UV'), (tag, 'Tag')], """
     // Drops are small and deep all through.
     float kind=floor(Tag.z+.001)*.5;
     float depth=saturate(hc*(kind>.25&&kind<.75?6.:2.2))*(.7+.6*v.x);
+    // A seep is blood that crept out under an existing pool. It joins it
+    // without an edge of its own: deep throughout, fading softly, no tide.
+    float seep=kind>1.25?1.:0.;
+    depth=lerp(depth,saturate(.75+.25*hc*3.)*(.85+.3*v.x),seep);
+    cover=lerp(cover,smoothstep(0.,.3,hc),seep);
     float tack=smoothstep(.55,.8,v.y);
     // A tide mark: the darker line a drying edge leaves on its boundary.
-    float tide=exp(-hc*hc/.0012)*cover;
+    float tide=exp(-hc*hc/.0012)*cover*(1.-seep);
     return float4(cover,depth,tack,tide);
 """, -1500, 700, 'Cover, depth, tack, tide')
 

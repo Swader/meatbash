@@ -152,7 +152,10 @@ void SoakMap(FPedestrian& H,const FScan& D)
             Soak=FMath::Max(Soak,H.Emptied[i]*FMath::Max(Patch,.85*Near));
         }
         Soak=FMath::Clamp(Soak*(.8+.2*Blot),0.,1.);
-        H.Soak[i]=FColor(uint8(FMath::RoundToInt(255.*(1.-Soak))),255,255,255);
+        // Green marks fabric the body has left, so the material can show
+        // the lining where the scan painted skin into the garment.
+        const uint8 Left=Empty?uint8(FMath::RoundToInt(255.*(1.-FMath::Clamp(H.Emptied[i],0.f,1.f)))):255;
+        H.Soak[i]=FColor(uint8(FMath::RoundToInt(255.*(1.-Soak))),Left,255,255);
     });
     H.SoakedCuts=H.Cuts.Num();
 }
