@@ -121,5 +121,7 @@ test('prune only old generated payloads and repeated captures', t=>{
     'Evidence/Windows24/Arrival.mp4','Evidence/Windows24/Controls.mp4',
     'Evidence/Windows28/Controls.mp4'
   ])
+  add('PROGRESS.md','- Item PASS on Windows20. Reviewed in the game camera.\n')
+  assert(!collect(base,config,future).plan.some(p=>p.file.startsWith('Evidence/Windows20/')))
   assert.throws(()=>collect(base,{...config,builds:0},future))
 })

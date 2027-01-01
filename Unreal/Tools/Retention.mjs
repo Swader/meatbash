@@ -85,6 +85,14 @@ export function collect(base,config,now=Date.now()){
   for(const dir of [builds,evidence,saved])safe(base,dir)
   const plan=[],retired=new Set(),pins=new Set(config.pinnedBuilds),active=new Set(config.pinnedTakes)
   const protect=new Set(config.pinnedEvidence)
+  const progress=at('PROGRESS.md')
+  if(fs.existsSync(progress)){
+    safe(base,progress)
+    for(const line of fs.readFileSync(progress,'utf8').split(/\r?\n/)){
+      if(!/\bPASS\b/.test(line))continue
+      for(const name of line.match(/\b(?:Windows|Living)\d+[a-z]?\b/g)??[])protect.add(name)
+    }
+  }
   function offer(file,category,anchor,stat=fs.lstatSync(file,{bigint:true})) {
     if(!stat.isFile()||stat.size<=0n||Number(stat.mtimeMs)>now-120000)return
     plan.push({file:rel(base,file),category,anchor,size:Number(stat.size),identity:String(stat.ino),mtime:String(stat.mtimeNs)})
@@ -219,6 +227,49 @@ function gameActive(){
   if(!/^\d+$/.test(result))throw Error('Cannot determine active playtests')
   return result!=='0'
 }
+// Encode.ps1 has already checked the capture window of each input file.
+// Only the exact set from that invocation can be retired. Re-open both
+// streams and decode the entire movie before touching its source frames.
+function retireCapture(config,[folder,output,seconds,ffmpeg]){
+  if(config.retireEncodedFrames!==true||!folder||gameActive())return
+  const dir=path.resolve(folder),movie=path.resolve(output),frames=Number(seconds)*24
+  if(!Number.isSafeInteger(frames)||frames<=0||frames>24*300)return
+  const capture=/^(?:Builds\/(Continuity\d+[a-z]?)\/Windows\/Meatbash\/)?Saved\/(\w+)$/.exec(rel(root,dir))
+  if(!capture||config.pinnedBuilds.includes(capture[1]))return
+  const mode=capture[2]==='Film'?'BellStreet':capture[2]
+  if(!Object.hasOwn(takeSeconds,mode)||path.basename(movie)!==mode+'.mp4')return
+  const target=rel(root,movie)
+  if(capture[1]?!target.startsWith('Evidence/Windows'+capture[1].slice(10)+'/'):
+    !/^Evidence\/Living\d+[a-z]?\//.test(target))return
+  safe(root,dir)
+  safe(root,movie)
+  const names=['Mix.wav',...Array.from({length:frames},(_,i)=>String(i+1).padStart(4,'0')+'.png')]
+  if(fs.readdirSync(dir).length!==names.length)return
+  const identity=p=>{
+    safe(root,p)
+    const s=fs.lstatSync(p,{bigint:true})
+    if(!s.isFile()||s.nlink!==1n||!s.size)throw Error('Unexpected capture '+p)
+    return [s.ino,s.size,s.mtimeNs].join('/')
+  }
+  const sources=names.map(name=>path.join(dir,name)),original=sources.map(identity)
+  const id=identity(movie),written=fs.statSync(movie).mtimeMs
+  if(sources.some(p=>fs.statSync(p).mtimeMs>written))return
+  const outputLog=execFileSync(ffmpeg,['-nostdin','-v','error','-xerror','-i',movie,
+    '-map','0:v:0','-map','0:a:0','-progress','pipe:1','-f','null','-'],{encoding:'utf8',windowsHide:true})
+  const decoded=Number([...outputLog.matchAll(/^frame=(\d+)/gm)].at(-1)?.[1])
+  if(!outputLog.includes('progress=end')||decoded!==frames)throw Error('Incomplete decode '+movie)
+  if(gameActive()||identity(movie)!==id||sources.some((p,i)=>identity(p)!==original[i]))return
+  const receipts=path.join(root,'Saved','Retention')
+  fs.mkdirSync(receipts,{recursive:true})
+  safe(root,receipts)
+  fs.writeFileSync(path.join(receipts,'Encoded-'+Date.now()+'.json'),
+    JSON.stringify({source:rel(root,dir),movie:rel(root,movie),id,decoded,original}),{flag:'wx'})
+  for(const [i,p] of sources.entries()){
+    if(identity(p)!==original[i])throw Error('Changed capture '+p)
+    fs.unlinkSync(p)
+  }
+  console.log('Verified and retired',decoded,'raw frames and master mix for',rel(root,movie))
+}
 async function archiveDigest(file){
   const hash=createHash('sha256')
   for await (const chunk of fs.createReadStream(file))hash.update(chunk)
@@ -284,5 +335,6 @@ if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
     safe(root,profile)
     const config=JSON.parse(fs.readFileSync(profile,'utf8'))
     await prune(root,config,['--apply','--automatic'].includes(process.argv[2]))
+    if(process.argv[2]==='--automatic')retireCapture(config,process.argv.slice(3))
   }else console.log('No local retention profile. No files selected.')
 }
