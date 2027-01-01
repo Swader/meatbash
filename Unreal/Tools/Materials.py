@@ -165,7 +165,30 @@ return lerp(textile,float3(.016,.004,.005),saturate(Opening*1.35));
         prior_z=node('TextureCoordinate',-1550,-1660,coordinate_index=3)
         opening=link(prior_z,node('ComponentMask',-807,-1220,r=False,g=True,b=False,a=False))
         link(opening,weave,'Opening')
-        color=weave
+        # Blood soaks into the cloth of a casualty. Vertex colour red
+        # stores one minus the soak, so untouched garments stay white.
+        # Custom data 4 carries how fresh that blood is (1 wet, 0 dried).
+        pins=[]
+        for key in ['Cloth','Stain','Fresh']:
+            pin=u.CustomInput()
+            pin.set_editor_property('input_name',key)
+            pins.append(pin)
+        soaked=node('Custom',-40,-700,inputs=pins,code="""
+float soak=saturate(1.-Stain.r);
+float wet=saturate(Fresh);
+float3 blood=lerp(float3(.0045,.0018,.0013),float3(.0085,.0009,.0007),wet);
+// Fibres take up the pigment: the weave keeps its value structure but
+// shifts towards the blood, and heavy soaking covers it completely.
+float3 dyed=Cloth*lerp(float3(1.,1.,1.),float3(.08,.012,.01),saturate(soak*1.6));
+return lerp(dyed,blood,saturate(soak*1.6)*.95);
+""",description='Blood soaked into cloth',output_type=u.CustomMaterialOutputType.CMOT_FLOAT3)
+        wear_soak=node('VertexColor',-420,-820)
+        wear_fresh=node('ScalarParameter',-420,-640,parameter_name='BloodFresh',default_value=1.,
+            use_custom_primitive_data=True,primitive_data_index=4)
+        link(weave,soaked,'Cloth')
+        link(wear_soak,soaked,'Stain')
+        link(wear_fresh,soaked,'Fresh')
+        color=soaked
         # The previous position of a moving wrist is different from
         # the previous transform of the whole crowd member. Use the
         # same local motion that drove this frame's collision pose.
@@ -739,6 +762,20 @@ return lerp(textile,float3(.016,.004,.005),saturate(Opening*1.35));
         fabric=op('Max',weave_rough,scalar('MinimumRoughness',.26,-612,1760),-437,1950)
         rough=op('LinearInterpolate',rough,fabric,-126,1730)
         link(response,rough,'Alpha')
+        # Wet blood glazes the weave. It dries to a stiff matte crust.
+        pins=[]
+        for key in ['Base','Stain','Fresh']:
+            pin=u.CustomInput()
+            pin.set_editor_property('input_name',key)
+            pins.append(pin)
+        glaze=node('Custom',140,1730,inputs=pins,code="""
+float soak=saturate(1.-Stain.r);
+return lerp(Base,lerp(.74,.2,saturate(Fresh)),smoothstep(.1,.7,soak));
+""",description='Wet or crusted blood on cloth',output_type=u.CustomMaterialOutputType.CMOT_FLOAT1)
+        link(rough,glaze,'Base')
+        link(wear_soak,glaze,'Stain')
+        link(wear_fresh,glaze,'Fresh')
+        rough=glaze
     if name=='CoachPaint':
         rough=op('LinearInterpolate',rough,scalar('AshRoughness',.88,464,7286),742,7391)
         link(ash,rough,'Alpha')

@@ -8,6 +8,7 @@ FString FStreet::SavePath() const
 {
     if(FParse::Param(FCommandLine::Get(),TEXT("StreetWrite"))||FParse::Param(FCommandLine::Get(),TEXT("StreetRead")))
         return FPaths::ProjectSavedDir()/TEXT("Tests/BellStreet.bin");
+    if(RemainsRun) return FPaths::ProjectSavedDir()/TEXT("Tests/Remains.bin");
     const FString Folder=MenuTest?FString::Printf(TEXT("Tests/Slots/%u"),FPlatformProcess::GetCurrentProcessId()):TEXT("SaveGames");
     return FPaths::ProjectSavedDir()/Folder/StreetRoutes()[PlaySlot].File;
 }
@@ -26,6 +27,8 @@ namespace
 {
 constexpr uint32 CheckpointVersion=0x4D42003A;
 constexpr uint32 HideCoatV1=0x48494401;
+// Bodies a creature fed on: index, flesh eaten, where it started, blood age.
+constexpr uint32 RemainsV1=0x52454D01;
 struct FBodyState
 {
     V P,Velocity,Spin;
@@ -1668,6 +1671,18 @@ bool FStreet::Save()
         FBodyState Body(Scout.Body);
         Ar<<Body<<Scout.Mass<<Scout.Energy<<Scout.Wounds<<Scout.Facing<<Scout.TendonCuts<<Scout.Squeeze;
     }
+    // Older readers stop after the scout and accept one unknown tag,
+    // so the remains precede the hide coat, which must end the payload.
+    int32 Fed=0;
+    for(const auto& H:Crowd) Fed+=H.Down&&H.Eaten>0.f;
+    if(Fed) {
+        uint32 Tag=RemainsV1;
+        Ar<<Tag<<Fed;
+        for(int32 i=0;i<Crowd.Num();++i) if(Crowd[i].Down&&Crowd[i].Eaten>0.f) {
+            auto& H=Crowd[i];
+            Ar<<i<<H.Eaten<<H.BiteAt<<H.BloodAge<<H.Smears;
+        }
+    }
     // Older readers stop after the scout. Keep the optional deposit
     // inside the same CRC and atomic save, one signed byte per vertex.
     if(Player.Fouled||Rival.Fouled||(Loan>0&&Scout.Fouled)) {
@@ -2052,9 +2067,29 @@ void FStreet::Load()
         }
     }
     const int64 PayloadEnd=Bytes.Num()-sizeof(uint32);
-    if(Magic>=0x4D42003A&&Ar.Tell()<PayloadEnd) {
+    while(Magic>=0x4D42003A&&Ar.Tell()<PayloadEnd) {
         uint32 Tag=0;
         Ar<<Tag;
+        if(Tag==RemainsV1) {
+            int32 Fed=0;
+            Ar<<Fed;
+            if(Ar.IsError()||Fed<0||Fed>Crowd.Num()) {Reject();return;}
+            for(int32 k=0;k<Fed;++k) {
+                int32 i=INDEX_NONE;
+                float Eaten=0.f,Age=0.f;
+                V Bite;
+                int32 Smears=0;
+                Ar<<i<<Eaten<<Bite<<Age<<Smears;
+                if(Ar.IsError()||!Crowd.IsValidIndex(i)||!Crowd[i].Down||!FMath::IsFinite(Eaten)||Eaten<=0.f||
+                   Eaten>FPedestrian::FleshKg+.01f||Bite.ContainsNaN()||Bite.Size()>2.||!FMath::IsFinite(Age)||Age<0.f||
+                   Smears<0||Smears>1000) {Reject();return;}
+                auto& H=Crowd[i];
+                H.Eaten=FMath::Min(Eaten,FPedestrian::FleshKg-H.LostKg());
+                H.BiteAt=Bite;H.BloodAge=Age;H.Smears=Smears;
+                for(int b=0;b<H.Bones.Num();++b) H.Bones[b]->SetMassOverrideInKg(NAME_None,H.BoneMass(b),true);
+            }
+            continue;
+        }
         if(Tag==HideCoatV1) {
             // FormBody resets the film on a change of sculpt. Bind the
             // restored form first and skip deposits for replaced scans.
@@ -2076,6 +2111,8 @@ void FStreet::Load()
             }
             if(Ar.IsError()||Ar.Tell()!=PayloadEnd) {Reject();return;}
         }
+        // A later tag from a newer build: keep what was read.
+        break;
     }
     TSet<int> Standing;
     for(auto& [M,P]:Parts) if(P.Kind==FPart::Column) Standing.Add(P.Site);

@@ -352,9 +352,13 @@ Mat* FStreet::Surface(const FString& Name)
     if(Name==TEXT("canvas")) Paint(1.05f,.92f,.63f,.73f);
     if(Name==TEXT("signal")) Paint(2,.035f,.01f,.16f,17);
     if(Name==TEXT("rain")) Paint(.46f,.61f,.8f,.08f,.65f);
-    if(Name==TEXT("blood")) {
-        Map=TEXT("cut"); Tint=FLinearColor(.29f,.021f,.037f);
-        Detail=.086f;Rough=.136f;
+    // Liquid blood has no tissue texture: a deep, glossy red that
+    // reads almost black where it is thick.
+    if(Name==TEXT("blood")) {Paint(.2f,.0062f,.0045f,.075f);Detail=.02f;}
+    // A torn opening in clothing shows flesh under a coat of blood.
+    if(Name==TEXT("wound")) {
+        Map=TEXT("cut");Normal=TEXT("cut_n");Detail=.3f;Rough=.12f;
+        Tint=FLinearColor(.075f,.009f,.007f);
     }
     if(Window) {
         // The head uses the lit facade. The pane also carries the tiled skirt.

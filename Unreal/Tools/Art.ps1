@@ -57,7 +57,7 @@ if (Test-Path Tools/Materials.py) {
     if ($LASTEXITCODE) {throw 'Could not build street detail'}
     & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "$PWD\Meatbash.uproject" -run=pythonscript "-script=$PWD\Tools\StreetImport.py" -AllowCommandletRendering -RenderOffscreen -unattended -nosound -nop4 -NoSplash -stdout -FullStdOutLogOutput
     if ($LASTEXITCODE) {throw 'Could not import Nanite street detail'}
-    foreach ($material in 'Materials','StreetStains','FracturedGlass') {
+    foreach ($material in 'Materials','StreetStains','Blood','FracturedGlass') {
         $log="$PWD\Saved\$material-import.log"
         & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "$PWD\Meatbash.uproject" -run=pythonscript "-script=$PWD\Tools\$material.py" "-abslog=$log" -AllowCommandletRendering -RenderOffscreen -unattended -nosound -nop4 -NoSplash -stdout -FullStdOutLogOutput
         # The editor exits successfully when it substitutes the default

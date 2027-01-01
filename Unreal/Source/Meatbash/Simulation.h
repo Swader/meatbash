@@ -973,7 +973,32 @@ struct FPedestrian
         for(const auto& W:Cuts) Kg+=W.Kg;
         return Kg;
     }
-    float BoneMass(int Joint) const {return (Joint?4.f:28.f)*(1.f-LostKg()/64.f);}
+    // Flesh taken by a feeding animal. Clothes, shoes and belongings
+    // (about 4 kg of the 64) are inorganic and always stay behind.
+    static constexpr float FleshKg=60.f;
+    float Eaten=0.f;
+    float FleshLeft() const {return FMath::Max(0.f,FleshKg-LostKg()-Eaten);}
+    float Consumed() const {
+        const float Start=FleshKg-LostKg();
+        return Start>0.f?FMath::Clamp(Eaten/Start,0.f,1.f):1.f;
+    }
+    float BoneMass(int Joint) const {return (Joint?4.f:28.f)*FMath::Max(1.f-FleshKg/64.f,1.f-(LostKg()+Eaten)/64.f);}
+    // Rest-space point where the feeding began. The body empties from there.
+    V BiteAt=V(.07,0,.6);
+    // Seconds since fresh blood last reached the clothes.
+    float BloodAge=1.e4f;
+    // Street level under each bone in model space, refreshed while feeding.
+    double Ground[10]{};
+    float GroundAge=1.e4f;
+    V LastSmear=V::ZeroVector;
+    int Smears=0;
+    // Per vertex: how empty the clothes are there, whether it is skin
+    // (consumed with the flesh) and how much blood the cloth holds.
+    TArray<float> Emptied;
+    TArray<FColor> Soak;
+    float EmptiedFor=-1.f;
+    int SoakedCuts=-1;
+    bool Settled=false;
     TArray<float> WoundDepth;
     TArray<int32> TornPoints,FleshIndex;
     TArray<FVector2D> FleshUV;
@@ -2583,6 +2608,15 @@ struct FStreet
     FHitResult FilmSeat(const FPart& Part) const;
     Skin* Spill(const FPart& Part,Skin* Existing=nullptr);
     void WashFilm(UPrimitiveComponent* Film,float Residue);
+    // Blood deposits draw as projected liquid. The film keeps the
+    // footprint, its receiver and its save record.
+    UMaterialInterface* BloodPool=nullptr;
+    TArray<UPrimitiveComponent*> Drying;
+    void StainDecal(Skin* Film,const FPart& Part);
+    void DryStains(float Dt);
+    UPrimitiveComponent* Bleed(V At,V Along,double Length,double Width,float Kind);
+    bool FeedOnRemains(FCreature& G,float Dt,float Range,double Mouth);
+    int MealOf=INDEX_NONE,MealBone=INDEX_NONE;
     Skin* SeveredLimb(const FPart& Part);
     void Lighting();
     void Weather(float Dt);
@@ -2704,6 +2738,12 @@ struct FStreet
     void FinishStroke(FCreature& G,FCreature& Target,float& ApproachTime);
     void MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,double Radius,V PanelSpeed,float ClosingParry=0.f);
     void Eat(FCreature& G,FCreature& Target,float Dt,V Movement=V::ZeroVector);
+    // Test route: knock down, feed on and photograph street casualties.
+    bool RemainsRun=false;
+    struct FRouteEye {V At; Rot Look; float FOV;};
+    TOptional<FRouteEye> RouteEye;
+    int RouteShot=0;
+    void RemainsRoute(FInputFrame& I,float Dt);
     void Move(FCreature& G,const FInputFrame& Input,float Dt);
     V WindupDirection(const FCreature& G,UPrimitiveComponent** SelectedPrey=nullptr) const;
     V WindupDirection(const FCreature& G,float Effort,UPrimitiveComponent** SelectedPrey) const;
