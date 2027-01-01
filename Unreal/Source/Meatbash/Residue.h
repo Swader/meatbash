@@ -91,7 +91,7 @@ private:
     double RouteLapse=1.;
     TOptional<TPair<FVector,FVector>> RouteEye;
     FVector RouteFacade=FVector::ZeroVector,RouteOut=FVector::ForwardVector,RouteSide=FVector::RightVector;
-    int32 RouteLeg=0,RouteShots=0;
+    int32 RouteLeg=0,RouteShots=0,NextRainView=0;
     bool RouteProbed=false;
     double RouteRain=-1.,RouteMeal=-1.,RouteEnd=-1.;
     int32 Rampage=0,ProfileStage=0;

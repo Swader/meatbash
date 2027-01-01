@@ -944,6 +944,7 @@ void FStreet::Step(APlayerController* PC,float Dt)
     const V Forward=Dir(View.Vector());
     FInputFrame I;
     if(PC->PlayerInput) I.ReadStep(*PC->PlayerInput,Forward);
+    if(Down(EKeys::Z)) I.Move*=Tune.WalkFraction;
     I.Jump=Press(EKeys::SpaceBar);
     I.Lift=Down(EKeys::F); I.Feed=Down(EKeys::E);I.Sling=Down(EKeys::Q);I.Glide=Down(EKeys::SpaceBar);
     if(PC->PlayerInput) ReadCombat(I,*PC->PlayerInput,Dt);
@@ -1183,6 +1184,20 @@ void FStreet::Step(APlayerController* PC,float Dt)
         }
     } else if(RemainsRun) {
         RemainsRoute(I,Dt);
+        // Keep the meal and checkpoint times. During the optional
+        // residue review, walk the fed animal along the pavement and
+        // climb with the same reach and load limits as the player.
+        if(Time>36.&&FParse::Param(FCommandLine::Get(),TEXT("ResidueClimb"))) {
+            const bool Along=Time<38.6;
+            const V Heading=Along?Dir(V(1660.,655.,0.)-P):V::RightVector;
+            View.Yaw=FMath::FixedTurn(View.Yaw,Heading.Rotation().Yaw,Dt*152.);
+            View.Pitch=FMath::FInterpConstantTo(View.Pitch,Along?-12.:58.,Dt,108.);
+            I.Move=Heading*(Along?Tune.WalkFraction:1.);
+            I.Sling=Time>39.5;
+            if(Frame%12==0) UE_LOG(LogTemp,Display,
+                TEXT("Fed climb %.3f mass %.2f root %s climbing %d grip %.3f"),
+                Time,Player.Mass,*P.ToCompactString(),int(Strand.Climbing),Strand.Grip);
+        }
     } else if(FinalRun) {
         I.Feed=true;
     } else if(ArrivalRun) {

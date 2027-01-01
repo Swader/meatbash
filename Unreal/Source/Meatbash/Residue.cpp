@@ -615,6 +615,12 @@ void FResidue::Show(FTile& T)
     T.Texture->Filter=TF_Bilinear;
     T.Texture->AddressX=T.Texture->AddressY=TA_Clamp;
     T.Texture->NeverStream=true;
+    // Register the decal with a populated mip. Newly visible footprints
+    // can otherwise show uninitialised pixels while waiting in the dirty
+    // tile queue, especially on a wet street.
+    auto& Mip=T.Texture->GetPlatformData()->Mips[0].BulkData;
+    FMemory::Memcpy(Mip.Lock(LOCK_READ_WRITE),T.Field.GetData(),Res*Res*sizeof(FColor));
+    Mip.Unlock();
     T.Texture->UpdateResource();
     T.Material=UMaterialInstanceDynamic::Create(T.Glass?FilmMaterial:DecalMaterial,S.Pawn);
     T.Material->SetTextureParameterValue(TEXT("Field"),T.Texture);
@@ -646,7 +652,7 @@ void FResidue::Show(FTile& T)
     T.Visual->SetVisibility(CVarResidueDraw.GetValueOnGameThread()!=0);
     T.Visual->RegisterComponent();
     T.Framed=false;
-    T.Upload=true;
+    T.Upload=false;
     T.Shown=true;
 }
 
@@ -788,6 +794,9 @@ void FResidue::Track(FCreature& G,FTrail& Trail,float Dt)
             const double Under=Paint(Print);
             Trail.Load+=.6*Under-.06*Print.Amount;
             if(&G==&S.Player) {
+                if(Route) UE_LOG(LogTemp,Display,
+                    TEXT("Residue step at %.3f leg %d foot %d amount %.3f moisture %.3f under %.3f load %.3f"),
+                    S.Time,RouteLeg,int(Plant.Index),Print.Amount,Print.Moisture,Under,Trail.Load);
                 PrintMarks.Add({Print.At,Print.Normal,Print.Radius});
                 if(PrintMarks.Num()>96) PrintMarks.RemoveAt(0);
             }
@@ -1631,7 +1640,10 @@ void FResidue::RouteInput(FInputFrame& I,float Dt)
         const double Into=Now-RouteRain;
         static const double Marks[]={-6.9,-.2,3.,7.,11.,19.};
         static const TCHAR* Names[]={TEXT("trail-fresh"),TEXT("trail-dried"),TEXT("rain-03m"),TEXT("rain-07m"),TEXT("rain-11m"),TEXT("after-rain")};
-        for(int32 k=0;k<6;++k) if(Into>=Marks[k]&&Into<Marks[k]+Dt*.99) {
+        // A late frame or float clock drift can skip a narrow time
+        // window. Capture each crossing once, in order, even after a cut.
+        if(NextRainView<UE_ARRAY_COUNT(Marks)&&Into>=Marks[NextRainView]) {
+            const int32 k=NextRainView++;
             Shot(Names[k]);
             if(k==0||k==5) {
                 PlanViews(true);

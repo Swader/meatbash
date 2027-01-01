@@ -171,12 +171,13 @@ FIELD = """
 def build(name, decal):
     mat = create(name)
     edit.delete_all_material_expressions(mat)
+    # Each property update can compile the material, including the first
+    # switch from a newly created opaque surface to a deferred decal.
+    mat.set_editor_property('blend_mode', u.BlendMode.BLEND_TRANSLUCENT)
     if decal:
         mat.set_editor_property('material_domain', u.MaterialDomain.MD_DEFERRED_DECAL)
-        mat.set_editor_property('blend_mode', u.BlendMode.BLEND_TRANSLUCENT)
     else:
         mat.set_editor_property('material_domain', u.MaterialDomain.MD_SURFACE)
-        mat.set_editor_property('blend_mode', u.BlendMode.BLEND_TRANSLUCENT)
         mat.set_editor_property('shading_model', u.MaterialShadingModel.MSM_DEFAULT_LIT)
         mat.set_editor_property('translucency_lighting_mode', u.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
         mat.set_editor_property('two_sided', True)

@@ -25,6 +25,7 @@ STREET_SETTING("Movement", MouseYaw, 0.15, 0.01, 0.6, 0.01, "Mouse horizontal", 
 STREET_SETTING("Movement", MousePitch, 0.13, 0.01, 0.6, 0.01, "Mouse vertical", "Degrees per mouse count when looking up and down.")
 STREET_SETTING("Movement", BodyTurn, 660, 180, 1440, 30, "Turn speed  deg/s", "How fast the body turns into a run or toward the sights.")
 STREET_SETTING("Movement", JumpQueue, 0.15, 0, 0.35, 0.01, "Jump buffer  s", "Remember a jump just before the feet touch down.")
+STREET_SETTING("Movement", WalkFraction, 0.32, 0.1, 0.75, 0.01, "Walking pace", "Fraction of running speed while Z is held. Dodge still uses the full stick direction.")
 STREET_SETTING("Movement", RunSpeed, 1, 0.25, 2, 0.05, "Run speed", "Top speed in all ground forms, including the roll.")
 STREET_SETTING("Movement", Jump, 1, 0.3, 1.8, 0.05, "Jump impulse", "Takeoff speed for jumps, spring and the six-foot vault.")
 STREET_SETTING("Movement", Dodge, 880, 120, 1900, 20, "Dodge  cm/s", "Speed added by the dodge impulse.")

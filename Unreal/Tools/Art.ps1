@@ -1,4 +1,5 @@
-param([string]$Art = "$PSScriptRoot\..\..\.git\references-mb\meatbash-bell-street\src\art", [string]$Engine = "$HOME\Epic Games\UE_5.9\Engine", [switch]$ImportOnly)
+param([string]$Art = "$PSScriptRoot\..\..\.git\references-mb\meatbash-bell-street\src\art", [string]$Engine = "$HOME\Epic Games\UE_5.9\Engine", [switch]$ImportOnly,
+      [ValidateSet("Materials","StreetStains","Blood","FracturedGlass","Residue")][string]$MaterialOnly)
 $ErrorActionPreference='Stop'
 # A full import spans multiple editor processes. Recheck between
 # commandlets in case a helper started outside the shared lease.
@@ -24,7 +25,7 @@ function Wait-ForMeatbashExit {
 Push-Location "$PSScriptRoot\.."
 try {
 $env:MEATBASH_ART = (Resolve-Path $Art).Path
-if (!$ImportOnly) {
+if (!$ImportOnly -and !$MaterialOnly) {
     New-Item -ItemType Directory -Force Saved/Bake | Out-Null
     if (!(Test-Path Saved/Bake/mesh.tgz)) {
         Invoke-WebRequest 'https://registry.npmjs.org/meshoptimizer/-/meshoptimizer-0.25.0.tgz' -OutFile Saved/Bake/mesh.tgz
@@ -59,7 +60,7 @@ if (!$ImportOnly) {
     uv run --with numpy python Tools/Roots.py
     if ($LASTEXITCODE) {throw 'Limb binding failed'}
 }
-if (Test-Path Tools/Materials.py) {
+if (!$MaterialOnly -and (Test-Path Tools/Materials.py)) {
     node Tools/Thunder.mjs
     if ($LASTEXITCODE) {throw 'Could not synthesize thunder'}
     uv run --with pillow python Tools/Grocery.py
@@ -80,7 +81,10 @@ if (Test-Path Tools/Materials.py) {
     Wait-ForMeatbashExit
     & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "$PWD\Meatbash.uproject" -run=pythonscript "-script=$PWD\Tools\StreetImport.py" -AllowCommandletRendering -RenderOffscreen -unattended -nosound -nop4 -NoSplash -stdout -FullStdOutLogOutput
     if ($LASTEXITCODE) {throw 'Could not import Nanite street detail'}
-    foreach ($material in 'Materials','StreetStains','Blood','FracturedGlass') {
+}
+if (Test-Path Tools/Materials.py) {
+    $materials=if ($MaterialOnly) { $MaterialOnly } else { 'Materials','StreetStains','Blood','FracturedGlass','Residue' }
+    foreach ($material in $materials) {
         $log="$PWD\Saved\$material-import.log"
         Wait-ForMeatbashExit
         & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "$PWD\Meatbash.uproject" -run=pythonscript "-script=$PWD\Tools\$material.py" "-abslog=$log" -AllowCommandletRendering -RenderOffscreen -unattended -nosound -nop4 -NoSplash -stdout -FullStdOutLogOutput
@@ -89,12 +93,6 @@ if (Test-Path Tools/Materials.py) {
         if ($LASTEXITCODE -or (Select-String -Quiet -LiteralPath $log -Pattern 'Failed to compile Material')) {
             throw "$material import failed. Check $log"
         }
-    }
-    # Prints, smears and stains left by the flesh on the street and glass.
-    $log="$PWD\Saved\Residue-import.log"
-    & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "$PWD\Meatbash.uproject" -run=pythonscript "-script=$PWD\Tools\Residue.py" "-abslog=$log" -AllowCommandletRendering -RenderOffscreen -unattended -nosound -nop4 -NoSplash -stdout -FullStdOutLogOutput
-    if ($LASTEXITCODE -or (Select-String -Quiet -LiteralPath $log -Pattern 'Failed to compile Material')) {
-        throw "Residue import failed. Check $log"
     }
 }
 } finally { Pop-Location }
