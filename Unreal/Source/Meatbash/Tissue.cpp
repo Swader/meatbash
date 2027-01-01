@@ -1506,7 +1506,7 @@ void FCreature::Deform(const FScan& D,FStreet& Street,float Dt,const FTransform*
         };
         struct FShaft {V A,B;FBox Box;double Radius;int Wire=INDEX_NONE;bool PadSide=false;};
         TArray<FShaft,TInlineAllocator<24>> Shafts;
-        const bool Spreading=this==&Street.Player&&UsesPads()&&Street.Web.Opening>0.;
+        const bool Spreading=this==&Street.Player&&UsesPads()&&Street.Web.Opening>0.&&FStreet::FWeb::SkinSail;
         TArray<FSteelContact,TInlineAllocator<8>> SailRails;
         auto SupportSheet=[&](V A,V B,double Gauge) {
             const V Seat=FMath::ClosestPointOnSegment(Center,A,B);

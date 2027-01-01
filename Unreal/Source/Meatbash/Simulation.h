@@ -1879,7 +1879,18 @@ struct FStreet
         static constexpr int Ribs=25,Steps=11,Total=2*Ribs*Steps;
         static constexpr float ReelRate=2.54f;
         static constexpr double RibLength=4.4; // fully drawn length in body radii
+        // The four-footed forms once stretched their own back skin over the
+        // ribs. The membrane is now its own tissue (DrawMembrane) on every
+        // form, so the hide keeps its rest shape while gliding.
+        static constexpr bool SkinSail=false;
         Skin* Panels=nullptr;
+        // The rendered membrane: a refined sheet with its own skin material,
+        // a fleshy leading edge and finger ridges. Rest holds the largest
+        // arc-length coordinates reached since the web began to open, so
+        // the texture grows with the tissue and never smears as it stretches.
+        Skin* Sheet=nullptr;
+        UMaterialInstanceDynamic* SheetSkin=nullptr;
+        TArray<FVector2f> Rest;
         V Point[Total],Speed[Total];
         float Opening=0;
         double Stroke=0, Bank=0, RibDrop=0;
@@ -1893,6 +1904,8 @@ struct FStreet
         void Spread(FCreature& G,const FScan& Scan) const;
         void Fold() {
             if(Panels) Panels->SetVisibility(false);
+            if(Sheet) Sheet->SetVisibility(false);
+            Rest.Reset();
             Opening=0;
             Stroke=Bank=Area=RibDrop=0;
             Extension[0]=Extension[1]=0;
@@ -1902,6 +1915,7 @@ struct FStreet
     V WindAtStreet() const;
     void Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTime=0.f);
     void Drape();
+    void DrawMembrane(const V* Nodes);
     struct FTether {
         Skin* SkinMesh=nullptr;
         V ContactNormal=V::ZeroVector,LastTip=V::ZeroVector;

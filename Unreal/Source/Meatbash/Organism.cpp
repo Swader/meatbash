@@ -6060,7 +6060,9 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             const double Bank=FMath::SmoothStep(.74,1.52,X.Z)*(1.-FMath::SmoothStep(.28,.99,X.X));
             const double Tail=1.-FMath::SmoothStep(-1.06,.02,X.X);
             const double Away=FMath::Tanh(2.5*X.Y);
-            Point+=V(-.69*Tail,.64*Away*(1.-Tail*.42),.182-.16*Tail)*Bank*Sail;
+            // The membrane is its own tissue now (DrawMembrane). The back
+            // only braces for it: a short rise and spread, no drawn sheet.
+            Point+=V(-.69*Tail,.64*Away*(1.-Tail*.42),.182-.16*Tail)*Bank*Sail*.3;
         }
         if(Reel>0.) {
             const V D=Point-Collar;

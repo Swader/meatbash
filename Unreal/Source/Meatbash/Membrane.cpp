@@ -1687,7 +1687,13 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
 // a knee outside the web for one frame even when its local shape is right.
 void FStreet::Drape()
 {
-    if(!Web.Panels||!Web.Opening||Player.UsesPads()) return;
+    if(!Web.Opening) {
+        if(Web.Sheet) Web.Sheet->SetVisibility(false);
+        Web.Rest.Reset();
+        return;
+    }
+    if(Player.UsesPads()) {DrawMembrane(Web.Point);return;}
+    if(!Web.Panels) return;
     const auto& G=Player;
     const V Root=G.Pos();
     const double R=G.Radius();
@@ -1868,5 +1874,247 @@ void FStreet::Drape()
     if(Init) Web.Panels->CreateMeshSection(0,P,Edges,N,UV,Grain,{},{},Pigment,T,false);
     else Web.Panels->UpdateMeshSection(0,P,N,UV,Grain,{},{},Pigment,T);
     Web.Panels->SetVisibility(true);
+    // The control surface stays available for contact and its checks.
+    // The refined membrane below is what the player sees. A test-only
+    // flag keeps the old surface to measure the cost of the new one.
+    static const bool Plain=FParse::Param(FCommandLine::Get(),TEXT("StreetWingPlain"));
+    if(Plain) return;
+    Web.Panels->SetMeshSectionVisible(0,false);
+    const double Start=FPlatformTime::Seconds();
+    DrawMembrane(P.GetData());
+    if(WingsRun) UE_LOG(LogTemp,Display,TEXT("Membrane draw %d %.3f ms"),Frame-48,(FPlatformTime::Seconds()-Start)*1000.);
+}
+
+namespace {
+V CatmullRom(const V& A,const V& B,const V& C,const V& D,double T)
+{
+    const double T2=T*T,T3=T2*T;
+    return .5*(2.*B+(C-A)*T+(2.*A-5.*B+4.*C-D)*T2+(3.*(B-C)+D-A)*T3);
+}
+}
+
+// Draw the deployed web as living skin. The control net is too coarse to
+// billow and carries the body's pigment, so refine it with a bicubic
+// patch, lay its texture in rest metres, and add a fleshy leading edge and
+// finger ridges. Vertex colour: R thickness, G bone line, B wet film,
+// A slack. The membrane material reads these (Tools/Membrane.py).
+void FStreet::DrawMembrane(const V* Nodes)
+{
+    auto& G=Player;
+    constexpr int Ribs=FWeb::Ribs,Steps=FWeb::Steps;
+    constexpr int CI=2,CJ=3;
+    constexpr int NI=(Ribs-1)*CI+1,NJ=(Steps-1)*CJ+1,Bank=NI*NJ;
+    const double R=G.Radius();
+    const V Root=G.Pos();
+    if(!Web.Sheet) {
+        Web.Sheet=Component<Skin>();
+        Web.Sheet->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Web.Sheet->SetCastShadow(true);
+        UMaterialInterface* Look=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Street/Membrane"));
+        if(Look) {
+            Pawn->Assets.AddUnique(Look);
+            Web.SheetSkin=Mat::Create(Look,Pawn);
+        } else UE_LOG(LogTemp,Warning,TEXT("Membrane material missing. Run Tools/Art.ps1. Using the body material."));
+        Web.Sheet->SetMaterial(0,Web.SheetSkin?static_cast<UMaterialInterface*>(Web.SheetSkin):G.Hide->GetMaterial(0));
+        Web.Sheet->SetMaterial(1,Web.SheetSkin?static_cast<UMaterialInterface*>(Web.SheetSkin):G.Hide->GetMaterial(0));
+    }
+    auto Node=[&](int w,int i,int j) {
+        return Nodes[(w*Ribs+FMath::Clamp(i,0,Ribs-1))*Steps+FMath::Clamp(j,0,Steps-1)];
+    };
+    // Sample the bicubic patch through the control net. Ends are clamped.
+    auto Sample=[&](int w,double FI,double FJ) {
+        const int i=FMath::Min(int(FI),Ribs-2),j=FMath::Min(int(FJ),Steps-2);
+        const double TI=FI-i,TJ=FJ-j;
+        V Row[4];
+        for(int a=0;a<4;++a) {
+            const int ii=i-1+a;
+            Row[a]=CatmullRom(Node(w,ii,j-1),Node(w,ii,j),Node(w,ii,j+1),Node(w,ii,j+2),TJ);
+        }
+        return CatmullRom(Row[0],Row[1],Row[2],Row[3],TI);
+    };
+    TArray<V> P;
+    P.SetNumUninitialized(2*Bank);
+    for(int w=0;w<2;++w) for(int i=0;i<NI;++i) for(int j=0;j<NJ;++j)
+        P[w*Bank+i*NJ+j]=Sample(w,double(i)/CI,double(j)/CJ);
+    // The control net pleats between its rays to carry load; drawn as is,
+    // the pleats stack like petals. Relax them across the chord so each
+    // bank reads as one continuous sheet. The leading edge, the seam and
+    // the free tips keep their solved positions.
+    for(int Pass=0;Pass<3;++Pass) {
+        TArray<V> Soft=P;
+        for(int w=0;w<2;++w) for(int i=1;i<NI-1;++i) for(int j=1;j<NJ;++j) {
+            const int k=w*Bank+i*NJ+j;
+            const double Keep=FMath::SmoothStep(.85,1.,double(j)/(NJ-1));
+            const V Mean=(P[k-NJ]+P[k+NJ])*.5;
+            Soft[k]=FMath::Lerp(P[k],Mean,.5*(1.-Keep));
+        }
+        P=MoveTemp(Soft);
+    }
+    // Both banks share the seam along the spine.
+    for(int i=0;i<NI;++i) P[i*NJ]=P[Bank+i*NJ]=(P[i*NJ]+P[Bank+i*NJ])*.5;
+    // Finger geometry from the same parametrisation as the rib loads.
+    auto Vein=[](double U) {
+        const double Curve=FMath::Sin(PI*U);
+        const double Finger=PI*(U*4.+.122*FMath::Sin(U*PI*2.)-.071*Curve);
+        return FMath::Pow(1.-FMath::Square(FMath::Sin(Finger)),3.);
+    };
+    const double Growth=FMath::Clamp(double(Web.Opening),0.,1.);
+    // The skin is slung between the fingers: each panel sags a little
+    // below the struts, deepest mid-span, taut at the body and the hem.
+    {
+        TArray<V> Slung=P;
+        for(int w=0;w<2;++w) for(int i=1;i<NI-1;++i) for(int j=1;j<NJ-1;++j) {
+            const int k=w*Bank+i*NJ+j;
+            const V Across=P[k+NJ]-P[k-NJ],Along=P[k+1]-P[k-1];
+            const V Dorsal=((Across^Along)*(w?-1.:1.)).GetSafeNormal(1.e-6,Up);
+            const double U=double(i)/(NI-1),Reach=double(j)/(NJ-1);
+            const double Panel=(1.-Vein(U))*FMath::Sin(PI*FMath::Min(1.,Reach*1.15))*
+                FMath::SmoothStep(.02,.1,U)*(1.-FMath::SmoothStep(.9,1.,U));
+            Slung[k]=P[k]-Dorsal*(R*.055*Panel*Growth);
+        }
+        P=MoveTemp(Slung);
+    }
+    // Rest coordinates: arc length from the leading edge (chord) and
+    // from the body (span), in metres. Keep the largest seen this glide.
+    const bool FirstFrame=Web.Rest.Num()!=2*Bank;
+    if(FirstFrame) Web.Rest.Init(FVector2f(0.f,0.f),2*Bank);
+    TArray<float> Slack;
+    Slack.Init(0.f,2*Bank);
+    for(int w=0;w<2;++w) {
+        TArray<float> Chord;
+        Chord.Init(0.f,NJ);
+        for(int i=0;i<NI;++i) {
+            double Span=0.;
+            for(int j=0;j<NJ;++j) {
+                const int k=w*Bank+i*NJ+j;
+                double SpanStep=0.,ChordStep=0.;
+                if(j) {SpanStep=V::Dist(P[k],P[k-1])*.01;Span+=SpanStep;}
+                if(i) {ChordStep=V::Dist(P[k],P[k-NJ])*.01;Chord[j]+=ChordStep;}
+                FVector2f& Seat=Web.Rest[k];
+                const FVector2f Now(Chord[j],float(Span));
+                // Gathered tissue: the local step is shorter than it was
+                // when this patch was fully drawn.
+                if(!FirstFrame) {
+                    const float RestSpan=j?Seat.Y-Web.Rest[k-1].Y:0.f;
+                    const float RestChord=i?Seat.X-Web.Rest[k-NJ].X:0.f;
+                    float Gather=0.f;
+                    if(RestSpan>1.e-4f) Gather=FMath::Max(Gather,1.f-float(SpanStep)/RestSpan);
+                    if(RestChord>1.e-4f) Gather=FMath::Max(Gather,1.f-float(ChordStep)/RestChord);
+                    Slack[k]=FMath::Clamp(Gather*2.2f,0.f,1.f);
+                }
+                Seat=FVector2f(FMath::Max(Seat.X,Now.X),FMath::Max(Seat.Y,Now.Y));
+            }
+        }
+    }
+    // Slack spreads over a few cells so the wrinkles read as folds.
+    {
+        TArray<float> Soft=Slack;
+        for(int w=0;w<2;++w) for(int i=1;i<NI-1;++i) for(int j=1;j<NJ-1;++j) {
+            const int k=w*Bank+i*NJ+j;
+            Soft[k]=.4f*Slack[k]+.15f*(Slack[k-1]+Slack[k+1]+Slack[k-NJ]+Slack[k+NJ]);
+        }
+        Slack=MoveTemp(Soft);
+    }
+    TArray<V> N;
+    N.Init(V::ZeroVector,2*Bank);
+    const bool Init=Web.Sheet->GetNumSections()==0;
+    TArray<int32> Faces;
+    for(int w=0;w<2;++w) for(int i=1;i<NI;++i) for(int j=1;j<NJ;++j) {
+        const int k=w*Bank+i*NJ+j,a=k-NJ-1,b=k-NJ,c=k-1;
+        V Cross=((P[k]-P[a])^(P[c]-P[b]))*.5;
+        if(!w) Cross=-Cross;
+        N[k]+=Cross;N[a]+=Cross;N[b]+=Cross;N[c]+=Cross;
+        if(Init) {
+            if(!w) Faces.Append({a,b,k,a,k,c});
+            else Faces.Append({a,k,b,a,c,k});
+        }
+    }
+    for(int i=0;i<NI;++i) N[i*NJ]=N[Bank+i*NJ]=N[i*NJ]+N[Bank+i*NJ];
+    TArray<FVector2D> UV0,UV1;
+    TArray<FColor> Tag;
+    TArray<FProcMeshTangent> T;
+    UV0.SetNumUninitialized(2*Bank);UV1.SetNumUninitialized(2*Bank);
+    Tag.SetNumUninitialized(2*Bank);T.SetNumUninitialized(2*Bank);
+    const V Right=Up^G.Facing;
+    for(int w=0;w<2;++w) for(int i=0;i<NI;++i) for(int j=0;j<NJ;++j) {
+        const int k=w*Bank+i*NJ+j;
+        V& Normal=N[k];
+        Normal=Normal.GetSafeNormal(1.e-6,Up);
+        V Chord=P[w*Bank+FMath::Min(i+1,NI-1)*NJ+j]-P[w*Bank+FMath::Max(i-1,0)*NJ+j];
+        Chord-=Normal*(Normal|Chord);
+        if(!Chord.Normalize(1.e-6)) Chord=(Normal^Right).GetSafeNormal(1.e-6,-G.Facing);
+        const V SpanDir=P[w*Bank+i*NJ+FMath::Min(j+1,NJ-1)]-P[w*Bank+i*NJ+FMath::Max(j-1,0)];
+        T[k]=FProcMeshTangent(Chord,((Normal^Chord)|SpanDir)<0.);
+        const double U=double(i)/(NI-1),Reach=double(j)/(NJ-1);
+        UV0[k]=FVector2D(Web.Rest[k].X,Web.Rest[k].Y);
+        UV1[k]=FVector2D(Reach,U);
+        const double Bone=FMath::Pow(Vein(U),14.)*(1.-.45*Reach)*(U>.04&&U<.96?1.:0.);
+        // Dense flesh at the body and along the leading edge, thinning to
+        // a translucent film toward the trailing edge and the tips.
+        const double Lead=1.-FMath::SmoothStep(.0,.1,U);
+        const double Seam=1.-FMath::SmoothStep(.0,.16,Reach);
+        const double Flank=(1.-FMath::SmoothStep(.05,.55,Reach))*(1.-.5*U);
+        const double Hem=FMath::Max(.42*FMath::SmoothStep(.94,1.,U),.3*FMath::SmoothStep(.93,1.,Reach));
+        const double Thick=FMath::Max(FMath::Max(Lead,.9*Seam),FMath::Max(FMath::Max(.85*Bone,.75*Flank),Hem));
+        Tag[k]=FColor(uint8(255*FMath::Clamp(Thick+.35*(1.-Growth),0.,1.)),uint8(255*Bone),150,
+            uint8(255*FMath::Clamp(Slack[k]+.6*(1.-Growth),0.f,1.f)));
+    }
+    Web.Sheet->SetWorldLocation(Root);
+    if(Init) Web.Sheet->CreateMeshSection(0,P,Faces,N,UV0,UV1,{},{},Tag,T,false);
+    else Web.Sheet->UpdateMeshSection(0,P,N,UV0,UV1,{},{},Tag,T);
+    // Fleshy cords: the leading edge and the three inner fingers. Each
+    // is a tapered tube riding on its row of the sheet.
+    constexpr int Sides=8;
+    int Cords[4]={0,0,0,0};
+    for(int f=1;f<4;++f) {
+        double Best=-1.;
+        for(int i=0;i<NI;++i) {
+            const double U=double(i)/(NI-1);
+            if(FMath::Abs(U-.25*f)>.08) continue;
+            const double Score=Vein(U);
+            if(Score>Best) {Best=Score;Cords[f]=i;}
+        }
+    }
+    TArray<V> CP,CN;
+    TArray<FVector2D> CU0,CU1;
+    TArray<FColor> CTag;
+    TArray<FProcMeshTangent> CT;
+    TArray<int32> CFaces;
+    for(int w=0;w<2;++w) for(int f=0;f<4;++f) {
+        const int i=Cords[f];
+        const double Base=f?.1:.19,Tip=f?.024:.05;
+        const int First=CP.Num();
+        for(int j=0;j<NJ;++j) {
+            const int k=w*Bank+i*NJ+j;
+            const double Reach=double(j)/(NJ-1);
+            const V Along=(P[w*Bank+i*NJ+FMath::Min(j+1,NJ-1)]-P[w*Bank+i*NJ+FMath::Max(j-1,0)]).GetSafeNormal(1.e-6,Right);
+            const V Lift=(N[k]-Along*(N[k]|Along)).GetSafeNormal(1.e-6,Up);
+            const V Side=(Along^Lift).GetSafeNormal(1.e-6,G.Facing);
+            // Taper from the body, flattened a little against the sheet.
+            const double Radius=R*FMath::Lerp(Base,Tip,FMath::Pow(Reach,.8))*(.35+.65*Growth);
+            for(int s=0;s<=Sides;++s) {
+                const double A=2.*PI*s/Sides;
+                const V Out=Lift*(FMath::Cos(A)*.78)+Side*FMath::Sin(A);
+                // The strut rides proud of the sheet that is slung from it.
+                CP.Add(P[k]+Lift*(.35*Radius)+Out*Radius);
+                CN.Add(Out.GetSafeNormal());
+                CU0.Add(FVector2D(A*Radius*.01,Web.Rest[k].Y));
+                CU1.Add(FVector2D(Reach,double(i)/(NI-1)));
+                CTag.Add(FColor(255,f?255:120,170,0));
+                CT.Add(FProcMeshTangent(Side,false));
+                if(j&&s<Sides) {
+                    const int a=First+(j-1)*(Sides+1)+s,b=a+1,c=a+Sides+1,d=c+1;
+                    if(Init) CFaces.Append({a,c,b,b,c,d});
+                }
+            }
+        }
+    }
+    if(Init) Web.Sheet->CreateMeshSection(1,CP,CFaces,CN,CU0,CU1,{},{},CTag,CT,false);
+    else Web.Sheet->UpdateMeshSection(1,CP,CN,CU0,CU1,{},{},CTag,CT);
+    if(Web.SheetSkin) {
+        const V Relative=WindAtStreet()-G.Body->GetPhysicsLinearVelocity();
+        Web.SheetSkin->SetScalarParameterValue(TEXT("Airflow"),float(FMath::Clamp(Relative.Size()/1400.,0.,1.)*Growth));
+    }
+    Web.Sheet->SetVisibility(true);
 }
 
