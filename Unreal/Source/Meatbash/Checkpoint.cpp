@@ -1,4 +1,5 @@
 #include "Simulation.h"
+#include "Residue.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "Misc/Crc.h"
@@ -1683,6 +1684,8 @@ bool FStreet::Save()
             Ar<<i<<H.Eaten<<H.BiteAt<<H.BloodAge<<H.Smears;
         }
     }
+    // Street residue also precedes the hide coat.
+    if(Filth) Filth->Save(Ar);
     // Older readers stop after the scout. Keep the optional deposit
     // inside the same CRC and atomic save, one signed byte per vertex.
     if(Player.Fouled||Rival.Fouled||(Loan>0&&Scout.Fouled)) {
@@ -2088,6 +2091,10 @@ void FStreet::Load()
                 H.BiteAt=Bite;H.BloodAge=Age;H.Smears=Smears;
                 for(int b=0;b<H.Bones.Num();++b) H.Bones[b]->SetMassOverrideInKg(NAME_None,H.BoneMass(b),true);
             }
+            continue;
+        }
+        if(Tag==FResidue::SaveTag) {
+            if(!Filth||!Filth->Load(Ar,PayloadEnd)||Ar.IsError()) {Reject();return;}
             continue;
         }
         if(Tag==HideCoatV1) {

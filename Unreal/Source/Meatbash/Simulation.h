@@ -2262,6 +2262,8 @@ struct FStreet
         double SurfaceTime() const { return Kick>0?.48:.27; }
     };
     void WetStep(const FCreature::FPlant& Foot,V Velocity,double Radius,double Kg,bool PushOff=false);
+    // Prints, smears and stains left by the flesh. See Residue.h.
+    TSharedPtr<struct FResidue> Filth;
     TArray<FSplash> Impacts;
     FRandomStream WeatherNoise{775};
     Skin* Ripples=nullptr;

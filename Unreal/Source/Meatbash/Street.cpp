@@ -6,6 +6,7 @@
 #include "ProfilingDebugging/MiscTrace.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Simulation.h"
+#include "Residue.h"
 #include "Camera/CameraTypes.h"
 #include "Camera/PlayerCameraManager.h"
 #include "GameFramework/PlayerController.h"
@@ -178,6 +179,8 @@ void AStreetPawn::BeginPlay()
     // frame. Resolve their surface scans before the first hit.
     for(const TCHAR* Finish:{TEXT("ph_brickgrit"),TEXT("ph_edge"),TEXT("ph_aggregate"),TEXT("ph_slab")})
         S.Surface(Finish)->SetForceMipLevelsToBeResident(false,false,60.f,0,true);
+    // The residue take never touches the player's save.
+    if(FParse::Param(FCommandLine::Get(),TEXT("StreetResidue"))) S.ReadOnly=true;
     const bool Opening=S.StartAtFlock();
     if(Opening) S.Player.Mass=8;
     const bool Barricade=S.CoverRun||S.PlaySlot==4;
@@ -205,6 +208,12 @@ void AStreetPawn::BeginPlay()
         // evaporation and grip model used when the rain stops in play.
         S.Hour=S.Tune.TitanHour;
         S.Rainfall=0;
+    }
+    // Residue lives beside the street. Its test route picks its own start.
+    S.Filth=MakeShared<FResidue>(S);
+    if(S.Filth->RouteStart(Start)) {
+        S.Hour=14.6f;S.Rainfall=0;S.Wet=0;S.Player.Mass=100;
+        FParse::Value(FCommandLine::Get(),TEXT("ResidueMass="),S.Player.Mass);
     }
     S.Spawn(S.Player,Start,S.PlaySlot==5?2:0);
     const bool Exposed=S.FinalRun||S.RaidRun;
@@ -1009,7 +1018,8 @@ void FStreet::Step(APlayerController* PC,float Dt)
     };
     const bool UnderLoad=Player.Squeeze>.05f||Player.Trapped;
     if(!Demolition||Time<=8.5) ReadGap(I.Move.IsNearlyZero()?Player.Facing:Dir(I.Move),UnderLoad);
-    if(Trial) {
+    if(Filth&&Filth->Route) Filth->RouteInput(I,Dt);
+    else if(Trial) {
         if(Won||Defeat||Time>80) {
             if(Won&&Invasion.Population[FInvasion::Saffron].Carrier==FInvasion::Player) {
                 UE_LOG(LogTemp,Display,TEXT("STREET TRIAL PASS. Absorbed Saffron at %.2f seconds."),Time);
@@ -1512,6 +1522,7 @@ void FStreet::Step(APlayerController* PC,float Dt)
     const double AtmosphereStart=FPlatformTime::Seconds();
     if(Stress) Cost.Ambient+=AtmosphereStart-LifeStart;
     Weather(Dt);
+    if(Filth) Filth->Step(Dt);
     if(Stress) Cost.Weather+=FPlatformTime::Seconds()-AtmosphereStart;
     NoticeTime-=Dt; Shake=FMath::Max(0.f,Shake-Dt);
     FeelBreak();
@@ -3950,6 +3961,7 @@ void AStreetPawn::CalcCamera(float Dt,FMinimalViewInfo& Out)
     auto& S=*Street;
     Out.Location=S.Camera;
     Out.Rotation=S.Lens; Out.FOV=StreetLens::FOV;
+    if(S.Filth&&S.Filth->RouteCamera(Out)) return;
     // At arm's length a retracted eye needs a wider field than an
     // unobstructed chase. Match the gate used by the projection below.
     if((S.Orbit()||S.CarryFraming>0.f)&&S.Player.Body&&S.BurialClip<=0) {
