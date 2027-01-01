@@ -1043,6 +1043,8 @@ struct FPart
     // At 0.48 rad the housing clears the top of the till by 5 mm.
     static constexpr float RegisterStop=.48f;
     bool SerializeRegister(FArchive& Ar,uint32 Version);
+    uint8 QuietFrames=0;
+    float QuietGravity=0.f;
     float ContactMass=0; // Derived when the body is created.
     // Hollow casings carry their actual stock per enclosed cubic cm.
     // A cut changes the volume but cannot turn sheet into solid iron.
@@ -1933,7 +1935,7 @@ struct FStreet
     FVector2D ExitPan=FVector2D::ZeroVector;
     class UPointLightComponent* CoreLight=nullptr;
     static double PointMass(const FBodyInstance& Body,V At,V Axis);
-    double Heave(FCreature& G,V Direction=V::ZeroVector);
+    double Heave(FCreature& G,V Direction=V::ZeroVector,double EffortScale=1.);
     double StepRise(const FCreature& G,V Heading) const;
     struct FRecovery {
         float Radius;
@@ -2336,6 +2338,17 @@ struct FStreet
     Mesh* PrepareShape(const FString& Type,const FString& Finish,V Pos,V Size,Rot R);
     Mesh* Shape(const FString& Type,const FString& Finish,V Pos,V Size,Rot R=Rot::ZeroRotator);
     void Solid(UPrimitiveComponent* C,bool Sim,float Kg=0,ECollisionResponse CameraResponse=ECR_Block);
+    // A settled piece is a solid kinematic body on a verified support.
+    // Leaving that support, a strike or an approaching hand frees it.
+    struct FSettled {
+        TWeakObjectPtr<UPrimitiveComponent> Support;
+        FTransform Base;
+        int32 Instance;
+        bool Hit=false;
+    };
+    TMap<UPrimitiveComponent*,FSettled> SettledPieces;
+    void ThawDebris(UPrimitiveComponent* Body);
+    void SettleDebris(float Dt);
     // Both creatures pose against the same published physics step.
     struct FReceiverPose {
         FTransform Start,End;

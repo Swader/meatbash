@@ -5340,6 +5340,10 @@ UPrimitiveComponent* FStreet::Add(FPart Part,V Velocity,V Spin,const FDisplay* S
         if(Moving) SetDebrisDrag(M,Part);
         double Kg=Meat?FMath::Max(Part.Food,.08f):Fixture>0?Fixture:Part.Kilograms();
         if(Joint) for(const auto& Link:Joint->Links) Kg+=Link.Other.Kilograms();
+        Part.QuietFrames=0;
+        Part.QuietGravity=0.f;
+        // Pending release impulses can still launch a stationary child.
+        // Keep the new hull protected until its first velocity is known.
         Solid(M,Moving,Kg,Moving?MovingCameraResponse(Part):ECR_Block);
         if(Joint) {
             auto& Registered=BrickJoints.Add(M,*Joint);
@@ -5425,6 +5429,7 @@ void FStreet::Remove(UPrimitiveComponent* Object)
     Displays.Remove(Object);
     Fresh.RemoveSingleSwap(Object);
     Mimics.RemoveSingleSwap(Object);
+    SettledPieces.Remove(Object);
     Parts.Remove(Object);
     TArray<USceneComponent*> Children;
     Object->GetChildrenComponents(true,Children);
@@ -5433,6 +5438,7 @@ void FStreet::Remove(UPrimitiveComponent* Object)
             const auto* Deposit=Parts.Find(MeshChild);
             if(Deposit&&Deposit->Kind==FPart::Stain) {
                 Fresh.RemoveSingleSwap(MeshChild);
+                SettledPieces.Remove(MeshChild);
                 Parts.Remove(MeshChild);
             }
         }
@@ -7604,6 +7610,7 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
 {
     UPrimitiveComponent* Object=H.GetComponent();
     if(!Object||Force<=0) return;
+    ThawDebris(Object);
     const V At=H.ImpactPoint;
     V Axis=Velocity.GetSafeNormal();
     if(const auto* Id=SignalParts.Find({Object,H.Item})) {

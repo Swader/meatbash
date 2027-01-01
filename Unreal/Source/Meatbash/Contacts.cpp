@@ -322,6 +322,15 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
             }
         }
         const auto* Part=OwnerRead.Value;
+        // A heavy or fast striker reports its contact even when the
+        // resting fragment has no notifications. Thaw after the event
+        // batch, never mutate an actor while iterating solver proxies.
+        if(!SettledPieces.IsEmpty()) for(const auto& Pair:Pairs) {
+            const auto& Point=Data[Pair.Point];
+            const V Relative=V(Point.Velocity1-Point.DeltaVelocity1)-V(Point.Velocity2-Point.DeltaVelocity2);
+            if(-(Relative|V(Point.Normal))<=Tune.DebrisSpeed*.5||Pair.Impulse.IsNearlyZero()) continue;
+            if(auto* Seat=SettledPieces.Find(Resolve(Pair.Against).Key)) Seat->Hit=true;
+        }
         // Static canvas needs the sum over all points and substeps.
         // No individual bolt reaction need exceed a fracture threshold.
         // The centre of pressure preserves the total bracket moment.

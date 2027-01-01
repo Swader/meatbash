@@ -19,3 +19,12 @@
 - Windows2648–49. Astra saw dust drift over the creature at 39–41 s after the strikes in 2648. Long skin stretch across the first crossing in 2649 remains parked.
 - Windows2650. Following the wave down the side street put the camera behind masonry at 35 s. Reject this route. Per-replay camera work stays parked.
 - Windows2651. Frame 1148 has a skin contact at X 77.89 m after the player reached 156 m. Severe stretch through the last two blocks stays parked.
+- Item 3, Windows2652–54. The sleep pass meets the final awake target but Chaos still solves the contacting pile. Three threshold trials complete. Do not tune the sleep thresholds further.
+- Item 3, 2657–58. Distant stance reuse avoided only 5 Deform calls out of 264. Removed the change and kept all creature updates.
+- Item 3, 2659–61. Parallel collision setup, vector solver and velocity culling did not meet both cost and span targets. Reverted the three engine configurations.
+- Item 3, 2663–65. Win64 module-only AVX2 conflicted with the shared header and its implicit includes. Restored the standard portable build.
+- Item 3, 2666–68. No safe win from frame pipelining or earlier rival updates. Keep the current frame’s contact and animation order.
+- Item 3, 2669–71. Reordering contact faces broke Write, and smaller groups did not improve frame time. Retain the original 48-face order.
+- Item 3, 2655–56 and 2673. Three passes on stationary supports lowered the awake count. They did not bring the game thread to 28 ms. Keep loaded shelves and falling spans in Chaos.
+- Item 3, 2662 and 2674. Restricting stock contacts gave no measurable speed gain and missed the span target in both directions. Keep full contact for products.
+- Item 3 accepted by Bruno. Revisit the 28 ms mean game-thread target and span count with creature animation cost on the next list. Windows2673 measured 44.80 ms including 19.58 ms of posing and broke 26 spans against the 29–35 range from Windows2591.

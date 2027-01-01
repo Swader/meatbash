@@ -44,16 +44,23 @@ struct FRecord
     FPart Part;
     FBodyState Body;
     TOptional<FStreet::FBrickJoint> Joint{};
+    bool Sleeping=false;
     friend FArchive& operator<<(FArchive& Ar,FRecord& Item) {
         auto& P=Item.Part;
         constexpr uint8 JoinedBrick=0xfe;
-        uint8 Type=Item.Joint?JoinedBrick:uint8(P.Kind);
+        // Bit 7 is available on simple debris. JoinedBrick has its own
+        // type and independent bearing policy. Old records have no flag.
+        constexpr uint8 Asleep=0x80;
+        uint8 Type=Item.Joint?JoinedBrick:uint8(P.Kind)|(Item.Sleeping?Asleep:0);
         Ar<<Item.Body<<Type<<P.Site<<P.Size<<P.UV<<P.Wear<<P.Food<<P.Finish<<P.Outline<<P.Leg;
         if(P.Finish==TEXT("graft")) Ar<<P.Carrier;
         if(Type==JoinedBrick) {
             if(Ar.IsLoading()) Item.Joint.Emplace();
             P.Kind=FPart::Loose;
-        } else P.Kind=static_cast<FPart::EKind>(Type);
+        } else {
+            Item.Sleeping=Type==(Asleep|FPart::Loose)||Type==(Asleep|FPart::FallingSpan);
+            P.Kind=static_cast<FPart::EKind>(Item.Sleeping?Type&~Asleep:Type);
+        }
         return Ar;
     }
     FArchive& Header(FArchive& Ar,uint32 Version) {
@@ -167,6 +174,7 @@ struct FRecord
             return Street.Add(Part,Body.Velocity,Body.Spin,nullptr,nullptr,nullptr,&Joint.GetValue());
         }
         auto* Created=Street.Add(Part,Body.Velocity,Body.Spin,Stock);
+        if(Created&&Sleeping) Created->PutRigidBodyToSleep();
         if(Created&&Part.Kind==FPart::FallingSpan) {
             FPart& Piece=Street.Parts.FindChecked(Created);
             Piece.Center=Seat;
@@ -281,7 +289,29 @@ bool CheckBrick037(FStreet& Source)
         Rig->Remove(M);
         return Good;
     };
-    return Resume(Rising,Low)&&Resume(Falling,High)&&Rig->Parts.IsEmpty();
+    if(!Resume(Rising,Low)||!Resume(Falling,High)||!Rig->Parts.IsEmpty()) return false;
+    // The sleeping flag must preserve a solid, movable receiver.
+    // Use the same slab as the legacy check and apply a real impulse.
+    FRecord Bed=Rising;
+    Bed.Sleeping=true;
+    Bed.Body.Velocity=Bed.Body.Spin=V::ZeroVector;
+    TArray<uint8> RestBytes;
+    FMemoryWriter SaveBed(RestBytes);
+    Bed.Header(SaveBed,CheckpointVersion);
+    if(!Bed.MasonryFields(SaveBed,CheckpointVersion)||SaveBed.IsError()) return false;
+    FMemoryReader OpenBed(RestBytes);
+    FRecord LoadedBed;
+    LoadedBed.Header(OpenBed,CheckpointVersion);
+    if(!LoadedBed.MasonryFields(OpenBed,CheckpointVersion)||OpenBed.IsError()||
+       !OpenBed.AtEnd()||!LoadedBed.Sleeping||LoadedBed.Part.Kind!=FPart::Loose) return false;
+    auto* Slab=LoadedBed.Spawn(*Rig);
+    if(!Slab) return false;
+    const bool Still=!Slab->IsAnyRigidBodyAwake()&&Slab->IsPhysicsCollisionEnabled()&&
+        Slab->GetComponentLocation().Equals(Bed.Body.P,.01);
+    Slab->AddImpulse(Up*(Slab->GetMass()*120.));
+    const bool Woke=Slab->IsAnyRigidBodyAwake();
+    Rig->Remove(Slab);
+    return Still&&Woke&&Rig->Parts.IsEmpty();
 }
 
 
@@ -1604,6 +1634,9 @@ bool FStreet::Save()
         if(Part.Finish==TEXT("rubber")) WireIds.Add(M,RecordIndex);
         ++RecordIndex;
         FRecord Entry{Part,FBodyState(M)};
+        Entry.Sleeping=SettledPieces.Contains(M)||((Part.Kind==FPart::Loose||Part.Kind==FPart::FallingSpan)&&
+            M->IsSimulatingPhysics()&&!M->IsAnyRigidBodyAwake());
+        if(Entry.Sleeping) Entry.Body.Velocity=Entry.Body.Spin=V::ZeroVector;
         if(const auto* Paired=BrickJoints.Find(M)) Entry.Joint=*Paired;
         Entry.Header(Ar,Magic);
         if(Ar.IsError()||!Entry.MasonryFields(Ar,Magic)) return false;

@@ -13271,7 +13271,13 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
         // A shoulder stroke has to move the same load that the upper
         // limbs are raising. Share the forward work with that load so
         // the core doesn't shoot ahead of its skin under a heavy slab.
-        const double Lifted=Ram?Heave(G,Dir(Dash)):0.;
+        // A pinned step spends the extra stamina on clearing cover.
+        // Partial reserves buy proportionally less work. The core itself
+        // still has to accelerate the overlapping mass through Heave.
+        const double Reserve=G.Trapped?FMath::Min(double(G.Energy),
+            double(FCreature::DodgeCost)*(Tune.BurstWork-1.)):0.;
+        const double Lifted=Ram?Heave(G,Dir(Dash),FMath::Sqrt(1.+Reserve/FCreature::DodgeCost)):0.;
+        if(Lifted>0.) G.Energy-=float(Reserve);
         const double Kg=G.PhysicalMass();
         const double StepPace=Ram?1.:FMath::Min(1.,Gait);
         const double RamSpeed=Tune.Dodge*StepPace*FMath::Sqrt(Kg/(Kg+Lifted));
@@ -13763,9 +13769,12 @@ FStreet::FGripChoice FStreet::ChooseLoad() const
         Displays.Contains(PalmSight.GetComponent())?PalmSight.GetComponent():nullptr;
     double Best=DBL_MAX;
     for(auto& [M,Part]:Parts) if(Part.Kind==FPart::Loose) {
+        if(M->Bounds.GetBox().ComputeSquaredDistanceToPoint(P)>FMath::Square(PickupReach)) continue;
         V Closest;
         double D=M->GetClosestPointOnCollision(P,Closest);
-        if(D<0||D>PickupReach||M->GetMass()>=1800) continue;
+        if(D<0||D>PickupReach) continue;
+        const double Kg=SettledPieces.Contains(M)?Part.ContactMass:M->GetMass();
+        if(Kg>=1800) continue;
         // Keep a useful slab in reach selectable over a tiny chip at the feet.
         // Turning to face a piece gives it priority within the same pile.
         // A clipped panel presents only the area left by the cut.
@@ -13778,11 +13787,11 @@ FStreet::FGripChoice FStreet::ChooseLoad() const
         const double Span=GripWidth+(Joined?Part.Size.X:Part.Size.GetMin());
         const V Pivot=M->GetComponentLocation();
         const V Center=Joined?M->Bounds.Origin:Pivot;
-        const double MassBias=FMath::Min(89.,FMath::Sqrt(M->GetMass())*9.);
+        const double MassBias=FMath::Min(89.,FMath::Sqrt(Kg)*9.);
         // A useful shield earns preference, but lifting a load many
         // times our own mass consumes most of the reach of a stroke.
         // Keep it selectable when it is the only accessible piece.
-        const double Overload=FMath::Max(0.,M->GetMass()/FMath::Max(1.f,Player.PhysicalMass())-4.);
+        const double Overload=FMath::Max(0.,Kg/FMath::Max(1.f,Player.PhysicalMass())-4.);
         const double Effort=Player.Radius()*.23*Overload;
         double Score=D+Effort-1.18*FMath::Min(Span,155.)-87*((Center-P).GetSafeNormal()|PickDirection)-MassBias;
         // The eye chooses the load. A chip on the converging arm ray
@@ -13921,7 +13930,10 @@ void FStreet::HandleDebris(const FInputFrame& I,float Dt)
         const FGripChoice Choice=ChooseLoad();
         GripMount=Choice.Mount;
         Held=Choice.Item;
-        if(Held) GripPatch=Choice.Patch;
+        if(Held) {
+            ThawDebris(Held);
+            GripPatch=Choice.Patch;
+        }
         LiftConsumed=Held!=nullptr;
         if(Held) {
             if(Held==LaunchedDebris.Get()) LaunchedDebris.Reset();

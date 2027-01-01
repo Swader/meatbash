@@ -5,3 +5,5 @@ SkyPower = 1.65
 Exposure = -0.05
 ShopLight = 0.1
 DustMass = 75
+DebrisFrames = 3
+DebrisRest = 14

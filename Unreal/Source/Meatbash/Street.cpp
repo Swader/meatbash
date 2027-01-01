@@ -1392,7 +1392,7 @@ void FStreet::Step(APlayerController* PC,float Dt)
                     const V Ahead=P+Player.Facing*286.;
                     const auto Hit=Trace(P,Ahead,38.,Player.Body);
                     const auto* Found=Parts.Find(Hit.GetComponent());
-                    if(Held||(Found&&Found->Kind==FPart::Loose&&Hit.GetComponent()->GetMass()<1800.))
+                    if(Held||(Found&&Found->Kind==FPart::Loose&&Found->ContactMass<1800.))
                         I.Lift=true;
                     if(Held) Locked=true;
                     I.Move=Held?V::ZeroVector:Player.Facing*.61;
@@ -1574,6 +1574,7 @@ void FStreet::Present()
         RelaxTissue(Dt);
         LoadSteel(Dt);
         ReadReceivers();
+        SettleDebris(Dt);
         // Resolve the struck skin before placing the other animal's
         // wrist. Impact can advect the target by a whole pad in a step.
         const bool Follow=Counter.Turning()||(Player.DrivingStroke()&&Player.Receiver.Get()==Rival.Body);
@@ -4244,7 +4245,7 @@ FString StreetLens::GripOffer(const FStreet& Street,UPrimitiveComponent* Item)
     const V Forward=Dir(Street.View.Vector());
     const auto& Bounds=Item->Bounds;
     const double Front=((Bounds.Origin-Street.Player.Pos())|Forward)+(Bounds.BoxExtent|Forward.GetAbs());
-    return FString::Printf(TEXT("F    %s    %.1f KG%s"),PartLabel(Load),Item->GetMass(),
+    return FString::Printf(TEXT("F    %s    %.1f KG%s"),PartLabel(Load),Item->IsSimulatingPhysics()?Item->GetMass():Load.ContactMass,
         Front<-Street.Player.Radius()?TEXT("    /    BEHIND YOU"):TEXT(""));
 }
 
@@ -5167,7 +5168,7 @@ void AStreetHUD::DrawHUD()
     else if(S.Player.Trapped&&!S.Defeat)
         Label(W*.04,H*.06,!S.Player.ReadyToAct()||S.Player.Parry>0.f||S.Player.ChargeLimit()<=FCreature::LiftThreshold?
             TEXT("PINNED     /     HOLD E AND MOVE TO SQUEEZE THROUGH"):
-            TEXT("PINNED     /     CHARGE J TO LIFT     /     E + MOVE TO SQUEEZE THROUGH"),1.04f,Paper);
+            TEXT("PINNED     /     SHIFT TO BURST     /     CHARGE J TO LIFT     /     E + MOVE TO SQUEEZE THROUGH"),1.04f,Paper);
     else if(!S.Defeat&&!S.Won&&S.Stage==FStreet::Hunting&&S.Rival.Open()&&S.NoticeTime<=0&&!S.WatchingScout()) {
         const double Gap=V::Distance(S.Rival.Pos(),S.Player.Pos());
         const bool Close=Gap<S.Rival.Radius()+S.Player.Radius()+85.;

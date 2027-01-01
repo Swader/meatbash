@@ -16,6 +16,14 @@ Open the selected `Continuity` folder in **Builds** and run `Windows/Meatbash.ex
 
 Press **Escape → 1 · Invasion** to start small. Use **M** in the menu to tune physics. Hold **Space** through a running jump to deploy the membrane. Sidestep with **Left Shift**. Hold **K** just before impact to catch a wrist, then release **K** as your opponent swings toward a vehicle. Hold **F** to lift loose cover. Release **F** to throw it or press **K** to put it down.
 
+### Colossus playtest
+
+Open [Windows 2673](Builds/Continuity2673/Windows/Meatbash.exe) and press **Escape → 8 · Colossus** to start at 32 tonnes on a separate street. Drive a shoulder across the corner of a building. Look through the opening as the dust clears. Press **M** in the menu to change the starting mass, impact strength or debris settings. Tap **Left Shift** if rubble pins you.
+
+[Watch the 48-second run](Evidence/Windows2673/Titan.mp4) · [See the 100 kg strike](Evidence/Windows2648/Fines/Masonry.mp4) · [Read the collapse measurements](Evidence/Windows2673/PackageStress.log)
+
+This is a test build. The street averaged 35.25 fps. In the 132-frame collapse, the game thread averaged 44.80 ms against a target of 28 ms. At frame 360, 144 bodies were awake. The fall broke 26 spans in the measured interval, below the target of 29–35. Keep the saves for this build separate.
+
 ### Windows 2523 results
 
 [Windows 2523](Builds/Continuity2523/Windows/Meatbash.exe) is a private test. Use **Escape → M → Masonry → Mortar tension** to change how much tension a brick joint can carry. A [charged punch](Evidence/Living2514/ToeFilmMarker.mp4#t=1.2) turns the large connected section of an editor test wall. See [the loads and measurements](DESTRUCTION.md). The [packaged giant](Evidence/Windows2523/Titan.mp4#t=3.4) now hits the upper wall, but the [market escape](Evidence/Windows2523/FailedEscape.mp4#t=17) failed. One foreleg stretches across the rubble while the player tries to stand. The [shop entry](Evidence/Windows2523/Breach.mp4) also failed three collision checks. Keep [Windows 2430](Builds/Continuity2430/Windows/Meatbash.exe) for play.
@@ -53,7 +61,7 @@ Choose **4 · Market** to test a collapse. The two north supports start with con
 
 When the shop display is bolted down, aim at the support and strike with **J**. Use **F** to lift it after it comes loose. Cutting away the brick behind both rails also brings down a projecting sign.
 
-Hold **E** and move to squeeze through rubble. The turquoise arrow marks a gap the core can enter now. A route can still end under a low ceiling. If the prompt shows two directions, take the first to the bend and the second around it. **Turn** shows how far to turn the mouse before pressing the indicated keys. **Low grip** means the floor gives way or your feet are slipping. **Pushing hard** means you still have traction. Press **Shift** to ram loose material aside. Release **E** to stand when the shoulders are clear.
+Hold **E** and move to squeeze through rubble. The turquoise arrow marks a gap the core can enter now. A route can still end under a low ceiling. If the prompt shows two directions, take the first to the bend and the second around it. **Turn** shows how far to turn the mouse before pressing the indicated keys. **Low grip** means the floor gives way or your feet are slipping. **Pushing hard** means you still have traction. Tap **Left Shift** to ram loose material aside. When pinned, aim toward the gap first. The burst uses extra stamina to move the load. Release **E** to stand when the shoulders are clear.
 
 Keep moving to reach for food ahead. Stop to take a bite on either side. Hold **E** and charge **J** to strike low. Release **E** and hold **J** for an overhead lift if rubble still pins you. If a beam pins one shoulder, the charged arm can reach to that side when the path overhead is clear. Release **J** when the prompt turns green. Keep moving forward through the lift to push against the slab. **Overhead load** shows how far the surface moved. A heavy pile can still trap you.
 

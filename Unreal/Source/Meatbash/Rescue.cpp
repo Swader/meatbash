@@ -141,7 +141,7 @@ double FStreet::PointMass(const FBodyInstance& Body,V At,V Axis)
     return Mass/(1.+Mass*(Lever|(Lever/Moment)));
 }
 
-double FStreet::Heave(FCreature& G,V Direction)
+double FStreet::Heave(FCreature& G,V Direction,double EffortScale)
 {
     const V Root=G.Pos();
     const bool Ram=!Direction.IsZero();
@@ -159,7 +159,7 @@ double FStreet::Heave(FCreature& G,V Direction)
         At=Face.ImpactPoint;
         return true;
     };
-    constexpr double RamPace=3620.,AfterContact=3030.;
+    const double RamPace=3620.*EffortScale,AfterContact=3030.*EffortScale;
     FHitResult Front;
     UPrimitiveComponent* StruckMount=nullptr;
     bool Loaded=false;
@@ -359,7 +359,7 @@ double FStreet::Heave(FCreature& G,V Direction)
     // Leave the unused tangential share of the work in the shove.
     const double Distributed=Tune.Heave*(Loaded?
         FMath::Sqrt(FMath::Lerp(RamPace*RamPace,AfterContact*AfterContact,Closing*Closing)):Pace);
-    const double Speed=FMath::Min(1440.,Distributed*FMath::Sqrt(G.PhysicalMass()/Inertia));
+    const double Speed=FMath::Min(1440.*EffortScale,Distributed*FMath::Sqrt(G.PhysicalMass()/Inertia));
     V LiftImpulse=V::ZeroVector;
     const FLift* LiftSeat=&Loads[0];
     for(const auto& Load:Loads) {

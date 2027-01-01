@@ -1,5 +1,6 @@
 #include "Simulation.h"
 #include "StreetOutfits.h"
+#include "SupportAudit.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Kismet/GameplayStatics.h"
 #include "Engine/Texture2D.h"
@@ -460,6 +461,120 @@ Mat* FStreet::Surface(const FString& Name)
         Exteriors.Add_GetRef({M,Rough,Facade&&!Name.EndsWith(TEXT("_cold"))}).Moisten(Wet);
     }
     return M;
+}
+
+void FStreet::ThawDebris(UPrimitiveComponent* Body)
+{
+    if(!SettledPieces.Remove(Body)) return;
+    auto& Piece=Parts.FindChecked(Body);
+    Piece.QuietFrames=0;
+    Piece.QuietGravity=0.f;
+    Body->SetSimulatePhysics(true);
+    Body->SetUseCCD(true);
+    Body->SetNotifyRigidBodyCollision(true);
+    World->GetPhysicsScene()->UnRegisterForCollisionEvents(Body);
+    Body->WakeRigidBody();
+    for(auto& Stream:Bursts) Stream.Invalidate(Body->Bounds.GetBox());
+}
+
+void FStreet::SettleDebris(float Dt)
+{
+    // Close to a creature retain dynamic contact and the full reach
+    // of the heave. Farther away only quiet pieces with a stationary
+    // bearing may leave the active pile. Keep the original hull in place.
+    struct FReach {V Point; double RangeSq;};
+    TArray<FReach,TInlineAllocator<3>> Living;
+    for(auto* G:{&Player,&Rival,&Scout}) if(G->Body)
+        Living.Add({G->Pos(),FMath::Square(FMath::Max(G==&Player?PickupReach:0.,3.*G->FreeRadius()+42.))});
+    auto InReach=[&](const FBox& Bounds) {
+        for(const auto& G:Living) if(Bounds.ComputeSquaredDistanceToPoint(G.Point)<=G.RangeSq) return true;
+        return false;
+    };
+    TArray<UPrimitiveComponent*,TInlineAllocator<32>> Waking;
+    for(const auto& [Body,Seat]:SettledPieces) {
+        FTransform Base;
+        if(Seat.Hit||InReach(Body->Bounds.GetBox())||
+           !AttachmentFrame(Seat.Support.Get(),Seat.Instance,Base)||!Base.Equals(Seat.Base,.005))
+            Waking.Add(Body);
+    }
+    for(auto* Body:Waking) ThawDebris(Body);
+    // Count quiet frames after the solve so a launch always gets a step.
+    struct FCandidate {UPrimitiveComponent* Body; double Speed;};
+    TArray<FCandidate,TInlineAllocator<128>> Quiet;
+    int32 Active=0;
+    for(auto& [Body,Piece]:Parts) {
+        if(!Body->IsSimulatingPhysics()) continue;
+        const bool Awake=Body->IsAnyRigidBodyAwake();
+        // Other live bodies such as scraps of flesh share the budget,
+        // but only inert debris can be put to sleep here.
+        Active+=Awake;
+        if(Piece.Kind!=FPart::Loose&&Piece.Kind!=FPart::FallingSpan) continue;
+        const V Speed=Awake?Body->GetPhysicsLinearVelocity():V::ZeroVector;
+        const V Spin=Awake?Body->GetPhysicsAngularVelocityInRadians():V::ZeroVector;
+        // A broad slab can gain speed as its support gives way during
+        // a substep. Keep its continuous sweep through the entire fall.
+        // A held object can be launched before the next solve.
+        const bool Fast=Body==Held||Speed.Size()+.5*Piece.Size.Size()*Spin.Size()>=Tune.DebrisSpeed;
+        const bool Notify=Fast||Piece.Size.GetMax()>=Tune.DebrisSize;
+        if(Body->BodyInstance.bUseCCD!=Notify) Body->SetUseCCD(Notify);
+        if(Body->BodyInstance.bNotifyRigidBodyCollision!=Notify) {
+            Body->SetNotifyRigidBodyCollision(Notify);
+            if(Notify) World->GetPhysicsScene()->UnRegisterForCollisionEvents(Body);
+        }
+        // Angular motion counts at the edge, so a gently rotating can
+        // can settle while a long beam at the same spin keeps falling.
+        const double Motion=FMath::Max(Speed.Size(),Spin.Size()*.5*Piece.Size.Size());
+        if(Fast||Motion>2.5*Tune.DebrisRest||Body==LaunchedDebris.Get()||
+            BrickJoints.Contains(Body)||Piece.FabricCanopy()) {
+            Piece.QuietFrames=0;
+            Piece.QuietGravity=0.f;
+            continue;
+        }
+        // At the apex of a flight several frames can look stationary.
+        // Require enough time that free fall would have crossed the
+        // entire quiet velocity band, including in slow motion.
+        if(Piece.QuietFrames) Piece.QuietGravity+=Dt*Tune.Gravity;
+        if(Piece.QuietFrames<255) ++Piece.QuietFrames;
+        if(Piece.QuietFrames>=Tune.DebrisFrames&&Piece.QuietGravity>5.*Tune.DebrisRest)
+            Quiet.Add({Body,Motion});
+    }
+    if(Active>Tune.DebrisLimit) Quiet.Sort([](const FCandidate& A,const FCandidate& B){return A.Speed<B.Speed;});
+    // Damage for the completed solve is consumed at the next tick.
+    // Preserve the dynamic mass and inertia for all pending loads.
+    TSet<UPrimitiveComponent*> Loaded;
+    if(!Quiet.IsEmpty()) for(const auto& Hit:Contacts) Loaded.Add(Hit.Object);
+    for(const FCandidate& Entry:Quiet) {
+        if(Active<=Tune.DebrisLimit&&Entry.Speed>Tune.DebrisRest) continue;
+        auto* Body=Entry.Body;
+        const bool Awake=Body->IsAnyRigidBodyAwake();
+        if(Awake) {
+            Body->PutRigidBodyToSleep();
+            --Active;
+        }
+        const auto Box=Body->Bounds.GetBox();
+        if(InReach(Box)||Loaded.Contains(Body)) continue;
+        // A ray must find something already carrying this piece. Never
+        // anchor an unsupported slab, a driven prop or a swinging cable.
+        auto& Piece=Parts.FindChecked(Body);
+        // A sleeping frame can still spill a load or break under the
+        // next falling floor. Keep those receivers in the solver so
+        // the first impulse reaches ShiftStock and ProcessContacts.
+        if(Piece.Kind==FPart::FallingSpan||Piece.Finish==TEXT("rubber")||Piece.CanopyFitting()) continue;
+        if(const auto* Stock=Displays.Find(Body);Stock&&!Stock->Items.IsEmpty()) continue;
+        const V From=Body->GetCenterOfMass();
+        const auto Below=Trace(From,V(From.X,From.Y,Box.Min.Z-3.),0.f,Body);
+        auto* Floor=Below.GetComponent();
+        FTransform Base;
+        if(!Below.IsValidBlockingHit()||Below.ImpactNormal.Z<.45||
+           !AttachmentFrame(Floor,Below.Item,Base)||Floor->IsSimulatingPhysics()) continue;
+        // A fixed seat is a receiver, never a new striking body.
+        // The moving side reports any subsequent hard hit.
+        Body->SetNotifyRigidBodyCollision(false);
+        Body->SetUseCCD(false);
+        Body->SetSimulatePhysics(false);
+        SettledPieces.Add(Body,{Floor,Base,Below.Item});
+        for(auto& Stream:Bursts) Stream.Invalidate(Box);
+    }
 }
 
 void FStreet::Solid(UPrimitiveComponent* C,bool Sim,float Kg,ECollisionResponse CameraResponse)
