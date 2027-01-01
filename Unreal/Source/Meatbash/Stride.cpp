@@ -1870,7 +1870,9 @@ void FCreature::SlideHide(FStreet& Street,const FScan& D,const FTransform& Befor
     auto FibreSpan2=[&](int Id,int Other,double RestSquared) {
         // A deployed fold has the same available material during the
         // contact sweep as it did while spreading across the ribs.
-        const double Limit2=Dorsal(Id)?FStreet::FWeb::SpanLimit2(RestSquared):Stretch*Stretch*RestSquared+.000036;
+        // A raised shoulder still seats against a moving edge. The extra
+        // draw allowance belongs only to a hide carrying the sail.
+        const double Limit2=FStreet::FWeb::SkinSail&&Dorsal(Id)?FStreet::FWeb::SpanLimit2(RestSquared):Stretch*Stretch*RestSquared+.000036;
         const double Reach=SkinScale*(.079+FMath::Sqrt(Limit2));
         return FMath::Max(Reach*Reach,V::DistSquared(Unloaded[Id],Unloaded[Other]));
     };

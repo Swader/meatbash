@@ -5,7 +5,7 @@ param([string]$Build="$PSScriptRoot\..\Builds\Playtest\Windows",
       [int]$Observe=-1,
       [switch]$Corner,[switch]$Hatch,[switch]$Snack,[switch]$Latch,[switch]$Cable,[switch]$Leap,[switch]$Hang,[switch]$Flank,[switch]$Kick,[switch]$LimbSweep,[switch]$MawClimb,[switch]$StriderClimb,[switch]$Traverse,[switch]$Pendulum,[switch]$Crossing,[switch]$Circuit,
       [string]$TuningFile,
-      [ValidateSet("Write","Read","Profile","Stress","Trial","Menu","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Masonry","Sidewalk","Counter","Wreck","Titan","TitanProfile")]
+      [ValidateSet("Write","Read","Profile","Stress","Trial","Menu","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Glides","Masonry","Sidewalk","Counter","Wreck","Titan","TitanProfile")]
       [string[]]$Modes=@("Write","Read","Profile"),
       [string]$Evidence="$PSScriptRoot/../Evidence",
       [string]$LogDirectory="$PSScriptRoot/../Saved",
@@ -17,7 +17,7 @@ if ($TracePath -and ($Modes.Count -ne 1 -or $Modes[0] -notin 'Profile','Stress' 
 $logs=(New-Item -ItemType Directory -Force $LogDirectory).FullName
 $executable=(Resolve-Path "$Build\Meatbash.exe").Path
 foreach ($mode in $Modes) {
-    $record=$mode -in 'Controls','Film','Breach','Cover','Collapse','Flood','Surge','Arrival','Finale','Forms','Raid','Wings','Masonry','Sidewalk','Counter','Wreck','Titan'
+    $record=$mode -in 'Controls','Film','Breach','Cover','Collapse','Flood','Surge','Arrival','Finale','Forms','Raid','Wings','Glides','Masonry','Sidewalk','Counter','Wreck','Titan'
     $log=Join-Path $logs "Package$mode.log"
     $flags=@('-unattended','-RenderOffscreen','-windowed','-ResX=1440','-ResY=810','-nosplash','-NoScreenMessages',"-abslog=$log")
     if ($CrashDetails) {
@@ -100,7 +100,7 @@ foreach ($mode in $Modes) {
             node "$PSScriptRoot/CheckWrist.mjs" $log
             if ($LASTEXITCODE) {throw 'Wrist left its contact during the masonry replay'}
         }
-        if ($LimbSweep -or $Mode -in 'Controls','Surge','Wings') {
+        if ($LimbSweep -or $Mode -in 'Controls','Surge','Wings','Glides') {
             node "$PSScriptRoot/CheckClearance.mjs" $log
             if ($LASTEXITCODE) {throw 'The final packaged player mesh failed the clearance check.'}
             if ($Mode -eq 'Wings' -or $StriderClimb -or $MawClimb -or $Latch -or $Leap -or $Cable) {

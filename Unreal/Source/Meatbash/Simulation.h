@@ -1471,6 +1471,7 @@ struct FStreet
         int32 Longer=0;
         if(FParse::Value(FCommandLine::Get(),TEXT("ResidueReviewSeconds="),Longer)&&Longer>0) return Longer;
         if(ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit"))) return 60;
+        if(GlideDeck.IsSet()) return 12;
         if(FormsRun||(ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetCrossing")))) return 17;
         // Keep the pursuit through the second turn at street pace.
         if(RaidRun) return 28;
@@ -2346,6 +2347,7 @@ struct FStreet
     uint8 PendingLesson=0; // 1-based quarry index, zero when placed
     float LessonDelay=0.f;
     float StageTime=0,DepartureHour=0,DepartureRain=0;
+    TOptional<V> GlideDeck;
     bool SidewalkRun=false,MasonryRun=false,ArrivalRun=false,FinalRun=false,RaidRun=false,FormsRun=false,WingsRun=false;
     Skin* Observer=nullptr;
     V DepartureEye=V::ZeroVector,DepartureTarget=V::ZeroVector;

@@ -1,4 +1,4 @@
-param([ValidateSet("Controls","Film","Breach","Cover","Collapse","Flood","Surge","Arrival","Finale","Raid","Forms","Wings","Masonry","Sidewalk","Counter","Wreck","Titan","Contact")][string]$Mode,[string]$Log,[string]$Folder,
+param([ValidateSet("Controls","Film","Breach","Cover","Collapse","Flood","Surge","Arrival","Finale","Raid","Forms","Wings","Glides","Masonry","Sidewalk","Counter","Wreck","Titan","Contact")][string]$Mode,[string]$Log,[string]$Folder,
       [string]$Evidence="$PSScriptRoot/../Evidence",[switch]$CheckTrace,[int]$Observe=-1)
 $ErrorActionPreference="Stop"
 $circuit=$Mode -eq 'Controls' -and (Select-String -Path $Log -Quiet -SimpleMatch '-StreetCircuit')
@@ -17,6 +17,7 @@ $events=@{
     Arrival=@('Flock scatters after first strike','Opening hunt at','Hunt lesson rat')
     Finale=@('Core transfer 1\. Consumed','Launching 2847 successor seeds','Next arrival complete')
     Raid=@('Core transfer 2\. Consumed','Witness sent','Witness stole tissue','Witness recovered')
+    Glides=@(1..3 | ForEach-Object {"Roof glide $_ frame .*kg 100\.0 .*rise [2-9][0-9][0-9]\.\d vz -.*web 0*1\.000 sheet 1"})
     Wings=@('Shed 12.00 kg of living bait','Membrane [1-9]','Flight at .*height [1-9][0-9]+\.','Local deck failure')
     Forms=@('Membrane [1-9]','Vault released from [1-6] planted feet','Active mantle brute, \d+ vertices, 0 tendons, [1-4] load',
             'Active mantle maw, \d+ vertices, 6 tendons, [1-6] load',
@@ -30,7 +31,7 @@ $events=@{
     Collapse=@('Gravity released','Loss of bearing','Span fractured','Traffic signal disconnected',
                'Player squeezing under debris','Player mantle recovered full radius','Free stride [0-9.]+ cm','Market escape on foot')
 }
-$duration=if($circuit){60}elseif($crossing){17}elseif($Mode -in 'Controls','Film','Arrival','Cover','Breach'){12}elseif($Mode -eq 'Forms'){17}elseif($Mode -eq 'Raid'){28}elseif($Mode -eq 'Collapse'){32}elseif($Mode -in 'Masonry','Counter'){20}elseif($Mode -eq 'Titan'){48}else{9}
+$duration=if($circuit){60}elseif($crossing){17}elseif($Mode -in 'Controls','Film','Arrival','Cover','Breach','Glides'){12}elseif($Mode -eq 'Forms'){17}elseif($Mode -eq 'Raid'){28}elseif($Mode -eq 'Collapse'){32}elseif($Mode -in 'Masonry','Counter'){20}elseif($Mode -eq 'Titan'){48}else{9}
 if ($Mode -eq 'Cover') {
     node "$PSScriptRoot/CheckStride.mjs" --cover --check $Log
     if ($LASTEXITCODE) {throw 'Cover failed the paw volume or camera movement check. See the first reported frame above.'}

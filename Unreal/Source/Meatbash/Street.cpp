@@ -103,7 +103,8 @@ void AStreetPawn::BeginPlay()
     S.RaidRun=FParse::Param(FCommandLine::Get(),TEXT("StreetRaid"));
     S.SidewalkRun=FParse::Param(FCommandLine::Get(),TEXT("StreetSidewalk"));
     S.MasonryRun=FParse::Param(FCommandLine::Get(),TEXT("StreetMasonry"));
-    S.WingsRun=FParse::Param(FCommandLine::Get(),TEXT("StreetWings"));
+    const bool RoofGlides=FParse::Param(FCommandLine::Get(),TEXT("StreetGlides"));
+    S.WingsRun=RoofGlides||FParse::Param(FCommandLine::Get(),TEXT("StreetWings"));
     S.FormsRun=FParse::Param(FCommandLine::Get(),TEXT("StreetForms"));
     S.Review=S.TitanRun||S.WreckRun||S.CounterRun||S.SidewalkRun||S.MasonryRun||S.WingsRun||S.FormsRun||S.RaidRun||S.CoverRun||S.SurgeRun||S.ArrivalRun||S.FinalRun||S.FloodRun||S.Breach||S.Demolition||FParse::Param(FCommandLine::Get(),TEXT("StreetFilm"));
     S.Stress=FParse::Param(FCommandLine::Get(),TEXT("StreetStress"));
@@ -208,7 +209,26 @@ void AStreetPawn::BeginPlay()
     else if(S.Breach) Start=V(1740,195,95);
     // Leave room for the foot spread on the pavement beside the coach.
     else if(Barricade) Start=FStreet::BarricadeStart();
-    if(S.WingsRun) S.PlaySlot=5;
+    if(RoofGlides) {
+        // Pick a real furnished roof. Prefer a west street edge and an
+        // open deck over vents, stair enclosures or water tanks.
+        S.PlaySlot=1;
+        S.Player.Mass=100;
+        S.Hour=17.09f;
+        S.Rainfall=S.Wet=0;
+        double RoofCost=DBL_MAX;
+        for(const auto& Site:S.Sites) {
+            if(Site.Center.Size2D()>16000.) continue;
+            const bool WestEdge=FMath::IsNearlyZero(FMath::Fmod(Site.Center.X-1710.,double(CityBlockCm)));
+            const double Venue=Site.Center.Size2D()+100000.*FMath::Abs(Site.Roof.Num()-8)
+                +(WestEdge?0.:50000.)-25.*Site.Size.Z;
+            if(Venue>=RoofCost) continue;
+            RoofCost=Venue;
+            S.GlideDeck=Site.Center+Up*(Site.Size.Z+12.);
+        }
+        Start=*S.GlideDeck+V(427,440,S.Player.FreeRadius()+10.);
+        S.View=Rot(-9,197,0);
+    } else if(S.WingsRun) S.PlaySlot=5;
     if(S.PlaySlot==5) {S.Player.Mass=180;Start=V(-2340,0,131);}
     if(S.PlaySlot==7) {
         S.Player.Mass=S.Tune.TitanMass;
@@ -231,6 +251,7 @@ void AStreetPawn::BeginPlay()
     int WingForm=2;
     if(S.WingsRun) FParse::Value(FCommandLine::Get(),TEXT("StreetWingForm="),WingForm);
     S.Spawn(S.Player,Start,S.PlaySlot==5?FMath::Clamp(WingForm,0,2):0);
+    if(RoofGlides) S.Player.Facing=Dir(S.View.Vector());
     const bool Exposed=S.FinalRun||S.RaidRun;
     S.Rival.Mass=Exposed?15.f:120.f;
     // Use the hunt's far end of the block for the traversal lap so
@@ -369,7 +390,7 @@ void FStreet::FBreakageCost::Report() const
 
 FString FStreet::ReviewFolder() const
 {
-    return FPaths::ProjectSavedDir()/(ControlRun?TEXT("Controls"):TitanRun?TEXT("Titan"):WreckRun?TEXT("Wreck"):CounterRun?TEXT("Counter"):SidewalkRun?TEXT("Sidewalk"):MasonryRun?TEXT("Masonry"):WingsRun?TEXT("Wings"):FormsRun?TEXT("Forms"):SurgeRun?TEXT("Surge"):ArrivalRun?TEXT("Arrival"):FinalRun?TEXT("Finale"):RaidRun?TEXT("Raid"):FloodRun?TEXT("Flood"):Demolition?TEXT("Collapse"):Breach?TEXT("Breach"):CoverRun?TEXT("Cover"):Review?TEXT("Film"):TEXT("Preview"));
+    return FPaths::ProjectSavedDir()/(ControlRun?TEXT("Controls"):TitanRun?TEXT("Titan"):WreckRun?TEXT("Wreck"):CounterRun?TEXT("Counter"):SidewalkRun?TEXT("Sidewalk"):MasonryRun?TEXT("Masonry"):GlideDeck.IsSet()?TEXT("Glides"):WingsRun?TEXT("Wings"):FormsRun?TEXT("Forms"):SurgeRun?TEXT("Surge"):ArrivalRun?TEXT("Arrival"):FinalRun?TEXT("Finale"):RaidRun?TEXT("Raid"):FloodRun?TEXT("Flood"):Demolition?TEXT("Collapse"):Breach?TEXT("Breach"):CoverRun?TEXT("Cover"):Review?TEXT("Film"):TEXT("Preview"));
 }
 
 // A collision can be delivered at either side of the physics step.
@@ -1125,6 +1146,29 @@ void FStreet::Step(APlayerController* PC,float Dt)
         }
         if(Frame%12==0) UE_LOG(LogTemp,Display,TEXT("Masonry approach %.2f at %s, aim %s"),
             Time,*P.ToCompactString(),*View.Vector().ToCompactString());
+    } else if(GlideDeck.IsSet()) {
+        // Run across the roof, turn across the light, then go over the
+        // parapet. Press and hold jump on each leg. Only the review eye
+        // tracks the setting sun. The same mantle and air loads run in play.
+        const int PassId=Time<3.19f?0:Time<6.36f?1:2;
+        const double SincePress=Time-(PassId==0?.62:PassId==1?3.79:6.96);
+        const V TowardSun=-Sun->GetForwardVector();
+        const double CourseYaw=TowardSun.Rotation().Yaw+(PassId==1?85.:0.);
+        View.Yaw=FMath::FixedTurn(View.Yaw,CourseYaw,Dt*158.);
+        I.Jump=SincePress>=0.&&SincePress<Dt;
+        I.Glide=SincePress>=0.&&(PassId==2||SincePress<1.97);
+        const V ToMark=Flat(*GlideDeck+V(-235,PassId==0?233:-394,0)-P);
+        if(PassId==2) I.Move=Dir(View.Vector())*FMath::SmoothStep(-.38,.05,SincePress);
+        else I.Move=(ToMark/1060.).GetClampedToMaxSize(.39);
+        const double Rglide=Player.Radius();
+        const V AimWeb=P+Up*(.35*Rglide);
+        // Keep the lens over the coping while the body lands.
+        V FromWeb=AimWeb-TowardSun*(6.7*Rglide);
+        FromWeb.Z=FMath::Max(FromWeb.Z,FMath::Min(P.Z+Rglide,GlideDeck->Z+75.));
+        RouteEye=FRouteEye{FromWeb,(AimWeb-FromWeb).Rotation(),57.f};
+        UE_LOG(LogTemp,Display,TEXT("Roof glide %d frame %d kg %.1f deck %.1f rise %.1f vz %.1f jump %d web %.3f sheet %d facing %.2f light %.2f"),
+            PassId+1,Frame-48,Player.Mass,GlideDeck->Z,P.Z-GlideDeck->Z,Player.Body->GetPhysicsLinearVelocity().Z,
+            I.Jump,Web.Opening,int(Web.Sheet&&Web.Sheet->IsVisible()&&Web.SheetSkin),Player.Facing.Rotation().Yaw,TowardSun.Rotation().Yaw);
     } else if(WingsRun) {
         I.Decoy=Time>.21&&Time<=.21+Dt;
         I.Jump=Time>1.17&&Time<=1.17+Dt;
@@ -1135,7 +1179,9 @@ void FStreet::Step(APlayerController* PC,float Dt)
         I.Strike=Time>6.47&&Time<7.43;
         // Bank while there is still air across the web. Aim the
         // descent onto the deck instead of glancing off the next tower.
-        if(Time>2.07&&Time<6.73) {
+        // Bank before passing the stairwell. A foot landing first on
+        // its raised cap stops the drop short of the main deck.
+        if(Time>1.91&&Time<6.73) {
             // Optional recorded turn after the powered run ends. Only
             // rotate the view input, leaving momentum and all flight
             // responses to exactly the same code used by the player.

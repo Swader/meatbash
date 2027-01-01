@@ -2080,6 +2080,7 @@ void FStreet::DrawMembrane(const V* Nodes)
     TArray<FColor> CTag;
     TArray<FProcMeshTangent> CT;
     TArray<int32> CFaces;
+    TArray<int,TInlineAllocator<8*NJ>> Spines;
     for(int w=0;w<2;++w) for(int f=0;f<4;++f) {
         const int i=Cords[f];
         const double Base=f?.1:.19,Tip=f?.024:.05;
@@ -2090,6 +2091,7 @@ void FStreet::DrawMembrane(const V* Nodes)
             const V Along=(P[w*Bank+i*NJ+FMath::Min(j+1,NJ-1)]-P[w*Bank+i*NJ+FMath::Max(j-1,0)]).GetSafeNormal(1.e-6,Right);
             const V Lift=(N[k]-Along*(N[k]|Along)).GetSafeNormal(1.e-6,Up);
             const V Side=(Along^Lift).GetSafeNormal(1.e-6,G.Facing);
+            Spines.Add(k);
             // Taper from the body, flattened a little against the sheet.
             const double Radius=R*FMath::Lerp(Base,Tip,FMath::Pow(Reach,.8))*(.35+.65*Growth);
             for(int s=0;s<=Sides;++s) {
@@ -2109,6 +2111,24 @@ void FStreet::DrawMembrane(const V* Nodes)
             }
         }
     }
+    // A ridge can span a thin plate even when both its spine and
+    // outer surface are clear. Press from the solved sheet outwards.
+    const FBox RidgeBox(CP.GetData(),CP.Num());
+    VisitWebBodies(G,Held,RidgeBox.ShiftBy(Root).ExpandBy(.25),[&](UPrimitiveComponent*,int,FBodyInstance& Body) {
+        VisitContactHulls(Body,[&](const auto& Hull,const FTransform& Basis,const FBox& Bounds) {
+            const FBox Region=Bounds.ExpandBy(.25).TransformBy(Basis).ShiftBy(-Root);
+            if(!RidgeBox.Intersect(Region)) return;
+            for(int r=0;r<Spines.Num();++r) {
+                V* Ring=CP.GetData()+r*(Sides+1);
+                if(!Region.Intersect(FBox(Ring,Sides+1))) continue;
+                const V From=Basis.InverseTransformPosition(Root+P[Spines[r]]);
+                for(int s=0;s<=Sides;++s) {
+                    const V To=Basis.InverseTransformPosition(Root+Ring[s]);
+                    Ring[s]+=Basis.TransformVectorNoScale(WebContact(Hull,Bounds,From,To,.25));
+                }
+            }
+        });
+    });
     if(Init) Web.Sheet->CreateMeshSection(1,CP,CFaces,CN,CU0,CU1,{},{},CTag,CT,false);
     else Web.Sheet->UpdateMeshSection(1,CP,CN,CU0,CU1,{},{},CTag,CT);
     if(Web.SheetSkin) {

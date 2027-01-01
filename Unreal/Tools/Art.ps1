@@ -1,5 +1,5 @@
 param([string]$Art = "$PSScriptRoot\..\..\.git\references-mb\meatbash-bell-street\src\art", [string]$Engine = "$HOME\Epic Games\UE_5.9\Engine", [switch]$ImportOnly,
-      [ValidateSet("Materials","StreetStains","Blood","FracturedGlass","Residue")][string]$MaterialOnly)
+      [ValidateSet("Materials","StreetStains","Blood","FracturedGlass","Residue","Membrane")][string]$MaterialOnly)
 $ErrorActionPreference='Stop'
 # A full import spans multiple editor processes. Recheck between
 # commandlets in case a helper started outside the shared lease.

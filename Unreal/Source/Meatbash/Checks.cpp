@@ -35382,14 +35382,12 @@ void FStreet::Verify(bool Write)
         Player.Body->SetPhysicsLinearVelocity(-Up*830);
         FInputFrame OpenWings;
         OpenWings.Glide=true;
-        const int ClosedCount=Player.Hide->GetProcMeshSection(0)->ProcVertexBuffer.Num();
-        for(int i=0;i<17;i++) {Membrane(OpenWings,1.f/30,false);Animate(Player,1.f/30);}
         // The membrane is its own tissue: the hide keeps its shape and
         // the sheet carries the span on both sides.
         auto SheetSpan=[&](Skin* Surface,int Section,double& SpanL,double& SpanR) {
             SpanL=SpanR=0.;
             const auto* Mesh=Surface?Surface->GetProcMeshSection(Section):nullptr;
-            if(!Mesh) return 0;
+            if(!Mesh||!Surface->IsVisible()||!Mesh->bSectionVisible||Mesh->ProcIndexBuffer.Num()<3) return 0;
             for(const auto& Vertex:Mesh->ProcVertexBuffer) {
                 const V At=Surface->GetComponentTransform().TransformPosition(Vertex.Position)-Player.Pos();
                 const double Width=At|(Up^Player.Facing);
@@ -35397,12 +35395,19 @@ void FStreet::Verify(bool Write)
             }
             return Mesh->ProcVertexBuffer.Num();
         };
+        // The last published pose was a tucked roll. Allow one shoulder
+        // travel from the folded core but never the full wing span.
+        double FoldLeft,FoldRight;
+        const int ClosedCount=SheetSpan(Player.Hide,0,FoldLeft,FoldRight);
+        const double FoldedCoreWidth=FMath::Max(double(Player.Radius()),FMath::Max(FoldLeft,FoldRight));
+        for(int i=0;i<17;i++) {Membrane(OpenWings,1.f/30,false);Animate(Player,1.f/30);}
         double Port,Starboard,HidePort,HideStarboard;
         const int SkinCount=SheetSpan(Player.Hide,0,HidePort,HideStarboard);
         const int SheetCount=SheetSpan(Web.Sheet,0,Port,Starboard);
         UE_LOG(LogTemp,Display,TEXT("Flight membrane vertices %d, span %.2f and %.2f radii, hide %.2f and %.2f"),
             SheetCount,Port/Player.Radius(),Starboard/Player.Radius(),HidePort/Player.Radius(),HideStarboard/Player.Radius());
-        Require(Web.Area>2.&&Player.Hide->IsVisible()&&SkinCount==ClosedCount&&Web.Sheet&&Web.Sheet->IsVisible()&&
+        Require(Web.Area>2.&&ClosedCount>0&&SkinCount==ClosedCount&&SheetCount>0&&Web.SheetSkin&&
+            FMath::Max(HidePort,HideStarboard)<FMath::Min(1.61*Player.Radius(),FoldedCoreWidth+.49*Player.Radius())&&
             Port>Player.Radius()*1.61&&Starboard>Player.Radius()*1.61&&
             FMath::Max(HidePort,HideStarboard)<FMath::Min(Port,Starboard)-.3*Player.Radius()&&(!Web.Panels||!Web.Panels->IsVisible()),
             TEXT("Air braking unfolds a membrane of its own on both sides while the hide keeps its shape"));
@@ -36413,7 +36418,8 @@ void FStreet::Verify(bool Write)
             // then use consecutive world steps to exercise its sweep.
             TGuardValue<int> WingSteps(Frame,Frame);
             Animate(Player,1.f/30);
-            double Reach[2]{},Visible[2]{},Recovered[2]{};
+            double Reach[2]{},Visible[2]{},SailEdge[2]{},CordEdge[2]{},Recovered[2]{};
+            bool WingSectionsReady=true;
             for(int tick=0;tick<17;++tick) {
                 ++Frame;
                 Membrane(OpenWings,1.f/30,false);
@@ -36425,12 +36431,20 @@ void FStreet::Verify(bool Write)
                     Edge=FMath::Max(Edge,FMath::Abs(Side)/R);
                 };
                 for(const V& Node:Web.Point) Observe(Node,Reach);
-                // The rendered shoulder is the membrane sheet and the hide.
-                for(Skin* Drawn:{Player.Hide,Web.Sheet}) if(Drawn&&Drawn->IsVisible()) {
-                    const auto& Surface=Drawn->GetProcMeshSection(0)->ProcVertexBuffer;
-                    for(const auto& Vertex:Surface)
-                        Observe(Drawn->GetComponentTransform().TransformPosition(Vertex.Position)-Player.Pos(),Visible);
-                }
+                // The sheet must reach both plates on its own. The hide
+                // and raised cords must also stay inside their near faces.
+                auto ObserveSection=[&](Skin* Drawn,int Section,double* Peak) {
+                    const auto* Mesh=Drawn&&Drawn->IsVisible()?Drawn->GetProcMeshSection(Section):nullptr;
+                    if(!Mesh||!Mesh->bSectionVisible||Mesh->ProcIndexBuffer.Num()<3) {
+                        if(Web.Opening>.5f) WingSectionsReady=false;
+                        return;
+                    }
+                    for(const auto& Vertex:Mesh->ProcVertexBuffer)
+                        Observe(Drawn->GetComponentTransform().TransformPosition(Vertex.Position)-Player.Pos(),Peak);
+                };
+                ObserveSection(Web.Sheet,0,SailEdge);
+                ObserveSection(Web.Sheet,1,CordEdge);
+                ObserveSection(Player.Hide,0,Visible);
             }
             for(auto* Panel:Guards) Remove(Panel);
             for(int tick=0;tick<17;++tick) Membrane(OpenWings,1.f/30,false);
@@ -36441,9 +36455,11 @@ void FStreet::Verify(bool Write)
                 Edge=FMath::Max(Edge,FMath::Abs(Side)/R);
             }
             UE_LOG(LogTemp,Display,TEXT("Glide contact port %.3f %.3f clear %.3f starboard %.3f %.3f clear %.3f"),
-                Reach[0],Visible[0],Recovered[0],Reach[1],Visible[1],Recovered[1]);
+                Reach[0],SailEdge[0],Recovered[0],Reach[1],SailEdge[1],Recovered[1]);
+            UE_LOG(LogTemp,Display,TEXT("Glide contact hide %.3f %.3f cords %.3f %.3f ready %d"),
+                Visible[0],Visible[1],CordEdge[0],CordEdge[1],int(WingSectionsReady));
             for(int w=0;w<2;++w) {
-                Require(Reach[w]>1.35&&Reach[w]<1.461&&Visible[w]>1.2&&Visible[w]<1.461,
+                Require(WingSectionsReady&&Reach[w]>1.35&&Reach[w]<1.461&&SailEdge[w]>1.2&&SailEdge[w]<1.461&&Visible[w]<1.461&&CordEdge[w]<1.461,
                     TEXT("The loaded ribs and the rendered shoulder stay inside the forward plate"));
                 Require(Recovered[w]>1.63,TEXT("Removing the plate lets the loaded fingers spread again"));
             }
