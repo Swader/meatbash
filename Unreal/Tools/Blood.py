@@ -187,6 +187,9 @@ finish = shader([(shape, 'Shape'), (tag, 'Tag'), (color, 'Cure'), (crack, 'Crack
     float matte=lerp(.58,.82,Crack.x);
     float gloss=Body.z*smoothstep(.3,.7,depth)*(1.-smoothstep(.8,1.,dry));
     float rough=lerp(.05+.04*rim,lerp(matte,.38,gloss*.8),cure);
+    // Rinsed stains lie under the same film of water as the road around
+    // them; a matte crust there reads as a pale haze.
+    rough=lerp(.1,rough,smoothstep(.35,.9,saturate(frac(Tag.z)/.9)));
     // The meniscus when fresh. Flake tilt caught the sky as coloured
     // cells, so the crust shows its cracks through colour and roughness.
     float2 g=Shape.zw*.02*(1.-cure);
