@@ -35384,18 +35384,28 @@ void FStreet::Verify(bool Write)
         OpenWings.Glide=true;
         const int ClosedCount=Player.Hide->GetProcMeshSection(0)->ProcVertexBuffer.Num();
         for(int i=0;i<17;i++) {Membrane(OpenWings,1.f/30,false);Animate(Player,1.f/30);}
-        const auto& SpreadSkin=Player.Hide->GetProcMeshSection(0)->ProcVertexBuffer;
-        double Port=0.,Starboard=0.;
-        for(const auto& Vertex:SpreadSkin) {
-            const V At=Player.Hide->GetComponentTransform().TransformPosition(Vertex.Position)-Player.Pos();
-            const double Width=At|(Up^Player.Facing);
-            Port=FMath::Max(Port,-Width);Starboard=FMath::Max(Starboard,Width);
-        }
-        UE_LOG(LogTemp,Display,TEXT("Flight skin vertices %d, span %.2f and %.2f radii"),
-            SpreadSkin.Num(),Port/Player.Radius(),Starboard/Player.Radius());
-        Require(Web.Area>2.&&Player.Hide->IsVisible()&&SpreadSkin.Num()==ClosedCount&&
-            Port>Player.Radius()*1.61&&Starboard>Player.Radius()*1.61&&(!Web.Panels||!Web.Panels->IsVisible()),
-            TEXT("Air braking unfolds both sides of the original skin with no additional panels"));
+        // The membrane is its own tissue: the hide keeps its shape and
+        // the sheet carries the span on both sides.
+        auto SheetSpan=[&](Skin* Surface,int Section,double& SpanL,double& SpanR) {
+            SpanL=SpanR=0.;
+            const auto* Mesh=Surface?Surface->GetProcMeshSection(Section):nullptr;
+            if(!Mesh) return 0;
+            for(const auto& Vertex:Mesh->ProcVertexBuffer) {
+                const V At=Surface->GetComponentTransform().TransformPosition(Vertex.Position)-Player.Pos();
+                const double Width=At|(Up^Player.Facing);
+                SpanL=FMath::Max(SpanL,-Width);SpanR=FMath::Max(SpanR,Width);
+            }
+            return Mesh->ProcVertexBuffer.Num();
+        };
+        double Port,Starboard,HidePort,HideStarboard;
+        const int SkinCount=SheetSpan(Player.Hide,0,HidePort,HideStarboard);
+        const int SheetCount=SheetSpan(Web.Sheet,0,Port,Starboard);
+        UE_LOG(LogTemp,Display,TEXT("Flight membrane vertices %d, span %.2f and %.2f radii, hide %.2f and %.2f"),
+            SheetCount,Port/Player.Radius(),Starboard/Player.Radius(),HidePort/Player.Radius(),HideStarboard/Player.Radius());
+        Require(Web.Area>2.&&Player.Hide->IsVisible()&&SkinCount==ClosedCount&&Web.Sheet&&Web.Sheet->IsVisible()&&
+            Port>Player.Radius()*1.61&&Starboard>Player.Radius()*1.61&&
+            FMath::Max(HidePort,HideStarboard)<FMath::Min(Port,Starboard)-.3*Player.Radius()&&(!Web.Panels||!Web.Panels->IsVisible()),
+            TEXT("Air braking unfolds a membrane of its own on both sides while the hide keeps its shape"));
         const int Mid=FWeb::Steps/2;
         const double Arch=Web.Point[Mid].Z-.5*(Web.Point[0].Z+Web.Point[FWeb::Steps-1].Z);
         Require(Arch>Player.Radius()*.35,TEXT("The leading edge bows under load instead of spanning a straight chord"));
@@ -36415,9 +36425,12 @@ void FStreet::Verify(bool Write)
                     Edge=FMath::Max(Edge,FMath::Abs(Side)/R);
                 };
                 for(const V& Node:Web.Point) Observe(Node,Reach);
-                const auto& Surface=Player.Hide->GetProcMeshSection(0)->ProcVertexBuffer;
-                for(const auto& Vertex:Surface)
-                    Observe(Player.Hide->GetComponentTransform().TransformPosition(Vertex.Position)-Player.Pos(),Visible);
+                // The rendered shoulder is the membrane sheet and the hide.
+                for(Skin* Drawn:{Player.Hide,Web.Sheet}) if(Drawn&&Drawn->IsVisible()) {
+                    const auto& Surface=Drawn->GetProcMeshSection(0)->ProcVertexBuffer;
+                    for(const auto& Vertex:Surface)
+                        Observe(Drawn->GetComponentTransform().TransformPosition(Vertex.Position)-Player.Pos(),Visible);
+                }
             }
             for(auto* Panel:Guards) Remove(Panel);
             for(int tick=0;tick<17;++tick) Membrane(OpenWings,1.f/30,false);

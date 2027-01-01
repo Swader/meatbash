@@ -83,7 +83,7 @@ if (!$MaterialOnly -and (Test-Path Tools/Materials.py)) {
     if ($LASTEXITCODE) {throw 'Could not import Nanite street detail'}
 }
 if (Test-Path Tools/Materials.py) {
-    $materials=if ($MaterialOnly) { $MaterialOnly } else { 'Materials','StreetStains','Blood','FracturedGlass','Residue' }
+    $materials=if ($MaterialOnly) { $MaterialOnly } else { 'Materials','StreetStains','Blood','FracturedGlass','Residue','Membrane' }
     foreach ($material in $materials) {
         $log="$PWD\Saved\$material-import.log"
         Wait-ForMeatbashExit

@@ -25,6 +25,7 @@
 #include "Misc/FileHelper.h"
 #include "LocalVertexFactory.h"
 #include "PSOPrecache.h"
+#include "MaterialShared.h"
 #include "PhysicsEngine/PhysicsSettings.h"
 
 AStreetMode::AStreetMode()
@@ -143,6 +144,16 @@ void AStreetPawn::BeginPlay()
     // when the renderer has disabled component PSO precaching. The
     // intact shop panes use their own facade shader until impact.
     auto* SplitPane=S.Asset<UMaterialInterface>(TEXT("/Game/Street/FracturedGlass"));
+    // The glide membrane opens in the air. Load it with the city so its
+    // shaders are ready before the first jump (Tools/Membrane.py).
+    auto* WebSkin=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Street/Membrane"));
+    if(WebSkin) Assets.AddUnique(WebSkin);
+#if WITH_EDITOR
+    // Editor runs compile shaders on demand. Finish this one now so the
+    // first glide does not open with the placeholder checkerboard.
+    if(WebSkin) if(FMaterialResource* Resource=WebSkin->GetMaterialResource(GMaxRHIShaderPlatform))
+        Resource->FinishCompilation();
+#endif
     FGraphEventArray SurfacePasses;
     if(IsComponentPSOPrecachingEnabled()) {
         const FVertexFactoryType* Factory=&FLocalVertexFactory::StaticType;
@@ -165,6 +176,7 @@ void AStreetPawn::BeginPlay()
         for(const TCHAR* Name:{TEXT("Facade"),TEXT("ClayCore"),TEXT("Flesh"),TEXT("StreetCanvas"),TEXT("StreetWear")})
             Prepare(S.Asset<UMaterialInterface>(FString(TEXT("/Game/Street/"))+Name),true);
         Prepare(SplitPane,true);
+        if(WebSkin) Prepare(WebSkin,true);
     }
     // A breach requests these meshes and the spray material in the
     // same physics step. Resolve them while loading the city, before
@@ -215,7 +227,10 @@ void AStreetPawn::BeginPlay()
         S.Hour=14.6f;S.Rainfall=0;S.Wet=0;S.Player.Mass=100;
         FParse::Value(FCommandLine::Get(),TEXT("ResidueMass="),S.Player.Mass);
     }
-    S.Spawn(S.Player,Start,S.PlaySlot==5?2:0);
+    // Test-only: review the membrane on another form.
+    int WingForm=2;
+    if(S.WingsRun) FParse::Value(FCommandLine::Get(),TEXT("StreetWingForm="),WingForm);
+    S.Spawn(S.Player,Start,S.PlaySlot==5?FMath::Clamp(WingForm,0,2):0);
     const bool Exposed=S.FinalRun||S.RaidRun;
     S.Rival.Mass=Exposed?15.f:120.f;
     // Use the hunt's far end of the block for the traversal lap so
@@ -1134,6 +1149,17 @@ void FStreet::Step(APlayerController* PC,float Dt)
         if(Time>=6.73) View.Pitch=FMath::FInterpConstantTo(View.Pitch,Time<7.58?-52.:-8.,Dt,57.);
         if(Frame%12==0) UE_LOG(LogTemp,Display,TEXT("Flight at %.2f seconds, height %.1f m, airspeed %.1f m/s at %s"),
             Time,P.Z*.01,Player.Body->GetPhysicsLinearVelocity().Size()*.01,*P.ToCompactString());
+        // Test-only review eyes for the membrane: beside the body and
+        // below it against the sky. The default keeps the play camera.
+        FString Eye;
+        if(FParse::Value(FCommandLine::Get(),TEXT("StreetWingEye="),Eye)) {
+            const double WingR=Player.Radius();
+            const V Side=Up^Player.Facing;
+            const V From=Eye==TEXT("below")?P-Up*(5.2*WingR)-Player.Facing*(2.6*WingR)+Side*(.6*WingR):
+                Eye==TEXT("close")?P+Side*(3.4*WingR)+Up*(1.9*WingR)-Player.Facing*(2.2*WingR):
+                P+Side*(6.5*WingR)+Up*(.9*WingR)-Player.Facing*(1.2*WingR);
+            RouteEye=FRouteEye{From,(P+Up*(.3*WingR)-From).Rotation(),Eye==TEXT("close")?48.f:55.f};
+        }
     } else if(FormsRun) {
         if(Time>.62&&Time<3.24) I.Move=Player.Facing*.59;
         if(Time>4.33&&Time<7.47) I.Move=Player.Facing*.72;
