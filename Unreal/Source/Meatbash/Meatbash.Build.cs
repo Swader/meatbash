@@ -8,7 +8,7 @@ public class Meatbash : ModuleRules
             RuntimeDependencies.Add("$(ProjectDir)/Tuning/" + file, StagedFileType.NonUFS);
         RuntimeDependencies.Add("$(ProjectDir)/Content/Street/StormDepth.bin", StagedFileType.UFS);
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
-        PrivateDependencyModuleNames.Add("ChaosCore");
+        PrivateDependencyModuleNames.AddRange(new[] { "ChaosCore", "SlateCore" });
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "InputCore", "PhysicsCore", "Chaos", "ProceduralMeshComponent", "RenderCore", "RHI", "AudioMixer", "AudioMixerCore", "NonRealtimeAudioRenderer", "SignalProcessing" });
     }
 }

@@ -9534,6 +9534,10 @@ void FStreet::Splatter(V P,V Velocity,double SourceSpan)
         M->SetCollisionProfileName(TEXT("PhysicsActor")); M->SetCollisionResponseToAllChannels(ECR_Ignore);
         M->SetCollisionResponseToChannel(ECC_WorldDynamic,ECR_Block);
         M->SetSimulatePhysics(true);
+        // Up to 30 raster drops fly through the shadow maps of every lamp
+        // at once and overflowed the virtual shadow marking queue on each
+        // wound. A drop of a few centimetres casts no visible shadow.
+        M->SetCastShadow(false);
         M->RegisterComponentWithWorld(World,FractureBatch);
         M->SetPhysicsLinearVelocity(D);
         Spray.Emplace(M,Random.FRandRange(.32,.93));

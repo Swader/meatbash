@@ -206,3 +206,6 @@ STREET_SETTING("Growth", PanelMass, 4000, 1000, 32000, 250, "Broad strike  kg", 
 STREET_SETTING("Growth", PanelSeam, 7.5, 3, 60, 0.5, "Broken mortar band  cm", "Width of the crushed strip around each window bay. Wider joints absorb more of a heavy blow.")
 STREET_SETTING("Growth", PanelGrip, 0.62, 0, 1, 0.02, "Shoulder overlap", "Spread a heavy contact towards the centre of each bay. Lower values spin the outer panels more.")
 STREET_SETTING("Growth", TitanMass, 32000, 1000, 64000, 1000, "Colossus start  kg", "Starting mass for a fresh Colossus street. Restart that street to use a new mass.")
+
+STREET_SETTING("Display", RenderScale, 0, 0, 100, 1, "3D resolution  %", "Rendered width and height before temporal upscaling to the display. 0 picks from the display size. 100 renders every display pixel and costs the most.")
+STREET_SETTING("Display", Sharpen, 0, 0, 2, 0.05, "Sharpening", "Edge contrast added after upscaling. Too much outlines fine texture.")
