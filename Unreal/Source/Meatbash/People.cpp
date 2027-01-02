@@ -1740,6 +1740,7 @@ void FStreet::Injure(FPedestrian& H,V Force,TOptional<V> Contact,EKick Delivery)
         }
     }
     if(!H.Down) {
+        CrowdVoice(H,ECrowdVoice::Pain,1.2f);
         Ragdoll(H,Kick);
         Incident(Hit,false);
     } else {
@@ -1991,7 +1992,9 @@ void FStreet::People(float Dt)
             H.Bind.Init(FTransform::Identity,10);
             H.Plants[0]=H.Plants[1]=H.Last-Up*88;
         }
+        SeedCrowd();
     }
+    CrowdStep(Dt);
     FShoulderReplies Replies;
     TArray<TUniqueFunction<void()>,TInlineAllocator<2>> Reaching;
     for(auto& H:Crowd) {
@@ -2102,7 +2105,10 @@ void FStreet::People(float Dt)
             H.Alarm=FMath::Max(H.Alarm,.01f);
         }
         Evade(H,P,Watching,Dt,Flooded);
-        V Wish=H.Alarm&&!H.Route.IsNearlyZero()?H.Route:H.Heading;
+        // The temperament can hold a person in place, turn them toward
+        // the animal or send them at it. Water and collapse still win.
+        const FCrowdOrders Orders=Think(H,PedestrianId,P,SeesHunter,AtCollapse||Flooded,Dt);
+        V Wish=Orders.Steer?Orders.Wish:H.Alarm&&!H.Route.IsNearlyZero()?H.Route:H.Heading;
         float WishWidth=29.f;
         const auto Wall=WalkClearance(H,P,P+Wish*106.,WishWidth);
         if(Wall.bBlockingHit) {
@@ -2147,6 +2153,7 @@ void FStreet::People(float Dt)
         const double PreviousSpeed=H.Speed;
         float TargetSpeed=Watching||H.Hiding?0:H.Alarm?FMath::SmoothStep(.41f,1.f,H.Alarm)*(421+(&H-Crowd.GetData())%5*21):103;
         if(H.Alarm) TargetSpeed*=Tune.FleeSpeed;
+        if(Orders.Steer) TargetSpeed=Orders.Speed;
         TargetSpeed*=FMath::Clamp(.58+.42*(Wish|H.Heading),.11,1.);
         // Rebound supplies the impact, even in flight. Braking is a
         // separate action by the loaded leg on the recovery step.
@@ -2400,7 +2407,7 @@ void FStreet::People(float Dt)
         double Dist=V::Dist(P,Camera);
         if(Dist>5100) {H.Model->SetVisibility(false);H.HasPose=false;continue;}
         H.Model->SetVisibility(true);
-        const bool TurnBack=Speed<22.&&(Watching||H.Hiding||(H.Alarm>0&&H.Alarm<.41));
+        const bool TurnBack=Speed<22.&&(Watching||H.Hiding||Orders.Face||(H.Alarm>0&&H.Alarm<.41));
         // Look back over a shoulder. The feet only open partway to
         // the threat, ready to push in the escape direction. The spine
         // and neck complete the look without reversing the entire gait.
@@ -2523,7 +2530,7 @@ void FStreet::People(float Dt)
         // different actions. Reserve the full brace for nearby danger.
         const double Proximity=1.-FMath::SmoothStep(216.,1140.,Away.Size2D());
         const double Reflex=.5+.5*FMath::Sin(2.396*PedestrianId-.97);
-        const double Guarding=H.Hiding?.62+.30*Reflex:
+        const double Guarding=Orders.Cower>=0.f?Orders.Cower:H.Hiding?.62+.30*Reflex:
             Startle*(.24+.38*Reflex+.37*Proximity);
         H.Cower=FMath::Lerp(H.Cower,Guarding*Settle,1.-FMath::Exp(-(7.+4.*Reflex)*Dt));
         const double SinceHit=.491-H.Stumble;
@@ -2596,6 +2603,7 @@ void FStreet::People(float Dt)
         const double Sink=.007*(1.-Dash)+Compression;
         const double ExtraCrouch=FMath::Max(0.,Sink*(1.-LaunchLoad)+StartDrive*FMath::Min(0.,Shift.Z));
         Shift.Z-=ExtraCrouch;
+        Shift+=CrowdShift(H,Time);
         Shift.Y=.054*FMath::Tanh(Shift.Y/.054)-.043*H.StruckSide*Buckle;
         const double Braking=FMath::Clamp(-Acceleration,.0,1.);
         const double YieldSide=Supported?Duck*(1.-Run):0.;
@@ -3298,7 +3306,7 @@ void FStreet::People(float Dt)
                     -LiftSpeed,YieldCm,Give*PedestrianHeight,FMath::RadiansToDegrees(LandingRoll));
         }
         const double Pitch=Angles.Y+.117*LaunchLoad*FMath::SmoothStep(.38,.75,LaunchPhase)
-            +.082*Acceleration*Effort+.21*H.Cower+.39*Buckle+.104*PushOff+LandingPitch;
+            +.082*Acceleration*Effort+.21*H.Cower+.39*Buckle+.104*PushOff+LandingPitch+CrowdPitch(H);
         // Roll away at contact. Recover over the catching foot a beat
         // later. A hit from behind pitches the chest forward instead.
         const double YieldRoll=.24*Duck;
@@ -3417,6 +3425,7 @@ void FStreet::People(float Dt)
             const double Side=b?1.:-1.;
             const double FootTurn=FMath::FindDeltaAngleDegrees(Facing.Yaw,H.FootYaw[b]);
             V Pole(1.,Side*(.09+.13*H.Cower+.045*PivotStep)+Guide[b].Y+.42*H.Bank+Side*.26*FMath::Abs(H.Bank),0.);
+            CrowdLeg(H,b,FrameOf,Targets[b]);
             H.FitLeg(b,Targets[b],Shift+HipShift[b],Pole.RotateAngleAxis(.54*FootTurn,Up));
         }
         // Reserve the ordinary skin slot before any delay. Keep only the
@@ -3457,6 +3466,7 @@ void FStreet::People(float Dt)
                 return FMath::Lerp(FMath::Lerp(Swing,Brace,Guard),Out,Catch).GetSafeNormal(1.e-6,-Up);
             };
             V Lift=Direction(2,V(.42,Side*.56,-.63)),Reach=Direction(3,V(.87,Side*.23,.21));
+            CrowdArm(H,b,FrameOf,Humerus,Lift,Reach);
             // Withdraw the near elbow and tuck the hand forward as
             // the shoulder rolls away. Preserve the opposite arm swing.
             const double Withdraw=FMath::Max(0.,Side*Duck);

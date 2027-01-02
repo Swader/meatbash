@@ -54350,6 +54350,7 @@ void FStreet::Verify(bool Write)
                 TEXT("Live wind direction carries the gust, steady air holds course, and calm cancels both"));
         }
         Require(CheckAir(),TEXT("Air noise carries across frame boundaries and shifts pitch with relative motion"));
+        Require(CheckCrowd(),TEXT("Crowd temperaments follow the tuned shares at every size and the gibberish voices synthesise"));
         {
             FCoachwork GlassCab;
             using Cue=FCoachwork::EPaneSound;
