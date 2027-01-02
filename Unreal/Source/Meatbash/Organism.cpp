@@ -11032,11 +11032,20 @@ void FStreet::Hurt(FCreature& G,float Amount,V Push,TOptional<V> At,bool Solved)
         G.Energy-=12;Amount*=.37f;Push*=.39;
     }
     const float PreviousStun=G.Stun;
-    G.Capture=0;G.Feed=0; G.Charge=0; G.Swing=0; G.Stun=.33f;
+    // A small wound can open without arresting a moving body. Keep
+    // the same interval between wounds, including during a charge.
+    const bool StopsBody=!Solved||Amount>=Tune.SeverKg||
+        Push.Size()>=FCreature::CoreStopSpeed(G.Plants.IsEmpty());
+    if(StopsBody) {
+        G.Capture=0;G.Feed=0; G.Charge=0; G.Swing=0;
+        G.BluntDrive=V::ZeroVector;
+    }
+    // A flinch pauses charging without discarding the work already
+    // stored. A solved partial cut shortens this beat below.
+    G.Stun=.33f;
     G.Load=FMath::Max(G.Load,float(FMath::Min(.88,Push.Size()*.00058)));
     if(Review||ControlRun) UE_LOG(LogTemp,Display,TEXT("Wound %.3f push %s solved %d load %.1f"),Time,*Push.ToCompactString(),Solved,Amount);
     const V Change=Push*.49;
-    G.BluntDrive=V::ZeroVector;
     if(!Solved) G.LoadImpact(Change);
     if(&G==&Rival&&Stake.Graft>0&&(Amount>=20||G.Mass-Amount<=Stake.Graft+8||
         (At.IsSet()&&Graft&&V::Dist(At.GetValue(),Graft->GetComponentLocation())<G.Radius()*.59)))

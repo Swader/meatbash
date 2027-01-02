@@ -178,7 +178,7 @@ void FStreet::CrowdStep(float Dt)
     if(!Tune.CrowdBrains||Dt<=0.f||!Player.Body) return;
     // Soldiers are sent once the monster outgrows the police. They come
     // from people already out of sight, so no one vanishes on camera.
-    if(SizeOf(Player.Mass)>=3&&B.Reinforced<int(Tune.Soldiers)&&Time>=B.NextSoldier&&Time>2.5f) {
+    if(SizeOf(Player.Mass)>=4&&B.Reinforced<int(Tune.Soldiers)&&Time>=B.NextSoldier&&Time>2.5f) {
         B.NextSoldier=Time+1.7f;
         const V Hunter=Player.Pos();
         int Pick=INDEX_NONE;
@@ -552,18 +552,25 @@ FCrowdOrders FStreet::Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Force
                 ++B.Blows;
                 // Leg or arm reach from the hip or shoulder, beyond the surface.
                 const double Reach=M.Move==ECrowdMove::Kick||M.Move==ECrowdMove::Stamp?125.:M.Move==ECrowdMove::Baton?140.:110.;
-                if(Range-R<=Reach) {
+                const bool Foot=M.Move==ECrowdMove::Kick||M.Move==ECrowdMove::Stamp;
+                const V Joint=P+Up*(Foot?0.:48.);
+                // The hip or shoulder must actually reach the body.
+                // A window or a parked car takes the blow first.
+                const V End=Joint+(M.Target-Joint).GetClampedToMaxSize(Reach);
+                const auto Hit=Trace(Joint,End,5.f,H.Body);
+                if(Hit.bBlockingHit&&(Hit.GetComponent()==G->Body||Hit.GetComponent()==G->Hide)) {
                     ++B.Hits;
                     const V Along=M.Move==ECrowdMove::Stamp?-Up:(Toward+Up*(M.Move==ECrowdMove::Kick?.45:.1)).GetSafeNormal();
-                    const double Light=FMath::Min(1.,20./FMath::Max(1.f,G->Mass));
+                    const double Light=FMath::Min(1.,20./FMath::Max(1.f,G->PhysicalMass()));
                     const double Shove=M.Move==ECrowdMove::Kick?290.:M.Move==ECrowdMove::Stamp?180.:M.Move==ECrowdMove::Baton?160.:120.;
-                    if(G->Body->IsSimulatingPhysics()) G->Body->AddImpulse(Along*Shove*Light,NAME_None,true);
-                    const V At=T-Toward*R*.9+Up*(M.Move==ECrowdMove::Stamp?R*.8:0.);
+                    const V Change=Along*Shove*Light;
+                    if(G->Body->IsSimulatingPhysics()) G->Body->AddImpulse(Change,NAME_None,true);
+                    const V At=Hit.ImpactPoint;
                     Sound(Roll(Id,uint32(Time*10.f))<.5f?TEXT("slap1"):TEXT("slap2"),At,M.Move==ECrowdMove::Kick||M.Move==ECrowdMove::Baton?.75f:.55f);
                     // Only the first blow in a beat can open the flesh.
                     if(Time-B.LastHumanWound>.75f&&Tune.HumanStrike>0.f) {
                         B.LastHumanWound=Time;
-                        Hurt(*G,Tune.HumanStrike*(M.Move==ECrowdMove::Stamp?1.4f:M.Move==ECrowdMove::Baton?1.6f:1.f),Along*260.,At);
+                        Hurt(*G,Tune.HumanStrike*(M.Move==ECrowdMove::Stamp?1.4f:M.Move==ECrowdMove::Baton?1.6f:1.f),Change,At,true);
                     }
                     if(Review) UE_LOG(LogTemp,Display,TEXT("Crowd blow %.2f id %d %s lands on %.0f kg at range %.0f"),
                         Time,Id,M.Move==ECrowdMove::Kick?TEXT("kick"):M.Move==ECrowdMove::Stamp?TEXT("stamp"):M.Move==ECrowdMove::Baton?TEXT("baton"):TEXT("punch"),G->Mass,Range);
@@ -652,13 +659,18 @@ FCrowdOrders FStreet::Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Force
                 Wave->QueueAudio(reinterpret_cast<const uint8*>(Pcm->GetData()),Pcm->Num()*sizeof(int16));
                 UGameplayStatics::PlaySoundAtLocation(World,Wave,Muzzle,Soldier?1.f:.85f,1.f,0.f,Acoustics());
             }
-            const bool Struck=Hit.bBlockingHit&&(Hit.GetComponent()==G->Body||Hit.GetComponent()==G->Hide||
-                V::Dist(Hit.ImpactPoint,T)<R*1.15);
+            const bool Struck=Hit.bBlockingHit&&(Hit.GetComponent()==G->Body||Hit.GetComponent()==G->Hide);
             if(Struck) {
                 ++B.Hits;
                 // A bullet goes in: a small, bleeding hole and little push.
                 Splatter(Hit.ImpactPoint,Ray*420.);
-                if(Tune.Gunshot>0.f) Hurt(*G,Tune.Gunshot*(Soldier?1.25f:1.f),Ray*90.,Hit.ImpactPoint);
+                if(Tune.Gunshot>0.f) {
+                    const float Load=Soldier?1.25f:1.f;
+                    // Tuning is in kg m/s. Chaos uses kg cm/s.
+                    const V Change=Ray*(100.*Tune.ShotMomentum*Load/FMath::Max(1.f,G->PhysicalMass()));
+                    if(G->Body->IsSimulatingPhysics()) G->Body->AddImpulse(Change,NAME_None,true);
+                    Hurt(*G,Tune.Gunshot*Load,Change,Hit.ImpactPoint,true);
+                }
             } else if(Hit.bBlockingHit) Sound(TEXT("metal2"),Hit.ImpactPoint,.35f);
             if(Review) UE_LOG(LogTemp,Display,TEXT("Crowd shot %.2f id %d %s %s at range %.0f"),
                 Time,Id,RoleName(M.Role),Struck?TEXT("hits"):TEXT("misses"),Range);
