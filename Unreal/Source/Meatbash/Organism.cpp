@@ -2959,9 +2959,10 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
         G.Rest.SetNumUninitialized(Scan.P.Num());
         G.Pigment.SetNumUninitialized(Scan.P.Num());
         G.ScarCount=G.Wounds.Num();
+        G.ExposedFascia.Reset();
         for(int i=0;i<G.Rest.Num();i++) {
             V P=Scan.P[i];
-            double Depth=0,Lip=0,Bruise=0;
+            double Depth=0,Lip=0,Bruise=0,FreshLip=0.,BarbLip=0.;
             double DrawDepth=0.,DrawLip=0.,DrawWidth=1.;
             for(const auto& W:G.Wounds) {
                 const V D=(P-W.Site)/double(W.Width);
@@ -2971,6 +2972,12 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                 const double Dist=V(D.X,D.Y,D.Z*FCreature::FWound::Aspect).Size()+Noise;
                 const double BedWeight=1.-FMath::SmoothStep(.25,FCreature::FWound::Rim,Dist);
                 const double RimWeight=1.-FMath::SmoothStep(.01,.155,FMath::Abs(Dist-.53));
+                // Pull the sheath back across the bruised skin.
+                if(W.Barbed) {
+                    const double Band=FMath::SmoothStep(.30,.48,Dist)*(1.-FMath::SmoothStep(.79,1.04,Dist));
+                    BarbLip=FMath::Max(BarbLip,Band);
+                    if(&W==&G.Wounds.Last()) FreshLip=Band;
+                }
                 Depth=FMath::Max(Depth,BedWeight);
                 Lip=FMath::Max(Lip,RimWeight);
                 Bruise=FMath::Max(Bruise,1-FMath::SmoothStep(.45,.86,Dist));
@@ -2987,6 +2994,16 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
                 P=FMath::Lerp(P,BedCentre,DrawDepth*FCreature::FWound::Depth);
             }
             P+=Scan.N[i]*DrawLip*.095;
+            // The plug exposes wet fascia on the moving lip. Part the clot
+            // there, leaving the dark floor and the paid cut geometry intact.
+            // The deepest bed wins where two wounds overlap.
+            Depth*=1.-BarbLip*(1.-FMath::SmoothStep(.45,.90,Depth));
+            Lip=FMath::Max(Lip,BarbLip);
+            if(FreshLip>0.) {
+                if(FreshLip>.5&&Depth<.5) G.ExposedFascia.Add(i);
+                if(G.SkinFilm.IsValidIndex(i)&&G.SkinFilm[i].Y<0.)
+                    G.SkinFilm[i].Y*=1.-.96*FreshLip;
+            }
             const FColor Bed(255*(1-Depth),255*(1-Lip),255*(1-Bruise),255);
             if(Opening&&!G.Rest[i].Equals(P,1.e-6)) {
                 const int Leg=CutRegion(Scan,i);
@@ -3080,9 +3097,15 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
     const double PushWeight=G.Swing<=0.f?0.:G.Connected?1.:
         FMath::SmoothStep(.0,.5*FCreature::SwingDuration,double(G.Swing));
     const double Drive=PushWeight>=1.?PushOff:FMath::Lerp(Push,PushOff,PushWeight);
-    const double Windup=G.Swing>.16&&!G.Connected?
-        G.Power*(1.-FMath::SmoothStep(.016,.131,.32-double(G.Swing))):
-        FMath::SmoothStep(.09,.88,double(G.Charge));
+    const bool Uncoiling=G.Swing>.16&&!G.Connected;
+    const double ReleaseDraw=Uncoiling?1.-FMath::SmoothStep(.016,.131,.32-double(G.Swing)):1.;
+    const double Windup=Uncoiling?G.Power*ReleaseDraw:FMath::SmoothStep(.09,.88,double(G.Charge));
+    // Charge alone makes every opening identical up to the jab's
+    // release. Show the planned stroke from the first weight transfer.
+    const double Intention=Uncoiling?G.Power:Street.RivalDraw;
+    const double DrawPhase=Uncoiling?ReleaseDraw:FMath::SmoothStep(.04,.31,double(G.Charge));
+    const double CoilLoad=&G==&Street.Rival&&Intention>0.?
+        (1.5*FMath::SmoothStep(.52,.98,Intention)-.50)*DrawPhase*(1.-G.Squeeze):0.;
     const double Deceleration=G.Swing>0.&&G.Connected?FMath::SmoothStep(.0,.063,double(G.ContactTime-G.Swing)):0.;
     const double ReturnBrake=(1.-PushWeight)*(.74*G.Returning()*G.Power);
     const double CatchLoad=Deceleration*G.Power+ReturnBrake;
@@ -5915,6 +5938,12 @@ static void PoseMuscle(FStreet& Street,FCreature& G,const FScan& Scan,double Eff
             Point+=Hindquarters*Decel*V(.019,X.Y*.153,-.086);
             Point+=Transfer*(Bearing*RollOver+V(0.,X.Y*(.167*Push+.102*Windup+.17*ImpactBend),
                 (-.249+.329*HighBlow)*Push+(.26*HighBlow-.162)*Windup-.242*ImpactBend+.026*Drive*ShiftRoom));
+            // Draw one shoulder back and up as the other bears down.
+            // Both pad forms carry the wrist rim inside the central .42.
+            if(CoilLoad!=0.) {
+                const double Scapula=X.Y-FMath::Clamp(X.Y,-.42,.42);
+                Point+=V(-.20,.20,.40)*(Scapula*FMath::SmoothStep(.45,1.34,X.Z)*Living*CoilLoad);
+            }
             // The hips sit behind the load. Unwind from the planted
             // hind pair while the front pads still carry the wrist.
             if(Heft>0.) Point+=Shoulder*V((.15*LiftDrive-.074)*Front*Heft,.073*X.Y*SquatLoad,
@@ -6322,7 +6351,7 @@ void FCreature::FFleshSeat::Imprint(const FCreature& Hand,FCreature& Other) cons
     const V Direction=Frame.InverseTransformVectorNoScale(Hand.Strike);
     const V Approach=Frame.InverseTransformPosition(Hand.Pos()+Knuckle)-At;
     const double Depth=Approach|Direction;
-    const double Span=FMath::Min(.8,Hand.PadScale(Hand.Charge)*Hand.Radius()/Other.FreeRadius());
+    const double Span=FMath::Min(.8,Hand.StrikePad(Hand.Charge)*Hand.Radius()/Other.FreeRadius());
     const double Across=V::VectorPlaneProject(Approach,Direction).Size();
     if(Depth<=0.||Across>=Span) return;
     const double KnuckleCompression=FMath::Min(.18*Span,.31*Depth)*(1.-FMath::SmoothStep(.0,Span,Across));
@@ -6589,6 +6618,7 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
         const bool Outside=Street.GripPatch.X>=Lip-Clearance&&(Normal|Socket)>=Stop;
         return FSkinPlane{Outside?Normal:V::ZeroVector,Stop};
     };
+    TArray<FBodyInstance*,TInlineAllocator<8>> FixedLips;
     auto Seat=[&](const FOverlapResult& Hit) {
         auto* Object=Hit.GetComponent();
         if(!Hit.bBlockingHit||!Object||!Object->IsPhysicsCollisionEnabled()||
@@ -6598,6 +6628,8 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
         auto* Body=Object->GetBodyInstance(NAME_None,true,Hit.GetItemIndex());
         if(!Body) return;
         const bool Loose=Part&&Part->Kind==FPart::Loose&&Object!=Street.Held;
+        const bool FixedSleeve=Welded&&!Bracing&&!Loose&&Object!=Street.Held&&!Object->IsSimulatingPhysics();
+        if(FixedSleeve) FixedLips.AddUnique(Body);
         const bool Flank=Bracing&&Object!=Street.Held;
         const bool MobileGuard=Flank&&Object->IsSimulatingPhysics();
         const bool FixedGuard=Flank&&!MobileGuard;
@@ -6705,6 +6737,11 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
             const double Radius=G.Radius();
             int Limiting=INDEX_NONE;
             double RingDepth[FSkinStrip::ArmRows]{};
+            auto LoadCorner=[&](int i,double Depth) {
+                if(Welded) RingDepth[i/Welded]=FMath::Max(RingDepth[i/Welded],Depth);
+                const double Bend=Depth/FMath::Max(.32*Radius,(Points[i]-Socket)|Out);
+                if(Bend>Slope) { Slope=Bend; Limiting=i; }
+            };
             bool WithinBox=false;
             for(int i=Welded;i<Points.Num();++i) {
                 const V& Point=Points[i];
@@ -6714,10 +6751,26 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
                 // start behind a thin door before the wrist bends.
                 const bool Inside=Box.IsInsideOrOn(Point);
                 WithinBox|=Inside;
-                if(Depth>0.&&(Inside||Box.IsInsideOrOn(Point+Axis*(Depth-Clearance)))) {
-                    if(Welded) RingDepth[i/Welded]=FMath::Max(RingDepth[i/Welded],Depth);
-                    const double Bend=Depth/FMath::Max(.32*Radius,(Point-Socket)|Out);
-                    if(Bend>Slope) { Slope=Bend; Limiting=i; }
+                if(Depth>0.&&(Inside||Box.IsInsideOrOn(Point+Axis*(Depth-Clearance)))) LoadCorner(i,Depth);
+            }
+            auto Crosses=[&](int j,double Slack) {
+                const V A=Points[Faces[j]],B=Points[Faces[j+1]],C=Points[Faces[j+2]];
+                if(!Box.Intersect(FBox(A.ComponentMin(B).ComponentMin(C),A.ComponentMax(B).ComponentMax(C)))) return false;
+                V Witness;
+                return ProbeTriangle(Hull,From+Frame.InverseTransformVectorNoScale(A),
+                    From+Frame.InverseTransformVectorNoScale(B),From+Frame.InverseTransformVectorNoScale(C),
+                    Witness,Slack)>Slack;
+            };
+            // The two ends of a stitch can clear different sides of a
+            // fixed lip. Include its crossing in the same ring bend.
+            if(FixedSleeve&&
+               (SkinBox.GetCenter()|Axis)-(SkinBox.GetExtent()|Axis.GetAbs())<Limit-Clearance) {
+                for(int j=0;j<Faces.Num();j+=3) {
+                    bool Covered=true;
+                    for(int i:Faces.Slice(j,3))
+                        if(i>=Welded&&Limit-(Points[i]|Axis)>RingDepth[i/Welded]) Covered=false;
+                    if(Covered||!Crosses(j,.04)) continue;
+                    for(int i:Faces.Slice(j,3)) if(i>=Welded) LoadCorner(i,Limit-(Points[i]|Axis));
                 }
             }
             if(!Welded&&Limiting==INDEX_NONE&&
@@ -6734,15 +6787,7 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
             // loading the wrist, check the spans between its vertices.
             if(MobileGuard&&!WithinBox) {
                 bool Near=false;
-                for(int j=0;j<Faces.Num();j+=3) {
-                    const V A=Points[Faces[j]],B=Points[Faces[j+1]],C=Points[Faces[j+2]];
-                    const FBox FaceBounds(A.ComponentMin(B).ComponentMin(C),A.ComponentMax(B).ComponentMax(C));
-                    if(!Box.Intersect(FaceBounds)) continue;
-                    V Witness;
-                    if(ProbeTriangle(Hull,From+Frame.InverseTransformVectorNoScale(A),
-                        From+Frame.InverseTransformVectorNoScale(B),From+Frame.InverseTransformVectorNoScale(C),
-                        Witness,-Clearance)>-Clearance) {Near=true;break;}
-                }
+                for(int j=0;j<Faces.Num();j+=3) if(Crosses(j,-Clearance)) {Near=true;break;}
                 if(!Near) return;
             }
             // Keep a positive stroke along the original axis. At a
@@ -7255,6 +7300,36 @@ static V SeatStroke(const FStreet& Street,const FCreature& G,V Root,TArray<V>& P
             })) Seat(Hit);
         }
     }
+    // Bending against a neighbouring ledge can drag a stitch back
+    // across a rim. Seat only the residual cut in the finished sleeve.
+    const double BendWidth=.28*G.Radius();
+    FBox SleeveBox=SkinBox;
+    for(auto* Body:FixedLips) VisitContactHulls(*Body,[&](const auto& Hull,const FTransform& Frame,const FBox& Bounds) {
+        const FBox Box=Bounds.TransformBy(Frame).ShiftBy(-Root);
+        if(!Box.Intersect(SleeveBox)) return;
+        const V From=Frame.InverseTransformPosition(Root);
+        Chaos::FVec3 Axis;
+        const double Gap=Hull.PhiWithNormal(From,Axis);
+        if(Gap<=0.) return;
+        for(int j=0;j<Faces.Num();j+=3) {
+            const auto Tri=Faces.Slice(j,3);
+            const V Patch[]={Points[Tri[0]],Points[Tri[1]],Points[Tri[2]]};
+            if(!Box.Intersect(FBox(Patch,3))) continue;
+            V P[3],Witness;
+            for(int i=0;i<3;++i) P[i]=From+Frame.InverseTransformVectorNoScale(Patch[i]);
+            if(ProbeTriangle(Hull,P[0],P[1],P[2],Witness,.04)<=.04) continue;
+            FSkinPlane Stop{Axis,(From|Axis)-Gap};
+            const double Slack=FMath::Min3(P[0]|Axis,P[1]|Axis,P[2]|Axis)-Stop.Height;
+            const double Room=Stop.SeatFold(Hull,Bounds,P,From,nullptr,Slack);
+            if(Room>=-.04||Clearance-Room>BendWidth) continue;
+            for(int i=0;i<3;++i) if(Tri[i]>=Welded) {
+                const double Lift=Stop.Height+Clearance-(P[i]|Stop.Normal);
+                if(Lift<=0.) continue;
+                Points[Tri[i]]+=Frame.TransformVectorNoScale(Stop.Normal*Lift);
+                SleeveBox+=Points[Tri[i]];
+            }
+        }
+    });
     return Shortening;
 }
 
@@ -8120,9 +8195,17 @@ bool FSkinStrip::SleeveAcross(const FCreature& G,V Root,const TArray<V>& SkinPoi
     return Tested&&Clear;
 }
 
-static V WindupOffset(const FCreature& G,double Radius,double Gather)
+static V WindupOffset(const FStreet& Street,const FCreature& G,double Radius,double Gather)
 {
-    return G.Strike*(Radius*FCreature::WindupSpan(Gather))+Up*(Radius*.216*Gather);
+    V Offset=G.Strike*(Radius*FCreature::WindupSpan(Gather))+Up*(Radius*.216*Gather);
+    if(&G==&Street.Rival) {
+        // Open the wrist beyond the collar before it can rise over the
+        // loaded shoulder. The jab stays tucked, an ordinary draw half opens.
+        const double Effort=G.DrivingStroke()?G.Power:Street.RivalDraw;
+        const double Lift=FMath::SmoothStep(.56,1.,Effort)*FMath::SmoothStep(.0,.79,Gather)*(1.-G.Squeeze);
+        Offset+=(G.Facing*.62+(Up^G.Facing)*.49+Up*.57)*(Radius*Lift);
+    }
+    return Offset;
 }
 
 static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,double RequestedVolume,V Tip,double Strain,double Crush,double Exposed,double Time,bool Gripping,float Dt,
@@ -8169,7 +8252,7 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
         }
     }
     Tip=G.Flexor.Withdraw(Tip,Barrier,G.StrokeRate(),Dt);
-    double Pad=R*FMath::Lerp(G.PadScale(Power)*Inflation,.23,Palm)*FMath::SmoothStep(0.,.71,Exposed);
+    double Pad=R*FMath::Lerp(G.StrikePad(Power)*Inflation,.23,Palm)*FMath::SmoothStep(0.,.71,Exposed);
     double KnuckleLift=0.;
     if(!G.StrikeSeat.Knuckle.IsZero()&&G.Connected&&G.DrivingStroke()&&!Gripping&&G.Receiver.IsValid()) {
         // The contacted material moves with the wound. In a short
@@ -8241,7 +8324,7 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
                 // A free stroke already draws the extended links back to the
                 // windup. Only that short wrist can tuck under the collar.
                 const double Pocket=Missed?FMath::Min(OpenDepth,
-                    WindupOffset(G,R,FCreature::GatherFor(G.Charge)).Size()):OpenDepth;
+                    WindupOffset(Street,G,R,FCreature::GatherFor(G.Charge)).Size()):OpenDepth;
                 Arm-=Out*((1.-Unroll)*Pocket*.47);
             }
         }
@@ -8436,6 +8519,9 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
         const double Flare=FMath::Lerp(1.-FMath::SmoothStep(.012*R,.98*Pad+.131*R,Behind),
             FMath::SmoothStep(.804,.998,S),Palm);
         const double Load=Crush*Flare;
+        // The entire cap can enter the wound. Carry its taut sheath
+        // back along the closing wrist so the point stays legible.
+        const double Sheath=G.Pierce?(1.-Palm)*FMath::SmoothStep(.61,.91,S):0.;
         // Transport the perimeter once from socket to pad. Use the
         // width of the limb to limit the rate of turn under compression.
         const double TurnIn=S*(2.-S);
@@ -8591,7 +8677,8 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
         const double Closed=1.-PadTravel+PadTravel*Ring*(1.+28./3.*Ring);
         const double PressedArea=1.-PadTravel+5.*PadTravel*Ring;
         const double Section=FMath::Lerp(Closed,PressedArea,FMath::SmoothStep(.0,PadTravel,Crush));
-        const double Fist=FMath::Sqrt(FMath::Lerp(1.,Section,TendonDraw));
+        const double Taper=G.Pierce?FMath::Lerp(1.-.88*Crown,1.,Palm):1.;
+        const double Fist=Taper*FMath::Sqrt(FMath::Lerp(1.,Section,TendonDraw));
         const double Girth=FMath::Lerp(Contour*Sleeve,Pad*Fist*FMath::Lerp(.672+.115*TendonLoad,1.09,Palm),Flare)*FMath::Max(.005,FMath::Cos(Angle))
             /FMath::Sqrt(1.-Load*FCreature::FFleshSeat::PadTravel);
         // The pad term above already spreads its share of a shortened
@@ -8700,7 +8787,8 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
             // shoulder. Only the longitudinal offset varies by row.
             UV[At]=FVector2D::ZeroVector;
             Grain[At]=FVector2D(0.,S*1.97+Crown*.39);
-            const double Fascia=FMath::Min(.88,.46*Vein+.37*Groove+.13*Flare)*(1.-.67*JointBand);
+            const double Fascia=FMath::Max(Sheath*(1.-.35*Groove),
+                FMath::Min(.88,.46*Vein+.37*Groove+.13*Flare)*(1.-.67*JointBand));
             Pattern[At]=FColor(255*(1.-.56*Crown*Load),255*(1.-Fascia),
                 255*(1.-Load*.69)*(1.-Bunch*.93),255);
         }
@@ -8731,7 +8819,7 @@ static bool Contract(const FStreet& Street,FCreature& G,const FScan& Mantle,doub
         // strike. Admit residual shear as the real knuckles seat, then
         // unload them within the compressive part of the stroke.
         const double Hold=FMath::Max(LoadedReach(G,ContactAge),1.-FMath::SmoothStep(.014,.055,ContactAge));
-        const double Reach=R*(G.FullReach()+G.PadScale(Power));
+        const double Reach=R*(G.FullReach()+G.StrikePad(Power));
         // A squeezed wrist can recover the thickness of the pad as
         // the panel recedes. Do not spend that travel on lateral slip.
         const V Demand=Target.GetClampedToMaxSize(Reach)-Target+Delta;
@@ -10115,6 +10203,16 @@ static double OneHandShare(double Load,double Torso,double Radius)
     return (1.-FMath::SmoothStep(.13,.5,Load))*(1.-FMath::SmoothStep(.68*Torso,Torso,Radius));
 }
 
+// The root sphere can rotate independently of a skin fold. A driven
+// point and the wound it tears must follow the same piece of tissue.
+static V BarbSeat(const FCreature& Hand,const FCreature& Hit)
+{
+    if(const auto Site=Hand.StrikeSeat.Location()) return *Site;
+    if(Hit.Hide&&Hit.Pose.IsValidIndex(Hand.StruckVertex))
+        return Hit.Hide->GetComponentTransform().TransformPosition(Hit.Pose[Hand.StruckVertex]);
+    return Hand.ContactPoint;
+}
+
 void FStreet::Animate(FCreature& G,float Dt,float ApproachTime)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(Meatbash_Street_Animate);
@@ -10404,7 +10502,7 @@ void FStreet::Animate(FCreature& G,float Dt,float ApproachTime)
                 // Re-selecting the nearest point jumps between folds.
                 if(Hit.Pose.IsValidIndex(G.StruckVertex)) {
                     const V SkinPoint=ContactFrame.TransformPosition(Hit.Pose[G.StruckVertex]);
-                    const double Reach=R*G.PadScale(G.Power);
+                    const double Reach=R*G.StrikePad(G.Power);
                     const V Direction=(SkinPoint-P).GetSafeNormal(1.e-6,G.Strike);
                     // Tip denotes the centre of the undeformed pad.
                     // Contract gathers the following rows toward the
@@ -10424,7 +10522,7 @@ void FStreet::Animate(FCreature& G,float Dt,float ApproachTime)
             // can tow it. Limit forward travel to the yielding layer
             // of flesh and allow the pad to shear across the surface.
             const V Slip=ContactAt-G.ImpactSeat;
-            const double Width=R*G.PadScale(G.Power);
+            const double Width=R*G.StrikePad(G.Power);
             const double Advance=FMath::Min(Slip|G.Strike,Width*FCreature::FFleshSeat::PadTravel*Crush);
             ContactAt=G.ImpactSeat+G.Strike*Advance+
                 V::VectorPlaneProject(Slip,G.Strike).GetClampedToMaxSize(Width*.39);
@@ -10451,7 +10549,11 @@ void FStreet::Animate(FCreature& G,float Dt,float ApproachTime)
         // have stopped. Retain the shortest loaded reach. As pressure
         // passes its crest the flexors pull the elbow under the hand.
         const double Free=R*G.FullReach();
-        if(G.FaceResistance>0.f) Tip=P+G.CheckedArm(ContactAt-P,Free,R,ContactAge,Unloading);
+        if(G.Barb.Damage>0.f) {
+            const V Seat=BarbSeat(G,G.Receiver.Get()==Scout.Body?Scout:Predator);
+            const double Depth=R*G.StrikePad(G.Power)*FMath::SmoothStep(.0,.06,double(G.Barb.Age));
+            Tip=P+(Seat-P+G.Strike*Depth).GetClampedToMaxSize(Free);
+        } else if(G.FaceResistance>0.f) Tip=P+G.CheckedArm(ContactAt-P,Free,R,ContactAge,Unloading);
         else {
             const double Release=Checked?FMath::SmoothStep(.061,.163,ContactAge):Contact;
             Tip=P+FMath::Lerp((ContactAt-P).GetClampedToMaxSize(Free),G.Strike*(R*.99),.32*Release);
@@ -10768,9 +10870,15 @@ void FStreet::Animate(FCreature& G,float Dt,float ApproachTime)
         Stretching=FMath::Clamp(V::Distance(Tip,P)/(3.6*R),0.,1.);
     } else if(Outbound) {
         G.Recovery=FCreature::ReturnTime;
+        // Release clears Charge. Carry the loaded wrist on the moving
+        // socket until the free stroke takes over. A hit owns its seat.
+        if(&G==&Rival&&!G.Connected&&Stretching<.60) {
+            const V LoadedWrist=G.Socket(Mantle.Rims[0])+WindupOffset(*this,G,R,FCreature::GatherFor(G.Power));
+            Tip=FMath::Lerp(LoadedWrist,Tip,FMath::SmoothStep(.0,.60,Stretching));
+        }
     } else {
         const V Socket=G.Socket(Mantle.Rims[0]);
-        const V Windup=Socket+WindupOffset(G,R,Wind);
+        const V Windup=Socket+WindupOffset(*this,G,R,Wind);
         const double Reach=G.Returning();
         const double Age=FCreature::ReturnTime-G.Recovery;
         const V Carry=G.Flexor.ReleaseArc(Age,R)*G.Flexor.Palm;
@@ -10926,8 +11034,9 @@ void FStreet::Hurt(FCreature& G,float Amount,V Push,TOptional<V> At,bool Solved)
     const float PreviousStun=G.Stun;
     G.Capture=0;G.Feed=0; G.Charge=0; G.Swing=0; G.Stun=.33f;
     G.Load=FMath::Max(G.Load,float(FMath::Min(.88,Push.Size()*.00058)));
-    if(Review) UE_LOG(LogTemp,Display,TEXT("Wound %.3f push %s solved %d load %.1f"),Time,*Push.ToCompactString(),Solved,Amount);
+    if(Review||ControlRun) UE_LOG(LogTemp,Display,TEXT("Wound %.3f push %s solved %d load %.1f"),Time,*Push.ToCompactString(),Solved,Amount);
     const V Change=Push*.49;
+    G.BluntDrive=V::ZeroVector;
     if(!Solved) G.LoadImpact(Change);
     if(&G==&Rival&&Stake.Graft>0&&(Amount>=20||G.Mass-Amount<=Stake.Graft+8||
         (At.IsSet()&&Graft&&V::Dist(At.GetValue(),Graft->GetComponentLocation())<G.Radius()*.59)))
@@ -11263,16 +11372,16 @@ static bool ClearsKnuckles(UPrimitiveComponent& Piece,V From,V To,double Radius)
 // Aim and release must agree on what stops the hand. The preview
 // only reads the scene. The live stroke pays the first brush below.
 static FHitResult PalmSweep(const FStreet& S,const FCreature& G,V From,V To,double Effort,
-                            double Radius,FHitResult* Brush)
+                            double Radius,FHitResult* Brush,UPrimitiveComponent* Evading=nullptr)
 {
-    auto H=S.Trace(From,To,Radius,G.Body,Brush?nullptr:S.Held);
+    auto H=S.Trace(From,To,Radius,G.Body,Brush?nullptr:S.Held,Evading);
     auto* Chip=H.GetComponent();
     const auto* Piece=S.Parts.Find(Chip);
     if(!Piece||Piece->Kind!=FPart::Loose||!Piece->Glazing()||Chip==S.Held||!Chip->IsSimulatingPhysics()||
        Chip->GetMass()>=G.Mass*FCreature::StrikingFraction(Effort)*G.WeightScale||
        !ClearsKnuckles(*Chip,From,Brush?G.StrokePoint(Effort,1.):To,Radius)) return H;
     if(Brush) *Brush=H;
-    return S.Trace(From,To,Radius,G.Body,Chip);
+    return S.Trace(From,To,Radius,G.Body,Chip,Evading);
 }
 
 // The sweep reports a distance fraction. Invert the outgoing stroke
@@ -11302,7 +11411,7 @@ FHitResult StreetLens::StrikeHit(const FStreet& S)
     const bool Released=P.Charge<=0.f&&!P.Connected&&P.DrivingStroke();
     const float Effort=Released?P.Power:P.Charge;
     const V From=P.StrokePoint(Effort,Released?P.ExtensionAt(P.Swing):0.);
-    const double Radius=P.Radius()*FCreature::PadScale(Effort);
+    const double Radius=P.Radius()*P.StrikePad(Effort);
     const auto Hit=PalmSweep(S,P,From,P.StrokePoint(Effort,1.),Effort,Radius,nullptr);
     if(P.Charge<=0.f||P.Strike.Z<=0.||S.Held||S.BurialClip>0.||S.Targeting()||!Hit.IsValidBlockingHit()) return Hit;
     auto Wall=[&](const FHitResult& Stop) {
@@ -11339,7 +11448,7 @@ const TCHAR* StreetLens::GlassOrder(const FStreet& S)
     const float Effort=P.ChargeLimit();
     const V Aim=S.WindupDirection(P,Effort,nullptr);
     const auto First=PalmSweep(S,P,P.StrokePoint(Effort,0.,Aim),P.StrokePoint(Effort,1.,Aim),Effort,
-        P.Radius()*FCreature::PadScale(Effort),nullptr);
+        P.Radius()*P.StrikePad(Effort),nullptr);
     return First.GetComponent()==Stop.GetComponent()?TEXT("GLASS    /    HOLD J AND RELEASE TO STRIKE"):
         TEXT("GLASS    /    AIM AT A CLEAR PART OF THE WINDOW");
 }
@@ -11359,9 +11468,98 @@ static void SkimShard(FCreature& G,const FHitResult& H,double Radius,double Driv
     G.LoadImpact(-Impulse/G.PhysicalMass());
 }
 
+// Hurt can reject a second blow or brace against part of it. Return
+// only the new load, using the masses before the wound sheds tissue.
+static V PairedHurt(FStreet& Street,FCreature& Receiver,FCreature& Striker,float Amount,V Push,V At)
+{
+    const V Before=Receiver.ImpulseLeft;
+    const double Mass=Receiver.PhysicalMass(),OtherMass=Striker.PhysicalMass();
+    Street.Hurt(Receiver,Amount,Push,At);
+    const V Paid=Receiver.ImpulseLeft-Before;
+    if(!Paid.IsZero()&&OtherMass>0.) Striker.LoadImpact(-Paid*(Mass/OtherMass));
+    return Paid;
+}
+
+// Keep a paid puncture on the same patch. The bodies exchange equal
+// impulses, so a light attacker cannot hold a heavier creature in space.
+void FStreet::WorkBarb(FCreature& G,FCreature& Target,float Dt)
+{
+    auto& Pin=G.Barb;
+    if(!G.Receiver.IsValid()||G.Receiver.Get()!=Target.Body||!Target.Hide||Target.Mass<=0.f) {
+        Pin={};
+        return;
+    }
+    Pin.Age+=Dt;
+    const V Patch=BarbSeat(G,Target);
+    const V Error=Target.Pos()-G.Pos()-Pin.Offset;
+    const double Strength=FMath::Square(G.Power);
+    const double Limit=.10+Strength*Tune.PinTime;
+    const bool Reached=V::Distance(Patch,G.Pos())<=G.Radius()*(G.FullReach()+G.StrikePad(G.Power));
+    if(G.Connected&&G.Swing>0.f&&!G.Stun&&Reached&&Error.Size()<G.Radius()*.86&&
+        Pin.Age<Limit&&(Pin.Held||Pin.Age<.10f)) {
+        const V Relative=Target.Body->GetPhysicsLinearVelocity()-G.Body->GetPhysicsLinearVelocity();
+        const double A=G.PhysicalMass(),B=Target.PhysicalMass();
+        // Dampen the relative motion without teleporting the target.
+        // Overload breaks the grip instead of extending the arm.
+        const V Speed=(Relative+Error*9.).GetClampedToMaxSize(680.);
+        const V Impulse=Speed*((1.-FMath::Exp(-22.*Dt))*A*B/(A+B));
+        Target.Body->AddImpulse(-Impulse);
+        G.Body->AddImpulse(Impulse);
+        G.Swing=G.ContactTime-FMath::Min(Pin.Age,.068f);
+        Target.Stun=FMath::Max(Target.Stun,.115f);
+        return;
+    }
+    // Pay once for the tissue pulled out. The original impulse already
+    // drove the tip in. Only the smaller outward tug is left to apply.
+    const int32 FirstDrop=Spray.Num(),PriorCuts=Target.Wounds.Num();
+    const V Pull=(G.Pos()-Patch).GetSafeNormal(1.e-6,-G.Strike)*(76.+142.*Strength);
+    const float Before=Target.Mass;
+    PairedHurt(*this,Target,G,Pin.Damage,Pull,Patch);
+    if(Target.Mass<Before) {
+        if(!Target.TearLinks.IsEmpty())
+            Target.Puncture={Target.TearLinks[0].Mantle,3.8f,.17f};
+        // Draw a short stream from this tear's spray along the retreating
+        // barb. Keep the existing drops, speeds, lifetimes and random draws.
+        if(Target.Wounds.Num()>PriorCuts&&Target.TearLinks.Num()==1&&Target.TearLinks[0].Limb==INDEX_NONE) {
+            Target.Wounds.Last().Barbed=true;
+            for(int32 i=FirstDrop;i<FMath::Min(FirstDrop+7,Spray.Num());++i) {
+                auto* Drop=Spray[i].Key;
+                const V Flight=Drop->GetPhysicsLinearVelocity();
+                Drop->SetPhysicsLinearVelocity((Pull+Flight*.11).GetSafeNormal()*Flight.Size());
+            }
+        }
+        if(Review||ControlRun) UE_LOG(LogTemp,Display,TEXT("Barb withdrew %.3f held %.3f s lost %.2f kg at %s"),
+            Time,Pin.Age,Before-Target.Mass,*Patch.ToCompactString());
+    }
+    Pin={};
+}
+
+// The two closed volumes stand in for all the courses in an
+// unopened shop and its upper storeys. Repeat the same sweep on
+// the new members. A recessed window can still be out of reach.
+static bool OpenStrokeEnvelope(FStreet& Street,const FHitResult& Hit)
+{
+    const auto* Grouped=Street.Buildings.Find(Hit.GetComponent());
+    const int32* Site=Grouped?Grouped->Find(Hit.Item):nullptr;
+    if(!Site||Street.Sites[*Site].Open) return false;
+    const auto& Building=Street.Sites[*Site];
+    for(int32 i=0;i<Building.RoofBegin;++i) {
+        const auto& Entry=Building.Instances[i];
+        if(Entry.Key==Hit.GetComponent()&&Entry.Value==Hit.Item) {
+            Street.OpenBuilding(*Site);
+            return true;
+        }
+    }
+    return false;
+}
+
 void FStreet::Attack(FCreature& G,FCreature& Target,float Dt)
 {
     G.FreeStroke.Reset();
+    if(G.Barb.Damage>0.f) {
+        WorkBarb(G,Scout.Body&&G.Receiver.Get()==Scout.Body?Scout:Target,Dt);
+        if(G.Barb.Damage>0.f) return;
+    }
     if(G.Swing<=0) return;
     // A loaded heel can sustain pressure through the stroke. When
     // either contact lets go, the normal return resumes immediately.
@@ -11371,42 +11569,74 @@ void FStreet::Attack(FCreature& G,FCreature& Target,float Dt)
         auto Reach=[&](double T){return G.StrokePoint(G.Power,G.ExtensionAt(T));};
         const V From=Reach(Before),To=Reach(FMath::Max(G.Swing,.16f));
         const auto Bearing=G.StrikeSeat;
-        const double Radius=G.Radius()*G.PadScale(G.Power);
+        const double Radius=G.Radius()*G.StrikePad(G.Power);
         G.StrikeSeat={};
         FHitResult Graze;
-        auto H=PalmSweep(*this,G,From,To,G.Power,Radius,&Graze);
-        if(const auto* Animal=Parts.Find(H.GetComponent());Animal&&Animal->Kind==FPart::Prey)
-            if(!TouchPrey(H,From,To,Radius,G.StrikeSeat)) H=FHitResult();
+        using EEvasion=FCreature::EEvasion;
+        if(Before==FCreature::SwingDuration) G.Evaded=EEvasion::None;
+        auto Sweep=[&]() {
+            FHitResult Hit;
+            do {
+                Graze=FHitResult();
+                Hit=PalmSweep(*this,G,From,To,G.Power,Radius,&Graze,G.Evaded==EEvasion::None?nullptr:Player.Body);
+            } while(OpenStrokeEnvelope(*this,Hit));
+            if(const auto* Animal=Parts.Find(Hit.GetComponent());Animal&&Animal->Kind==FPart::Prey)
+                if(!TouchPrey(Hit,From,To,Radius,G.StrikeSeat)) return FHitResult();
+            return Hit;
+        };
+        auto H=Sweep();
         V At;
         ReleaseReceiver(G);
         // The finger catch and the body sweep cover the same interval.
         // A missed swing leaves that interval for the scout this step.
         const float ClosingGuard=&Target==&Player&&Dt>0.f&&!Held&&Target.Charge<=0.f&&Target.Swing<=0.f?
             Counter.ClosingParry:0.f;
-        if(&G==&Rival&& &Target==&Player&&TryCatch(From,To,Radius,H,Before,Dt)) return;
-        if(G.Power>.42&&CutAcross(Target,From,To,Radius,H,At)) {
-            G.Connected=true;G.ContactPoint=At;G.Swing=G.ContactTime=.16f;
-            CutAttack(Target,At,G.Strike*(460+G.Power*1050));
-            ImpactPause(.114f);Shake=.14f;
-            return;
-        }
-        // The leg and chest share one closing guard. A stopped pad
-        // never reaches past the guard. If the guard ends first, sweep
-        // the exposed remainder from that point, even on an overlap.
+        if(G.Evaded==EEvasion::None&& &G==&Rival&& &Target==&Player&&TryCatch(From,To,Radius,H,Before,Dt)) return;
         const double GuardEnd=ClosingGuard>0.f?
             G.ExtensionAt(FMath::Max(double(.16f),Before-ClosingGuard*G.StrokeRate())):0.;
         auto ContactExtension=[&]() {
             return FMath::Lerp(G.ExtensionAt(Before),G.ExtensionAt(FMath::Max(G.Swing,.16f)),H.Time);
         };
-        if(G.Power>.42) {
-            if(ClosingGuard>0.f&&!Target.UsesPads()&&Target.GuardFaces(G.Strike)) {
+        // Shift is paid before Attack advances the wrist. Clip protection
+        // to the accelerating arc, including a partial final physics step.
+        const double StepAge=Time-Counter.DodgeAt;
+        const double Grace=&Target==&Player&&!Held&&Target.Stun<=0.f&&StepAge>=0.?
+            FMath::Max(.0,Tune.DodgeGrace-StepAge):0.;
+        const double DodgeEnd=Grace>0.?G.ExtensionAt(FMath::Max(double(.16f),Before-Grace*G.StrokeRate())):0.;
+        if(Grace>0.&&H.bBlockingHit&&H.GetComponent()==Player.Body&&ContactExtension()<=DodgeEnd&&
+           !Target.Deflects(G.Strike,ContactExtension()<=GuardEnd?ClosingGuard:0.f)) {
+            // Time from the step to the swept contact, including the
+            // part of this physics step before the palm touched.
+            const double Flight=(double(FCreature::SwingDuration)-Before)/G.StrokeRate();
+            const double Arrival=StepAge+(.16*OutwardPhase(ContactExtension())/G.StrokeRate()-Flight);
+            // A point-blank blow can land in the same tick it launches.
+            // Reward the final part of the window before actual contact,
+            // independent of which tick first advanced the wrist.
+            const bool Late=Arrival<=FMath::Min(.08,.5*Tune.DodgeGrace);
+            G.Evaded=Late?EEvasion::Late:EEvasion::Step;
+            if(Late) ImpactPause(.06f,.25f);
+            if(Review||ControlRun) UE_LOG(LogTemp,Display,TEXT("Dodge %.3f arrival %.4f late %d"),Time,Arrival,int(Late));
+            // The missed punch can still hit a wall or a passing object.
+            H=Sweep();
+        }
+        if(G.Power>.42&&G.Evaded==EEvasion::None&&(Grace<=0.||ContactExtension()>DodgeEnd)) {
+            const V Start=Grace>0.?G.StrokePoint(G.Power,DodgeEnd):From;
+            auto Stop=H;
+            if(Stop.bBlockingHit) Stop.Distance-=V::Dist(From,Start);
+            if(CutAcross(Target,Start,To,Radius,Stop,At)) {
+                G.Connected=true;G.ContactPoint=At;G.Swing=G.ContactTime=.16f;
+                CutAttack(Target,At,G.Strike*(460+G.Power*1050));
+                ImpactPause(.114f);Shake=.14f;
+                return;
+            }
+            // The leg and chest share one closing guard.
+            if(GuardEnd>DodgeEnd&&!Target.UsesPads()&&Target.GuardFaces(G.Strike)) {
                 if(ContactExtension()>GuardEnd) {
                     const V Exposed=G.StrokePoint(G.Power,GuardEnd);
-                    auto Stop=H;
-                    if(Stop.bBlockingHit) Stop.Distance-=V::Dist(From,Exposed);
+                    if(Stop.bBlockingHit) Stop.Distance=H.Distance-V::Dist(From,Exposed);
                     if(CutSupport(G,Target,Exposed,To,Radius,Stop)) return;
                 }
-            } else if(CutSupport(G,Target,From,To,Radius,H)) return;
+            } else if(CutSupport(G,Target,Start,To,Radius,Stop)) return;
         }
         // A continuing overlap already took its impulse on entry.
         if(Graze.bBlockingHit&&(!Graze.bStartPenetrating||Before==FCreature::SwingDuration))
@@ -11416,7 +11646,7 @@ void FStreet::Attack(FCreature& G,FCreature& Target,float Dt)
         // normal work. A point-sized sweep resolves the sash first.
         if(H.bBlockingHit) {
             const auto* Sheet=Parts.Find(H.GetComponent());
-            const bool Broad=G.StrikingMass()*G.WeightScale>=Tune.PanelMass&&Sheet&&Sheet->HasWindows();
+            const bool Broad=!G.Pierce&&G.StrikingMass()*G.WeightScale>=Tune.PanelMass&&Sheet&&Sheet->HasWindows();
             if(!Broad&&!ResolveBay(H,Radius)) return;
         }
         const bool Chassis=H.bBlockingHit&&H.GetComponent()!=Held&&Coachwork.Contains(H.GetComponent());
@@ -11466,6 +11696,7 @@ void FStreet::Attack(FCreature& G,FCreature& Target,float Dt)
     }
     if(G.Swing==0) {
         G.Cool=G.Connected?FMath::Max(FCreature::HitCooldown,.18f-FMath::Max(0.f,G.ContactTime-.184f)):.25f+.4f*G.Power;
+        if(G.Evaded==FCreature::EEvasion::Late) G.Cool+=.28f;
         if(!G.Connected) G.Energy=FMath::Max(0.f,G.Energy-15*G.Power);
     }
 }
@@ -11495,7 +11726,12 @@ void FStreet::FinishStroke(FCreature& G,FCreature& Target,float& ApproachTime)
         // shard the rim brushed on the uncarried path.
         auto* Skim=Arc.Grazed.Get();
         if(Skim&&!ClearsKnuckles(*Skim,Arc.From,Arc.To+Travel,Arc.Radius)) Skim=nullptr;
-        auto H=Trace(Arc.From,Arc.To+Travel,Arc.Radius,G.Body,Skim);
+        FHitResult H;
+        do {
+            H=Trace(Arc.From,Arc.To+Travel,Arc.Radius,G.Body,Skim,
+                G.Evaded==FCreature::EEvasion::None?nullptr:Player.Body);
+        } while(H.IsValidBlockingHit()&&(Travel|H.ImpactNormal)<0.&&
+                (G.Strike|H.ImpactNormal)<0.&&OpenStrokeEnvelope(*this,H));
         auto* Face=H.GetComponent();
         const FPart* Backing=Parts.Find(Face);
         const bool Post=Face&&Face==LampMasts&&SignalParts.Contains({Face,H.Item});
@@ -11529,7 +11765,7 @@ void FStreet::FinishStroke(FCreature& G,FCreature& Target,float& ApproachTime)
         if(H.IsValidBlockingHit()&&Face&&!Face->IsSimulatingPhysics()&&
            Face->GetComponentVelocity().IsNearlyZero()&&
            (Travel|H.ImpactNormal)<0.&&(G.Strike|H.ImpactNormal)<0.&&
-           (Fixed?((Backing&&Backing->HasWindows()&&G.StrikingMass()*G.WeightScale>=Tune.PanelMass)||
+           (Fixed?((!G.Pierce&&Backing&&Backing->HasWindows()&&G.StrikingMass()*G.WeightScale>=Tune.PanelMass)||
                    ResolveBay(H,Arc.Radius)):ResolveTrim(H))) {
             // A sweep fraction measures distance. The wrist follows
             // ExtensionAt while the core translates through this step.
@@ -11560,12 +11796,22 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
 {
     const bool Chassis=!PanelSpeed.IsZero();
     const double Closing=FMath::Clamp(G.Body->GetPhysicsLinearVelocity()|G.Strike,0.,1680.);
-    const double Momentum=G.Curl*Closing*.61;
-    const V Kick=Chassis?PanelSpeed:G.Strike*(460+G.Power*1050+Momentum)*Tune.Strike;
-    // A direct blow already shares the rolling speed through Kick
-    // and the reciprocal shoulder load. This includes a released
-    // animal, whose actual impulse is returned by FellAnimal.
     const bool Deflected=H.GetComponent()==Target.Body&&Target.Deflects(G.Strike,ClosingParry);
+    const bool RunningBlow=Closing>0.&&G.StrikeRunIn>0.&&H.GetComponent()==Target.Body&&!G.Pierce;
+    const double TargetSpeed=RunningBlow?(Target.Body->GetPhysicsLinearVelocity()|G.Strike):0.;
+    const double Lunge=G.LungeSpeed(G.Power);
+    // Keep the existing pre-lunge contribution to tissue loss and parry.
+    const double RunIn=RunningBlow?FMath::Clamp(Closing-TargetSpeed-Lunge,.0,FMath::Min(Closing,G.StrikeRunIn)):0.;
+    const double Momentum=G.Curl>0.f?G.Curl*Closing*.61:RunIn*.55;
+    // The wrist extends relative to the running chest. Its paired impulse
+    // also arrests the closing bodies. Bound our contribution by the speed
+    // actually retained from the stride and lunge before subtracting the
+    // other chest's velocity. Strike power scales only the active stroke.
+    const double WristSpeed=460+G.Power*1050;
+    const double BodyClosing=FMath::Max(0.,FMath::Min(Closing,G.StrikeRunIn+Lunge)-TargetSpeed);
+    const V Kick=Chassis?PanelSpeed:RunningBlow&&!Deflected&&G.Curl<=0.f?
+        G.Strike*(WristSpeed*Tune.Strike+BodyClosing):
+        G.Strike*(WristSpeed+Momentum)*Tune.Strike;
     const auto* Wall=H.GetComponent()==Target.Body?nullptr:Parts.Find(H.GetComponent());
     const bool Prey=Wall&&(Wall->Kind==FPart::Prey||Wall->Kind==FPart::Bird);
     const bool RunningPrey=Prey&&Wall->Kind==FPart::Prey;
@@ -11598,11 +11844,18 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
     G.Connected=true;G.ContactPoint=H.Location;
     G.Swing=FMath::Min(G.Swing,.16f);G.ContactTime=G.Swing;
     // A braced slab returns the entire reaction to the striker through Impact.
-    if(Momentum>0.&&!Chassis&&!Prey&&!BracedPlate&&!MovingFace&&!Attached&&!JointHit&&(H.GetComponent()!=Target.Body||Deflected))
+    if(Momentum>0.&&!Chassis&&!Prey&&!BracedPlate&&!MovingFace&&!Attached&&!JointHit&&H.GetComponent()!=Target.Body)
         G.Body->AddImpulse(-G.Strike*Momentum,NAME_None,true);
     V Socket=G.Hide->GetComponentQuat().UnrotateVector(G.Strike);
     if(H.GetComponent()==Target.Body) {
+        const double Ratio=Target.PhysicalMass()/(double(G.PhysicalMass())+Target.PhysicalMass());
         if(Deflected) {
+            // The palm arrests the incoming stride immediately. Split the
+            // relative speed by mass, as for the delayed wrist reaction.
+            if(Momentum>0.) {
+                G.Body->AddImpulse(-G.Strike*(2.*Ratio*Momentum),NAME_None,true);
+                Target.Body->AddImpulse(G.Strike*(2.*(1.-Ratio)*Momentum),NAME_None,true);
+            }
             Target.Parry=0.f;
             // The guard turns the pad off the line of the blow.
             // Neither hand is bound. Carry both through the same
@@ -11626,12 +11879,18 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
                 Target.Tissue.Strike(Up+Target.Hide->GetComponentQuat().UnrotateVector(Target.Strike)*.73,
                     Target.Hide->GetComponentQuat().UnrotateVector(G.Strike),7.*G.Power);
             }
-            if(Review) UE_LOG(LogTemp,Display,TEXT("Palm deflection %.3f opening %.1f cm pad %.1f cm slip %.1f cm/s"),
+            if(Review||ControlRun) UE_LOG(LogTemp,Display,TEXT("Palm deflection %.3f opening %.1f cm pad %.1f cm slip %.1f cm/s"),
                 Time,V::Dist(G.Pos(),Target.Pos()),Radius,Slip.Size());
             // Recoil tears the skin at the palm contact. Carry
             // that seat through the existing posed wound solve.
             const float PriorMass=G.Mass;
-            Hurt(G,13,-Kick,Seat);
+            // The palm redirects the whole recoil. Only the normal
+            // component tears the attacking wrist on a glancing blow.
+            const double HeadOn=FMath::Clamp(-(Normal|G.Strike),0.,1.);
+            // The stride has already rebounded against the planted guard.
+            // Only the moving wrist remains to drive the pressure wave.
+            const V Wrist=G.Strike*(WristSpeed*Tune.Strike);
+            PairedHurt(*this,G,Target,float(13.*Tune.BluntTear*HeadOn),-Wrist*(2.*Ratio),Seat);
             // An open cut already took this impulse at the seat.
             // Only an intact arm still needs a pressure wave.
             if(G.Mass==PriorMass) G.Tissue.Strike(Up+Socket*.73,Socket,5.+6.*G.Power);
@@ -11643,15 +11902,58 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
         G.ImpactSeat=G.ContactPoint;
         G.ContactLocal=Target.Body->GetComponentTransform().InverseTransformPosition(G.ContactPoint);
         G.Swing=G.ContactTime=.297f;
-        const double Ratio=Target.Mass/(G.Mass+Target.Mass);
         // The moving chest checks the same pad that delivered
         // the impulse. Reuse its reaction fraction for the elbow
         // and shoulder. A retreating victim cannot tow the fist.
-        G.FaceResistance=.98*Ratio;
+        // Only the cross section driven through the target carries
+        // the wound and the paired impulse. Keep the rest of the arm.
+        const double Area=FMath::Square(G.TipRatio());
+        G.FaceResistance=.98*Ratio*Area;
         G.LoadedSpan=V::Distance(G.ContactPoint,G.Pos());
-        Hurt(Target,(12+20*G.Power+Momentum*.012)*Tune.Strike,Kick*(2.*(1.-Ratio)),H.ImpactPoint);
-        if(G.Power>.42f) ImpactPause(.13f);
-        G.LoadImpact(-Kick*G.FaceResistance);
+        const double Work=.00005*G.PhysicalMass()*Ratio*Kick.SizeSquared()*Area;
+        if(Review||ControlRun) UE_LOG(LogTemp,Display,TEXT("Stroke %.3f %s radius %.1f cm work %.1f J at %s by %s speed %.1f"),
+            Time,G.Pierce?TEXT("pierce"):TEXT("blunt"),Radius,Work,*H.ImpactPoint.ToCompactString(),
+            &G==&Player?TEXT("player"):TEXT("rival"),Kick.Size());
+        const float PriorShake=Shake;
+        const float Loss=float((12+20*G.Power+Momentum*.012)*Tune.Strike*Area);
+        const V Drive=Kick*(2.*(1.-Ratio)*Area);
+        if(G.Pierce&&Loss>0.f&&Target.Mass>8.f&&Target.Stun<=.24f&&Target.WoundDelay<=0.f&&!Target.Braced) {
+            // The point enters now. Only withdrawal removes the plug.
+            // Keep the tip on the material seat used for pressure and recoil.
+            G.Barb.Damage=Loss;
+            G.Barb.Age=0.f;
+            G.Barb.Offset=Target.Pos()-G.Pos();
+            Target.Charge=Target.Swing=Target.Feed=Target.Capture=0.f;
+            Target.Stun=.16f;
+            Target.BluntDrive=V::ZeroVector;
+            Target.LoadImpact(Drive*.49);
+            G.LoadImpact(-Kick*G.FaceResistance);
+            const FTransform& SkinFrame=Target.Hide->GetComponentTransform();
+            Target.Tissue.Strike(SkinFrame.InverseTransformPosition(H.ImpactPoint),
+                SkinFrame.InverseTransformVectorNoScale(-G.Strike),7.+6.*G.Power);
+            Target.CoatHide(H.ImpactPoint,Radius*1.35,-Tune.BloodPickup);
+            Sound(TEXT("rip1"),H.ImpactPoint,.8f);
+        } else {
+            // A broad palm compresses much more tissue than it tears away.
+            // Do not scale the impulse or the reciprocal wrist reaction
+            // by the fraction of tissue that actually separates.
+            const double TornFraction=G.Pierce?1.:FMath::Lerp(double(Tune.BluntTear),1.,
+                FMath::SmoothStep(1.5,4.,G.PhysicalMass()/FMath::Max(1.,double(Target.PhysicalMass()))));
+            const V Paid=PairedHurt(*this,Target,G,float(Loss*TornFraction),Drive,H.ImpactPoint);
+            if(!G.Pierce&&!Paid.IsZero()) {
+                Target.BluntDrive=Paid;
+                ++Target.BluntStrike;
+            }
+        }
+        // Reduced mass in kg and speed in cm/s give joules. A full
+        // strike between two 100 kg creatures reaches the old 130 ms.
+        const double SlamWeight=FMath::Sqrt(FMath::Min(1.,Work/5700.));
+        ImpactPause(float(.035+.095*SlamWeight));
+        Sound(TEXT("slam1"),H.ImpactPoint,float(.6+.8*SlamWeight));
+        const double SlamStrength=SlamWeight*(&Target==&Player?1.3:1.);
+        Shake=FMath::Max3(PriorShake,Shake,float(.08+.17*SlamStrength));
+        LensKick=Kick.GetSafeNormal()*SlamStrength;
+        LensKickAt=Time;
     } else {
         const bool WallHit=Wall&&Wall->Kind==FPart::Wall;
         auto* Face=H.GetComponent();
@@ -11672,7 +11974,13 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
         // A window rail still loads the pad as a fixed wall. If its
         // bolts give, the same closing stroke drives the freed metal.
         const bool Fastened=Fixture||(Wall&&Wall->MountedRail());
-        const double Hand=G.StrikingMass()*G.WeightScale;
+        // An attached rail transmits the same narrow stroke to its
+        // anchors as the exposed slab. An instance must not restore
+        // the full mass of the fist behind a pointed tip.
+        const auto* Elevation=Buildings.Find(Face);
+        const bool BuildingHit=WallHit||(Elevation&&Elevation->Contains(H.Item));
+        const double Area=BuildingHit?FMath::Square(G.TipRatio()):1.;
+        const double Hand=G.StrikingMass()*G.WeightScale*Area;
         const bool PointHit=JointHit||MovingFace||(LooseFace&&!Chassis&&Wall->CabinetSkin());
         if(WallHit||LooseFace||Fixture) {
             // A fixed course is supported outside the patch.
@@ -11744,7 +12052,7 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
             if(MasonryRun) UE_LOG(LogTemp,Display,TEXT("Elevated blow %.3f surface %s resistance %.3f"),
                 Time,Wall?*Wall->Finish:*GetNameSafe(Face),G.FaceResistance);
         }
-        if(Breach&& &G==&Player) UE_LOG(LogTemp,Display,TEXT("Shop strike %.3f surface %s fixture %d mass %.2f kg at %s normal %s stroke %s speed %.1f resistance %.3f"),
+        if((Breach||ControlRun)&& &G==&Player) UE_LOG(LogTemp,Display,TEXT("Shop strike %.3f surface %s fixture %d mass %.2f kg at %s normal %s stroke %s speed %.1f resistance %.3f"),
             Time,Wall?*Wall->Finish:*GetNameSafe(Face),int(Fixture),Wall?Wall->ContactMass:.0,
             *H.ImpactPoint.ToCompactString(),*H.ImpactNormal.ToCompactString(),*G.Strike.ToCompactString(),Transfer.Size(),G.FaceResistance);
         const double GuardRatio=Blocked?Held->GetMass()/(G.PhysicalMass()+Held->GetMass()):0.;
@@ -11766,7 +12074,7 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
         const bool MobileHit=FreeHit&&Face->IsSimulatingPhysics();
         if(FreeHit&&!MobileHit) {
             const V Normal=H.Normal.GetSafeNormal(1.e-6,H.ImpactNormal);
-            const V Return=Attached?-Transfer*G.StrikingFraction():Normal*(FMath::Max(0.,-(Kick|Normal))*G.StrikingFraction());
+            const V Return=Attached?-Transfer*G.StrikingFraction():Normal*(FMath::Max(0.,-(Kick|Normal))*G.StrikingFraction()*Area);
             if(!Return.IsZero()) {
                 // A fixed surface stops the same paid-out mass as a
                 // glancing mast. The wrist arrests first. Its moment
@@ -11783,14 +12091,17 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
             StreetLens::PartLabel(*Wall):nullptr;
         // Scale the work ceiling of a powered stroke at its source.
         // Transfer below still limits the result to the paid normal work.
-        double Effort=(.22+.92*G.Power+Momentum*.00044)*Tune.Strike*
+        double Effort=(.22+.92*G.Power+Momentum*.00044)*Tune.Strike*Area*
             FMath::Max(1.,double(G.PhysicalMass())/Tune.PanelMass);
         // Transfer already contains only the normal stroke. Charge the
         // bearing the same fraction of work that reached the steel.
         if((LooseBeam||(Wall&&Wall->GroundGirder()))&&Transfer.SizeSquared()<Kick.SizeSquared())
             Effort*=Transfer.SizeSquared()/Kick.SizeSquared();
+        if(ControlRun&&WallHit)
+            UE_LOG(LogTemp,Display,TEXT("Hand on wall %.3f %s radius %.1f cm effort %.2f at %s"),
+                Time,G.Pierce?TEXT("pierce"):TEXT("blunt"),Radius,Effort,*H.ImpactPoint.ToCompactString());
         if(!PointHit||!Transfer.IsZero()) Impact(H,Transfer,Effort,
-            Fastened||Prey||Chassis||PointHit||Attached||(WallHit&&Wall->Glazing())?Hand:G.PhysicalMass(),Prey||BracedPlate||JointHit?G.Body:nullptr);
+            Fastened||Prey||Chassis||PointHit||Attached||(WallHit&&Wall->Glazing())?Hand:G.PhysicalMass()*Area,Prey||BracedPlate||JointHit?G.Body:nullptr);
         if(Blocked) {
             if(!Held&&GripLoss==EGripLoss::Split) GripLoss=EGripLoss::ShieldBroken;
             // ReleasePieces has already resolved the fragments against
@@ -11813,9 +12124,9 @@ void FStreet::MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,doub
             ShoulderContact.Split=!Parts.Contains(Face);
         }
         if(MobileHit&&G.Power>.78) G.Body->AddImpulse(-Kick*.22,NAME_None,true);
+        Sound(TEXT("slam1"),H.ImpactPoint);
+        if(!RunningPrey) Shake=FMath::Max(Shake,.16f);
     }
-    Sound(TEXT("slam1"),H.ImpactPoint);
-    if(!RunningPrey) Shake=.16f;
 }
 
 V FStreet::WindupDirection(const FCreature& G,UPrimitiveComponent** SelectedPrey) const
@@ -11836,7 +12147,7 @@ V FStreet::WindupDirection(const FCreature& G,float Effort,UPrimitiveComponent**
     // Converge while a full charge can reach the point, including the
     // pad, closing motion and lunge up to peak extension.
     if(SightHit.IsValidBlockingHit()) {
-        const double Span=G.Radius()*(G.ReachScale(1.)+G.PadScale(1.));
+        const double Span=G.Radius()*(G.ReachScale(1.)+G.StrikePad(1.));
         const double Range=V::Distance(G.Pos(),SightHit.ImpactPoint);
         if(Range>Span) {
             auto* Surface=SightHit.GetComponent();
@@ -11851,7 +12162,7 @@ V FStreet::WindupDirection(const FCreature& G,float Effort,UPrimitiveComponent**
                 // A tray can meet the closing palm while the back behind it
                 // is just out of reach. Keep the sight line only when this
                 // same fixed fixture stops the pad beside the selected point.
-                const double Width=G.Radius()*G.PadScale(1.);
+                const double Width=G.Radius()*G.StrikePad(1.);
                 if(Sight.Z<0.&&View.Pitch>=-29.&&View.Pitch<=21.&&Range-Limit<=Width&&
                    Surface&&Parts.Contains(Surface)&&!Surface->IsSimulatingPhysics()) {
                     const V Tip=G.StrokePoint(1.,1.,Sight)+(Travel+Sight*G.LungeSpeed(1.f))*Peak;
@@ -11870,7 +12181,7 @@ V FStreet::WindupDirection(const FCreature& G,float Effort,UPrimitiveComponent**
     if(SightHit.IsValidBlockingHit()&&Aim==Sight&&Aim.Z<0.&&Effort>0.) {
         const double Radius=G.Radius();
         const double Reach=Radius*G.ReachScale(Effort);
-        const double Pad=Radius*G.PadScale(Effort);
+        const double Pad=Radius*G.StrikePad(Effort);
         const double Grazing=(Pad-Radius)/Reach;
         if(Aim.Z<Grazing) {
             const V From=G.Pos();
@@ -12036,7 +12347,26 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
     const bool CatchingLoad=G.SupportingLoad&&G.ContactLeft>0.f&&(G.ImpulseLeft|G.Facing)<0.;
     G.TransferImpact(Dt);
     G.WoundDelay=FMath::Max(0.f,G.WoundDelay-Dt);
-    G.Stun=FMath::Max(0.f,G.Stun-Dt);G.Cool=FMath::Max(0.f,G.Cool-Dt);G.Parry=FMath::Max(0.f,G.Parry-Dt);
+    auto& Leak=G.Puncture;
+    if(Leak.Remaining>0.f) {
+        Leak.Remaining-=Dt;
+        Leak.Next-=Dt;
+        if(Leak.Next<=0.f&&G.Hide&&G.Pose.IsValidIndex(Leak.Vertex)) {
+            const V At=G.Hide->GetComponentTransform().TransformPosition(G.Pose[Leak.Vertex]);
+            const V Flow=G.Body->GetPhysicsLinearVelocity();
+            const double Width=5.+3.*Leak.Remaining;
+            Dirty|=G.CoatHide(At,Width*1.7,-Tune.BloodPickup);
+            // Blood drains off the raised rim but pools in the bed.
+            // Keep the wet sheen and any powder on top.
+            for(int i:G.ExposedFascia) if(G.SkinFilm.IsValidIndex(i))
+                G.SkinFilm[i].Y=FMath::Max(-.02,G.SkinFilm[i].Y);
+            Dirty|=Bleed(At+Flat(Flow)*.09,Flow,Width*(1.+FMath::Min(1.,Flow.Size2D()/460.)),Width,.5f)!=nullptr;
+            Leak.Next=.68f-.105f*Leak.Remaining;
+        }
+    }
+    G.Stun=FMath::Max(0.f,G.Stun-Dt);
+    if(G.Stun<=0.f) G.BluntDrive=V::ZeroVector;
+    G.Cool=FMath::Max(0.f,G.Cool-Dt);G.Parry=FMath::Max(0.f,G.Parry-Dt);
     // E keeps the crawl while a directed strike clears the way.
     // Releasing E still braces the body for the overhead lift.
     // A neutral step between keys stops walking, not a low wind-up.
@@ -12145,7 +12475,10 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
         G.Charge=0.f;
         G.Parry=G.ParryWindow(Tune.ParryTime);
     }
+    G.Barb.Held=I.Pierce;
+    if(G.Charge<=0.f&&G.Swing<=0.f&&G.Recovery<=0.f) G.Pierce=false;
     if(Ready&&G.Parry<=0.f&&I.Strike&&G.Energy>=10) {
+        if(G.Charge<=0.f) G.Pierce=I.Pierce;
         UPrimitiveComponent* SelectedPrey=nullptr;
         V Aim=!Bore?WindupDirection(G,&SelectedPrey):HoldLow?G.Strike:(Dir(I.Move)+Up*.13).GetSafeNormal();
         if(&G==&Player&&Orbit()) HuntTarget=SelectedPrey;
@@ -12155,7 +12488,7 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
             // centre. Rest half a pad on that lip, only if the ordinary
             // upward stroke is empty and the same beam is first in reach.
             const V Offset=Overhead.ImpactPoint-P;
-            const double Width=G.Radius()*G.PadScale(NextCharge);
+            const double Width=G.Radius()*G.StrikePad(NextCharge);
             if(Offset.SizeSquared2D()>Width*Width) {
                 // At a low lip the outer part of the pad can still
                 // catch the underside at the limit of an upward blow.
@@ -12178,7 +12511,7 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
             // reach it without first hitting the road or another piece.
             const V Heading=Dir(I.Move);
             const double Power=FMath::Min(1.,G.Charge+double(Dt)/Tune.ChargeTime);
-            const double Width=R*G.PadScale(Power);
+            const double Width=R*G.StrikePad(Power);
             const double Reach=R*G.ReachScale(Power);
             const auto Stop=Trace(P,P+Heading*Reach,.91*R,G.Body,Held);
             const auto* Blocker=Parts.Find(Stop.GetComponent());
@@ -12210,6 +12543,10 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
             UE_LOG(LogTemp,Display,TEXT("Crawl strike %.2f radius %.1f direction %s power %.2f"),Time,G.Radius(),*G.Strike.ToCompactString(),G.Power);
         G.Energy=FMath::Max(0.f,G.Energy-10-30*G.Power);
         Sound(TEXT("fold1"),P);
+        // Sample the loaded stride before the lunge. A rolling release
+        // can finish uncurling before the wrist reaches its target.
+        G.StrikeRunIn=!G.Pierce&&!I.Dodge&&!I.Jump&&(I.Move|G.Strike)>.13&&BracedRise(G,Speed)?
+            FMath::Max(.0,Flat(Speed)|G.Strike):0.;
         // Brace against the road when striking upwards from a pile.
         G.StrikeLiftLeft=0.;
         if(G.Trapped&&G.Strike.Z>.8) G.Body->AddImpulse(-Up*81,NAME_None,true);
@@ -13345,6 +13682,14 @@ void FStreet::Move(FCreature& G,const FInputFrame& Input,float Dt)
             }
         }
         G.Body->AddImpulse(ImpulseSpeed,NAME_None,true);
+        if(Local&&!Ram&&!Held&&G.Hide&&!ImpulseSpeed.IsNearlyZero()) {
+            // Positive pressure pushes tissue opposite the outgoing step.
+            // A loose deck shares the impulse, so the flesh lags less.
+            const V Axis=G.Hide->GetComponentQuat().UnrotateVector(ImpulseSpeed.GetSafeNormal());
+            const double Share=FMath::Min(1.,ImpulseSpeed.Size()/Tune.Dodge);
+            G.Tissue.Strike(Up+Axis*.35,Axis,10.*Share);
+            Shake=FMath::Max(Shake,float(.06*Share));
+        }
         if(Review&&Demolition&&Local) UE_LOG(LogTemp,Display,
             TEXT("Shoulder drive %.2f mass %.2f lifted %.1f speed %.1f"),Time,Kg,Lifted,RamSpeed);
     }

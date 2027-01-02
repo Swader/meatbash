@@ -143,6 +143,7 @@ double FCreature::Support(const FPlant& Foot,V Velocity,double* WetCompression) 
 
 void FCreature::ResetImpact()
 {
+    Barb={};Puncture={};Pierce=false;Evaded=EEvasion::None;BluntDrive=V::ZeroVector;BluntStop={};StrikeRunIn=0.;
     Lean=LeanRate=ImpulseLeft=HipShift=HipRate=V::ZeroVector;
     GuardSpeedLeft=0.;
     WoundDelay=0.f;

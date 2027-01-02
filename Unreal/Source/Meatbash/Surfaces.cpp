@@ -1310,11 +1310,12 @@ static FHitResult StreetSight(UWorld* Scene,V A,V B,float Radius,const FCollisio
     return H;
 }
 
-FHitResult FStreet::Trace(V A,V B,float Radius,UPrimitiveComponent* Ignore,UPrimitiveComponent* Second) const
+FHitResult FStreet::Trace(V A,V B,float Radius,UPrimitiveComponent* Ignore,UPrimitiveComponent* Second,UPrimitiveComponent* Third) const
 {
     FCollisionQueryParams Q;
     if(Ignore) Q.AddIgnoredComponent(Ignore);
     if(Second) Q.AddIgnoredComponent(Second);
+    if(Third) Q.AddIgnoredComponent(Third);
     return StreetSight(World,A,B,Radius,Q);
 }
 

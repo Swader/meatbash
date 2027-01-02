@@ -489,6 +489,8 @@ struct FCreature
         TWeakObjectPtr<UPrimitiveComponent> Grazed;
     };
     TOptional<FFreeStroke> FreeStroke;
+    enum class EEvasion : uint8 { None, Step, Late };
+    EEvasion Evaded=EEvasion::None;
     TWeakObjectPtr<UPrimitiveComponent> Receiver;
     static constexpr float ImpactDuration=.115f;
     static constexpr float HitCooldown=.067f;
@@ -496,7 +498,18 @@ struct FCreature
     float WoundDelay=0.f;
     static constexpr float SwingDuration=.32f;
     double StrikeLiftLeft=0.; // cm/s still available from the loaded stance
+    double StrikeRunIn=0.; // forward running speed at release, before the lunge
     V ImpulseLeft=V::ZeroVector;
+    V BluntDrive=V::ZeroVector;
+    uint32 BluntStrike=0;
+    struct FBluntStop {
+        uint32 Strike=0;
+        TWeakObjectPtr<UPrimitiveComponent> Face;
+        int Item=INDEX_NONE,Step=INDEX_NONE;
+        V Normal=V::ZeroVector;
+        double Paid=0.,Impulse=0.;
+        bool Spent=false;
+    } BluntStop;
     // Only the part transmitted by held cover compresses the pectoral fold.
     double GuardSpeedLeft=0.;
     float ContactLeft=0;
@@ -564,6 +577,20 @@ struct FCreature
     static double WindupSpan(double Gather) { return .13+.414*Gather; }
     double SurfaceGrip(double Slip) const {return 1.-Slip*(Form==1?.12:.49);}
     static double PadScale(double Effort) { return .23+.42*Effort; }
+    bool Pierce=false;
+    // The pinned wrist belongs to the current stroke. The wound and
+    // fallen matter use the ordinary persistent damage records.
+    struct FBarb {
+        float Damage=0.f,Age=0.f;
+        bool Held=false;
+        V Offset=V::ZeroVector;
+    } Barb;
+    struct FPuncture {
+        int32 Vertex=INDEX_NONE;
+        float Remaining=0.f,Next=0.f;
+    } Puncture;
+    double TipRatio() const { return Pierce?1./3.:1.; }
+    double StrikePad(double Effort) const { return PadScale(Effort)*TipRatio(); }
     static double ReachScale(double Effort) { return 2.8+1.6*Effort; }
     double FullReach() const { return ReachScale(Power); }
     V StrokePoint(double Effort,double Extension,V Axis) const {
@@ -681,6 +708,8 @@ struct FCreature
     struct FWound {
         V Site;
         float Width=1.f;
+        // The open fascia lasts through later hits. Checkpoints retain the healed scar.
+        bool Barbed=false;
         static constexpr double Rim=.55,Depth=.39,Aspect=1.36;
         static FWound Partial(V At,double Loss,double Before,double Volume) {
             // A half ellipsoid in bind space. Charge the bed to the
@@ -699,6 +728,7 @@ struct FCreature
     TArray<FIntPoint> SeamSources; // New wound vertices and their surviving rim origins, for one skin submission.
     FVector4 SkinIntake{0.,0.,0.,0.}; // Local throat and progress of that submitted skin.
     TArray<FColor> Pigment;
+    TArray<int32> ExposedFascia;
     int32 ScarCount=-1;
     struct FIncision {
         int32 Vertex;
@@ -1381,7 +1411,7 @@ struct FInputFrame
     }
     bool Brace=false,Compress=false,Decoy=false,Bloom=false,Roll=false;
     bool Jump=false,Strike=false,Parry=false,Feed=false,Dodge=false,Lift=false,Sling=false,Glide=false;
-    bool LiftAgain=false;
+    bool LiftAgain=false,Pierce=false;
 };
 struct FWheel
 {
@@ -1479,6 +1509,8 @@ struct FStreet
         int32 Longer=0;
         if(FParse::Value(FCommandLine::Get(),TEXT("ResidueReviewSeconds="),Longer)&&Longer>0) return Longer;
         if(ControlRun) {
+            if(FParse::Param(FCommandLine::Get(),TEXT("StreetDefence"))) return 90;
+            if(FParse::Param(FCommandLine::Get(),TEXT("StreetDuel"))) return 60;
             if(FParse::Param(FCommandLine::Get(),TEXT("StreetGiantGait"))) return 20;
             if(FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit"))||FParse::Param(FCommandLine::Get(),TEXT("StreetGait"))) return 60;
         }
@@ -1707,6 +1739,8 @@ struct FStreet
             int Shape=INDEX_NONE,Against=INDEX_NONE;
             TArray<FReaction> Points;
             double BuckleN=0.;
+            double BluntSpeed=0.,BluntPaid=0.;
+            uint32 BluntStrike=0;
         };
         FLoad Load{};
 
@@ -1766,6 +1800,8 @@ struct FStreet
     bool TryCatch(V From,V To,double Pad,const FHitResult& Obstacle,float Before=0.f,float Dt=0.f);
     void TurnCounter(float Dt,bool Hold);
     void EndCounter();
+    static double SlamForce(double Work) { return FMath::Min(1.46,Work/14800.); }
+    double SlamYield(const FPart* Face) const;
     bool CounterImpact(const FContact& Contact,float Dt,float& ApproachTime);
     void ImpactPause(float Seconds,float Rate=.34f);
     struct FBreakPulse {
@@ -2332,6 +2368,10 @@ struct FStreet
     void Drainage(V Viewer,float Dt=0.f);
     void Precipitation(float Dt);
     float Time=0,Hour=17.87f,Rainfall=.94f,Wet=.94f,NextFlash=5,LastSave=0,Shake=0,NoticeTime=0;
+    V LensKick=V::ZeroVector;
+    float LensKickAt=-1.f;
+    float FightShoulder=0.f;
+    float RivalDraw=0.f; // intended release effort for the visible windup
     struct FStake {float PlayerKg=0,RivalKg=0,Graft=0;} Stake;
     Skin* Graft=nullptr;
     void Rematch();
@@ -2794,6 +2834,7 @@ struct FStreet
     float FormUntil=-1,QuotedLoss=0;
     void CutAttack(FCreature& G,V Contact,V Kick);
     bool CutSupport(FCreature& Attacker,FCreature& Target,V From,V To,double Radius,const FHitResult& Obstacle);
+    void WorkBarb(FCreature& G,FCreature& Target,float Dt);
     void Attack(FCreature& G,FCreature& Target,float Dt);
     void FinishStroke(FCreature& G,FCreature& Target,float& ApproachTime);
     void MeetStroke(FCreature& G,FCreature& Target,const FHitResult& H,double Radius,V PanelSpeed,float ClosingParry=0.f);
@@ -2822,7 +2863,7 @@ struct FStreet
     float PresentationDt=0,FragmentDt=0;
     void Present();
     void PlaceGrip(float Dt);
-    enum class ERecoilPress : uint8 { None, Strike, Parry };
+    enum class ERecoilPress : uint8 { None, Strike, Parry, Pierce };
     ERecoilPress RecoilPress=ERecoilPress::None;
     void ReadCombat(FInputFrame& I,const UPlayerInput& Keys,float Dt);
     void Step(APlayerController* PC,float Dt);
@@ -2833,7 +2874,7 @@ struct FStreet
     bool LeafScout=false;
     void MeasureThrow(const FMinimalViewInfo& Eye);
     void SurfaceMap(const FMinimalViewInfo& Eye);
-    FHitResult Trace(V A,V B,float Radius=0,UPrimitiveComponent* Ignore=nullptr,UPrimitiveComponent* Second=nullptr) const;
+    FHitResult Trace(V A,V B,float Radius=0,UPrimitiveComponent* Ignore=nullptr,UPrimitiveComponent* Second=nullptr,UPrimitiveComponent* Third=nullptr) const;
 };
 
 void SweepWeb(FStreet& Street,const V* Previous,double Dt);

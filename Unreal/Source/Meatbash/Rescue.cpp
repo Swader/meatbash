@@ -473,7 +473,7 @@ double FStreet::DriveThrough(FCreature& G,double Grip,float Dt,FVector2D PalmGri
     const auto* Piece=Parts.Find(Face);
     if(!Piece||Piece->Kind!=FPart::Loose||!Face->IsSimulatingPhysics()) return 0.;
     const V Root=G.Pos();
-    const double R=G.Radius(),Width=R*G.PadScale(G.Power);
+    const double R=G.Radius(),Width=R*G.StrikePad(G.Power);
     auto WithinStroke=[&](V At) {
         const V Offset=At-G.ImpactSeat;
         return (Offset|G.Strike)<=.49*Width&&V::VectorPlaneProject(Offset,G.Strike).Size()<=.39*Width&&
@@ -1782,7 +1782,7 @@ bool FStreet::BurialView(float Dt)
         const double Effort=Player.Charge>0.?Player.Charge:Player.Power;
         const double Extension=Player.Swing>.16f&&!Player.Connected?Player.ExtensionAt(Player.Swing):0.;
         Resisting=Trace(Player.StrokePoint(Effort,Extension),Player.StrokePoint(Effort,1.),
-            Core*Player.PadScale(Effort),Player.Body);
+            Core*Player.StrikePad(Effort),Player.Body);
         if(ChargingLift&&Resisting.bStartPenetrating) {
             // A broadening pad can already rest against its bearing.
             // Only use a real entry on that same surface.

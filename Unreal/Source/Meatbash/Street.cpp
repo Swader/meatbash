@@ -124,7 +124,11 @@ void AStreetPawn::BeginPlay()
     S.PlaySlot=FMath::Clamp(UGameplayStatics::GetIntOption(Mode->OptionsString,TEXT("StreetSlot"),0),0,StreetRoutes().Num()-1);
     if(S.ControlRun) S.PlaySlot=FParse::Param(FCommandLine::Get(),TEXT("StreetHatch"))?0:1;
     if(S.MasonryRun) S.PlaySlot=6;
-    const bool GiantStart=S.ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetGiantGait"));
+    const bool GiantStrikes=S.ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetGiantStrikes"));
+    const bool GiantStart=GiantStrikes||(S.ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetGiantGait")));
+    const bool DuelTest=S.ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetDuel"));
+    const bool GuardTest=S.ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetDefence"));
+    const bool StreetFight=S.CounterRun||DuelTest||GuardTest;
     if(S.TitanRun||GiantStart) S.PlaySlot=7;
     S.NewGame=UGameplayStatics::HasOption(Mode->OptionsString,TEXT("NewStreet"));
     if(S.Interactive()) {
@@ -206,7 +210,7 @@ void AStreetPawn::BeginPlay()
     else if(S.FloodRun) Start=V(1231,539,100);
     else if(S.Demolition||S.PlaySlot==3) Start=V(2010,2321,106);
     else if(S.WreckRun) Start=V(1570,-470,104);
-    else if(S.CounterRun) Start=V(-7390,-429,97);
+    else if(StreetFight) Start=V(-7390,DuelTest?429:-429,97);
     else if(S.SidewalkRun) Start=V(3385,-266,102);
     else if(S.PlaySlot==6) Start=V(1571,514,108);
     else if(S.Breach) Start=V(1740,195,95);
@@ -237,7 +241,9 @@ void AStreetPawn::BeginPlay()
         S.Player.Mass=S.Tune.TitanMass;
         // Keep the new core inside the crossing. Starting in the
         // west arm crushed its lamp and injured the player at rest.
-        Start=V(GiantStart?CityBlockCm:0.,0.,S.Player.FreeRadius()+23.);
+        // Compare wall strikes halfway along the street, clear of the
+        // signal cables across the junction. Leave their collision live.
+        Start=V(GiantStrikes?1.5*CityBlockCm:GiantStart?CityBlockCm:0.,0.,S.Player.FreeRadius()+23.);
         S.View.Pitch=-12.f;
         // Start after the storm. The wet road dries through the same
         // evaporation and grip model used when the rain stops in play.
@@ -268,7 +274,7 @@ void AStreetPawn::BeginPlay()
     // the test crosses the market instead of starting a duel there.
     const bool FarStart=Opening||(S.ControlRun&&(FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit"))||
         FParse::Param(FCommandLine::Get(),TEXT("StreetGait"))));
-    S.Spawn(S.Rival,FarStart?V(3790,-221,113):Exposed?V(-393,0,51):Barricade?V(2050,0,105):S.CounterRun?Start+V(0,464,10):(S.FloodRun||S.WreckRun||S.RemainsRun||GiantStart)?V(-3560,117,105):V(767,154,100),3);
+    S.Spawn(S.Rival,FarStart?V(3790,-221,113):Exposed?V(-393,0,51):Barricade?V(2050,0,105):StreetFight?Start+V(0,DuelTest?-1090:464,10):(S.FloodRun||S.WreckRun||S.RemainsRun||GiantStart)?V(-3560,117,105):V(767,154,100),3);
     if(S.RemainsRun) {S.Rival.Stun=1.e4f;S.Hour=15.2f;S.Rainfall=0;}
     if(S.SurgeRun||S.PlaySlot==2) {S.View.Yaw=180;S.Player.Facing=-V::ForwardVector;}
     if(S.FloodRun) {S.SideView=true;S.View.Yaw=142;S.Player.Facing=Dir(S.View.Vector());}
@@ -284,7 +290,11 @@ void AStreetPawn::BeginPlay()
         UE_LOG(LogTemp,Display,TEXT("%s replay uses mouse orbit"),S.Demolition?TEXT("Collapse"):S.CounterRun?TEXT("Counter"):TEXT("Carry"));
     }
     if(S.WreckRun) {S.Hour=17.55f;S.SideView=true;S.View.Yaw=180;S.Player.Facing=-V::ForwardVector;}
-    if(S.CounterRun) {S.Hour=15.64f;S.Locked=true;S.View.Yaw=90;S.Player.Facing=V::RightVector;S.Rival.Facing=-V::RightVector;}
+    if(StreetFight) {
+        S.Hour=15.64f;S.Locked=true;S.View.Yaw=DuelTest?-90.:90.;
+        S.Player.Facing=DuelTest?-V::RightVector:V::RightVector;
+        S.Rival.Facing=-S.Player.Facing;
+    }
     if(S.SidewalkRun) {
         S.View=Rot(-11,193,0);
         S.Player.Facing=Dir(S.View.Vector());
@@ -420,7 +430,13 @@ static double ChaseRange(const FStreet& S,double Radius,double Adult)
 {
     const double Chase=FMath::Lerp(double(S.Tune.HatchBoom),536.,Adult);
     const double Lead=FMath::Min(173.,S.Player.Body->GetPhysicsLinearVelocity().Size2D()*.15);
-    return FMath::Max(Chase,S.Tune.GiantBoom*Radius)+Lead*(.32+.68*Adult);
+    const double Range=FMath::Max(Chase,S.Tune.GiantBoom*Radius)+Lead*(.32+.68*Adult);
+    if(!S.Orbit()||!S.Targeting()||S.Held||S.FightShoulder==0.f||(!S.WatchingScout()&&!S.Rival.Body)) return Range;
+    // At arm's length the ordinary chase lead pulls the camera away
+    // just as a lunge begins. Leave room for both bodies in profile.
+    const double Gap=V::Distance(S.Player.Pos(),S.TrackedPosition());
+    const double Close=FMath::Max(4.65*Radius,.86*Gap+2.42*Radius);
+    return FMath::Lerp(Range,FMath::Min(Close,Range),double(FMath::Abs(S.FightShoulder)));
 }
 
 // The first transition after an input edge tells whether a key was
@@ -456,6 +472,15 @@ void FStreet::ReadCombat(FInputFrame& I,const UPlayerInput& Keys,float Dt)
     const bool FreshStrike=Keys.WasJustPressed(EKeys::J)||Keys.WasJustPressed(EKeys::LeftMouseButton);
     // A tap on the last tick of a throw still belongs to the occupied hand.
     I.Strike=!Held&&(FreshStrike||Keys.IsPressed(EKeys::J)||Keys.IsPressed(EKeys::LeftMouseButton));
+    // Sample the modifier at the press, even if both keys came up this tick.
+    I.Pierce=Keys.IsPressed(EKeys::H);
+    if(FreshStrike&&I.Strike) {
+        uint32 Edge=MAX_uint32;
+        for(const auto& Button:{EKeys::J,EKeys::LeftMouseButton})
+            if(const auto* Key=Keys.GetKeyState(Button);Key&&!Key->EventCounts[IE_Pressed].IsEmpty())
+                Edge=FMath::Min(Edge,Key->EventCounts[IE_Pressed][0]);
+        I.Pierce=DownAfter(Keys,EKeys::H,Edge);
+    }
     I.Parry=Keys.WasJustPressed(EKeys::K)||Keys.WasJustPressed(EKeys::RightMouseButton);
     I.Brace=Keys.IsPressed(EKeys::K)||Keys.IsPressed(EKeys::RightMouseButton);
     // Honor the release of an existing windup or caught wrist even
@@ -476,9 +501,13 @@ void FStreet::ReadCombat(FInputFrame& I,const UPlayerInput& Keys,float Dt)
         return;
     }
     if(I.Parry) RecoilPress=ERecoilPress::Parry;
-    else if(FreshStrike) RecoilPress=Player.Energy>=10.f?ERecoilPress::Strike:ERecoilPress::None;
+    else if(FreshStrike) RecoilPress=Player.Energy<10.f?ERecoilPress::None:
+        I.Pierce?ERecoilPress::Pierce:ERecoilPress::Strike;
     if(Player.Cool<=Dt) {
-        I.Strike|=RecoilPress==ERecoilPress::Strike&&Player.Energy>=10.f;
+        if((RecoilPress==ERecoilPress::Strike||RecoilPress==ERecoilPress::Pierce)&&Player.Energy>=10.f) {
+            I.Strike=true;
+            I.Pierce=RecoilPress==ERecoilPress::Pierce;
+        }
         I.Parry|=RecoilPress==ERecoilPress::Parry;
         RecoilPress=ERecoilPress::None;
     }
@@ -884,8 +913,8 @@ void FStreet::Step(APlayerController* PC,float Dt)
         FCollisionQueryParams Sight;
         Sight.AddIgnoredComponent(Player.Body);
         StreetLens::IgnoreHeld(*this,Sight);
-        auto Shortfall=[&](double Bearing) {
-            const V End=StreetLens::Eye(P,Radius,Rot(View.Pitch,Bearing,0.),Boom,StreetLens::LockOffset);
+        auto Shortfall=[&](double Bearing,double Offset=StreetLens::LockOffset) {
+            const V End=StreetLens::Eye(P,Radius,Rot(View.Pitch,Bearing,0.),Boom,Offset);
             FHitResult Block;
             // A loose panel can hide a permanent wall behind it.
             // Track the wall here and let the orbit solver move the
@@ -975,6 +1004,49 @@ void FStreet::Step(APlayerController* PC,float Dt)
         LockBearing=Azimuth;
         const double Pan=Orbit()?StreetLens::LockStep(P-Camera,Radius,Dt,LockShoulder.Get(1.)):280.*Dt;
         View.Yaw=FMath::FixedTurn(View.Yaw,LockBearing,Pan);
+
+        // Choose the strike shoulder against the same walls as the
+        // normal lock. Measure from the line of attack. Adding another
+        // turn to an already deflected view could point it backwards.
+        double Bank=0.;
+        if(Orbit()&&!Held&&!Strand.Stuck&&Strand.Grip<=0.&&!Counter.Turning()&&Tune.CameraPair>0.) {
+            const auto& Foe=WatchingScout()?Scout:Rival;
+            const double Gap=V::Distance(P,Opposing);
+            const double Span=Radius+Foe.Radius();
+            const double Near=1.-FMath::SmoothStep(2.4*Span,4.6*Span,Gap);
+            const double Winding=FMath::SmoothStep(.0,.24,double(FMath::Max(Player.Charge,Foe.Charge)));
+            // A second draw can begin during the retraction. Hold the
+            // open side long enough to show the tear before returning.
+            const double Follow=LensKickAt>=0.f?1.-FMath::SmoothStep(.95,1.58,double(Time-LensKickAt)):0.;
+            // The strongest hit opens the largest gap. Let the
+            // recoil travel through that gap before closing the view.
+            const double Recoil=Follow*(1.-FMath::SmoothStep(4.6*Span,6.2*Span,Gap));
+            const double Action=Tune.CameraPair*FMath::Max(Recoil,Near*(Player.Swing>0.f||Foe.Swing>0.f?1.:Winding));
+            if(Action>0.) {
+                double Best=DBL_MAX;
+                const double Turn=FMath::FindDeltaAngleDegrees(View.Yaw,Direct);
+                constexpr double Limit=StreetLens::FightArc;
+                const double Current=StreetLens::ProfileView(Camera,P,Opposing);
+                for(double Side:{1.,-1.}) for(double Arc:{Limit,54.,30.,0.}) {
+                    const double CandidateBank=Action*FMath::Clamp(Side*Arc-Turn,-Limit,Limit)/Limit;
+                    const double Candidate=View.Yaw-Limit*CandidateBank;
+                    const V Right=Up^Dir(Rot(0.,Candidate,0.).Vector());
+                    const double Offset=StreetLens::FightOffset(StreetLens::LockOffset,
+                        .5*((Opposing-P)|Right)/Radius,CandidateBank);
+                    const double MissingRoom=Shortfall(Candidate,Offset);
+                    const double Room=Boom-MissingRoom;
+                    const double Slew=FMath::FindDeltaAngleDegrees(Lens.Yaw,Candidate);
+                    const V At=StreetLens::Eye(P,Radius,Rot(View.Pitch,Candidate,0.),Room,Offset);
+                    const double ExposureSide=StreetLens::ProfileView(At,P,Opposing);
+                    const double ShoulderCost=MissingRoom+4.*FMath::Max(.0,4.25*Radius-Room)+Radius*(
+                        .42*FMath::Square(Slew/Limit)+5.*FMath::Square(1.-FMath::Abs(ExposureSide))+
+                        1.15*FMath::Max(.0,-Current*ExposureSide));
+                    if(ShoulderCost<Best) {Best=ShoulderCost;Bank=CandidateBank;}
+                }
+            }
+        }
+        const bool Opening=FMath::Abs(Bank)>FMath::Abs(FightShoulder);
+        FightShoulder=FMath::FInterpConstantTo(FightShoulder,float(Bank),Dt,Opening?2.75f:1.75f);
     }
     // The test player pans back toward the loaded side before
     // driving across the lane, using the ordinary orbit and boom.
@@ -1988,6 +2060,34 @@ void FStreet::UpdateLeafSight(float Dt)
             (*LeafMaterial)->SetScalarParameterValue(TEXT("LockWeight"),LeafWeight);
         }
     }
+}
+
+// Project both the current silhouette and its short approach
+// in one pass. A dangling hand or an unplanted heel can pass
+// well below the support points during a throw.
+static V BodyPitchLimits(const FCreature& Body,V Travel,V Camera,V Heading,double VerticalRoom,V Vertical=Up) {
+    double Low=DBL_MAX,Next=DBL_MAX,Top=-DBL_MAX;
+    for(auto* SurfaceBody:{Body.Hide,Body.Tendon}) {
+        if(!SurfaceBody||!SurfaceBody->IsVisible()) continue;
+        const auto* SkinData=SurfaceBody->GetProcMeshSection(0);
+        if(!SkinData) continue;
+        const auto& X=SurfaceBody->GetComponentTransform();
+        const V EyeLocal=X.InverseTransformPosition(Camera);
+        const V Ahead=X.InverseTransformVectorNoScale(Heading)*X.GetScale3D();
+        const V High=X.InverseTransformVectorNoScale(Vertical)*X.GetScale3D();
+        const double Delta=Travel|Heading,Climb=Travel|Vertical;
+        for(const auto& Vertex:SkinData->ProcVertexBuffer) {
+            const V Ray=Vertex.Position-EyeLocal;
+            const double D=Ray|Ahead,Z=Ray|High;
+            const double Slope=Z/FMath::Max(.01,D);
+            Low=FMath::Min(Low,Slope);
+            Top=FMath::Max(Top,Slope);
+            Next=FMath::Min(Next,(Z+Climb)/FMath::Max(.01,D+Delta));
+        }
+    }
+    return V(FMath::RadiansToDegrees(FMath::Atan(Low))+VerticalRoom,
+             FMath::RadiansToDegrees(FMath::Atan(Next))+VerticalRoom,
+             FMath::RadiansToDegrees(FMath::Atan(Top))-VerticalRoom);
 }
 
 void FStreet::CameraStep(float Dt,V BodyStep)
@@ -3232,7 +3332,7 @@ void FStreet::CameraStep(float Dt,V BodyStep)
         if(Duel&&ActiveBlow>0.&&Chewing<=0.&&!ShowImpact) {
             const V Along=Dir(OpposingRoot-Root),Side=Up^Along;
             const double Gap=V::Distance(OpposingRoot,Root);
-            const double Rim=(HandAt|Along)+RoomForBoth*Player.PadScale(Windup)*(Player.Strike|Along);
+            const double Rim=(HandAt|Along)+RoomForBoth*Player.StrikePad(Windup)*(Player.Strike|Along);
             const double ArmSide=(Camera-Root)|Side;
             if(Rim>0.&&Gap>0.&&ArmSide*(Orbit|Side)>0.) {
                 // At transverse distance L the two centre rays span
@@ -3987,38 +4087,11 @@ void FStreet::CameraStep(float Dt,V BodyStep)
         // Look a short distance ahead when a released foot is closing
         // on the eye. A rising leg still has to clear its current pose.
         const double ApproachRate=FMath::SmoothStep(.04,.62,-(Heading|FootTravel)/Foe.Radius());
-        // Project both the current silhouette and its short approach
-        // in one pass. A dangling hand or an unplanted heel can pass
-        // well below the support points during a throw.
-        auto Outline=[&](const FCreature& Body,V Travel) {
-            double Low=DBL_MAX,Next=DBL_MAX,Top=-DBL_MAX;
-            for(auto* SurfaceBody:{Body.Hide,Body.Tendon}) {
-                if(!SurfaceBody||!SurfaceBody->IsVisible()) continue;
-                const auto* SkinData=SurfaceBody->GetProcMeshSection(0);
-                if(!SkinData) continue;
-                const auto& X=SurfaceBody->GetComponentTransform();
-                const V EyeLocal=X.InverseTransformPosition(Camera);
-                const V Ahead=X.InverseTransformVectorNoScale(Heading)*X.GetScale3D();
-                const V High=X.InverseTransformVectorNoScale(Up)*X.GetScale3D();
-                const double Delta=Travel|Heading;
-                for(const auto& Vertex:SkinData->ProcVertexBuffer) {
-                    const V Ray=Vertex.Position-EyeLocal;
-                    const double D=Ray|Ahead,Z=Ray|High;
-                    const double Slope=Z/FMath::Max(.01,D);
-                    Low=FMath::Min(Low,Slope);
-                    Top=FMath::Max(Top,Slope);
-                    Next=FMath::Min(Next,(Z+Travel.Z)/FMath::Max(.01,D+Delta));
-                }
-            }
-            return V(FMath::RadiansToDegrees(FMath::Atan(Low))+VerticalRoom,
-                     FMath::RadiansToDegrees(FMath::Atan(Next))+VerticalRoom,
-                     FMath::RadiansToDegrees(FMath::Atan(Top))-VerticalRoom);
-        };
         // During a pivot the loaded hip can hang below the planted
         // heel. Include the same projected outline for both sides.
-        const V NearBody=Outline(Player,V::ZeroVector);
+        const V NearBody=BodyPitchLimits(Player,V::ZeroVector,Camera,Heading,VerticalRoom);
         Sole=FMath::Min(Sole,NearBody.X);
-        const V Extent=Outline(Foe,FootTravel);
+        const V Extent=BodyPitchLimits(Foe,FootTravel,Camera,Heading,VerticalRoom);
         // Long steps can use the space reserved above the other
         // fighter. Share the remaining margin instead of forcing the
         // full lower margin and cutting off the far shoulder.
@@ -4086,11 +4159,43 @@ void AStreetPawn::CalcCamera(float Dt,FMinimalViewInfo& Out)
     }
     // Shake the lens about the eye. Neither the collision sweep nor
     // the direction used to aim the next strike inherits this rotation.
-    if(S.Shake>0.f) {
-        const double Amplitude=FMath::Min(1.,S.Shake*3.1)*S.Tune.CameraShake;
-        Out.Rotation+=Rot(1.34*Amplitude*FMath::Sin(48.*S.Time),
-            .67*Amplitude*FMath::Sin(37.*S.Time),.88*Amplitude*FMath::Cos(28.*S.Time));
-        Out.FOV+=float(4.2*Amplitude*Amplitude);
+    const double KickAge=S.Time-S.LensKickAt;
+    const bool Recoiling=KickAge>=0.&&KickAge<.15;
+    if(S.Shake>0.f||Recoiling) {
+        const double Amplitude=FMath::Min(1.,S.Shake*3.1);
+        double Pitch=Amplitude*FMath::Sin(48.*S.Time),Yaw=Amplitude*FMath::Sin(37.*S.Time);
+        if(Recoiling) {
+            // Pitch for a head-on blow. Keep the existing angular limits.
+            const V Local=S.Lens.UnrotateVector(S.LensKick)*FMath::Square(1.-KickAge/.15);
+            Pitch=FMath::Clamp(Pitch+Local.Z-.75*Local.X,-1.,1.);
+            Yaw=FMath::Clamp(Yaw+Local.Y,-1.,1.);
+        }
+        const double Scale=S.Tune.CameraShake;
+        Out.Rotation+=Rot(1.34*Pitch*Scale,.67*Yaw*Scale,.88*Amplitude*Scale*FMath::Cos(28.*S.Time));
+        Out.FOV=FMath::Min(StreetLens::MaxFOV,Out.FOV+float(4.2*FMath::Square(Amplitude*Scale)));
+    }
+    // A wall can shorten the boom while the grounded hip continues
+    // its pivot. Fit the actual outline after recoil, including roll
+    // allowance. This is a lock-on correction, never a mouse input.
+    if(S.Orbit()&&S.Targeting()&&!S.Held&&S.Player.Body&&S.Tune.CameraPair>0.&&S.BurialClip<=0) {
+        const double Depth=((S.Player.Pos()-Out.Location)|Out.Rotation.Vector())/S.Player.Radius();
+        if(Depth>0.&&Depth<4.6) {
+            const double Mix=FMath::Clamp(double(S.Tune.CameraPair),0.,1.);
+            const double Tight=1.-FMath::SmoothStep(3.35,4.6,Depth);
+            Out.FOV=FMath::Max(Out.FOV,float(FMath::Lerp(double(StreetLens::FOV),double(StreetLens::MaxFOV),Mix*Tight)));
+            // A steep lock can look behind the plumb line through
+            // the eye. Use the actual lens basis to measure that heel.
+            const V Heading=Out.Rotation.Vector();
+            const double Half=FMath::RadiansToDegrees(FMath::Atan(
+                FMath::Tan(FMath::DegreesToRadians(.5*Out.FOV))/Out.AspectRatio))-1.4;
+            const V Limit=BodyPitchLimits(S.Player,V::ZeroVector,Out.Location,Heading,Half,Out.Rotation.RotateVector(Up));
+            // Once the body alone fills the gate, share the error at
+            // both edges instead of following a single swinging foot.
+            const double High=FMath::Max(Limit.X,.5*(Limit.X+Limit.Z));
+            const double Low=FMath::Min(Limit.Z,High);
+            const double Pitch=FMath::Clamp(0.,Low,High);
+            Out.Rotation.Pitch+=FMath::Clamp(Pitch,-16.,10.)*Mix*FMath::SmoothStep(0.,.2,Tight);
+        }
     }
     if(S.RouteEye.IsSet()) {
         Out.Location=S.RouteEye->At;Out.Rotation=S.RouteEye->Look;Out.FOV=S.RouteEye->FOV;
@@ -4142,7 +4247,7 @@ void AStreetPawn::CalcCamera(float Dt,FMinimalViewInfo& Out)
             }
             return FVector4(Left,Right,Top,Bottom);
         };
-        const auto A=Bounds(S.Player),B=S.ControlRun?FVector4(0.,0.,0.,0.):Bounds(S.Rival);
+        const auto A=Bounds(S.Player),B=S.ControlRun&&(!S.Targeting()||!S.Rival.Body)?FVector4(0.,0.,0.,0.):Bounds(S.Rival);
         if(S.ControlRun) {
             // The rig above uses a fixed horizontal gate to compare
             // arm measurements. Actual play holds the vertical field
@@ -5259,6 +5364,13 @@ void AStreetHUD::DrawHUD()
     const FString NoticeText=StreetLens::NoticeLine(S);
     if(!S.Defeat&&S.Counter.Turning())
         Label(W*.04,H*.06,TEXT("ARM CAUGHT     /     RELEASE PARRY TO THROW"),1.04f,Paper);
+    else if(!S.Defeat&&S.Player.Barb.Damage>0.f)
+        Label(W*.04,H*.06,TEXT("PINNED     /     RELEASE H TO TEAR FREE"),1.04f,Paper);
+    else if(!S.Defeat&&S.Player.Pierce&&S.Player.Charge>0.f&&Action.IsEmpty()) {
+        Label(W*.04,H*.06,TEXT("PIERCE     /     HOLD H TO PIN"),1.04f,PlayerInk);
+        DrawRect(Ink,W*.04,H*.06+26*Scale,197*Scale,6*Scale);
+        DrawRect(PlayerInk,W*.04,H*.06+26*Scale,S.Player.Charge*197*Scale,6*Scale);
+    }
     else if(!Action.IsEmpty()&&NoticeText.IsEmpty()) {
         const bool Lift=S.Player.Trapped&&S.Player.Strike.Z>.8;
         const float X=W*.04f,Y=H*.06f;

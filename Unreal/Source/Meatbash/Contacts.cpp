@@ -718,6 +718,15 @@ void FStreet::CollectContacts(const Chaos::FCollisionEventData& Event)
             Hit.PenetrationDepth=Point.PenetrationDepth;
             FContact& Report=Contacts.Add_GetRef({Self,Hit,Impulse,Approach});
             auto& Load=Report.Load;
+            // Capture the cause with the solved pair. Another punch may
+            // arrive before ProcessContacts consumes this step's reports.
+            if(IntoWall&&!ThrownSide&&Core->Stun>0.f&&!Core->BluntDrive.IsZero()&&
+               (Other?Other->Kind==FPart::Wall&&(Other->Masonry()||Other->Glazing()):Buildings.Contains(Victim))) {
+                const double Paid=1.-FMath::SmoothStep(0.f,FCreature::ImpactDuration,Core->ContactLeft);
+                Load.BluntSpeed=Paid*FMath::Max(.0,-(Core->BluntDrive|Normal));
+                Load.BluntPaid=Paid;
+                Load.BluntStrike=Core->BluntStrike;
+            }
             Load.Shape=Pair.Reverse?Point.ShapeIndex2:Point.ShapeIndex1;
             Load.Against=Pair.Shape;
             if(Pair.Extra!=INDEX_NONE&&Size>0.&&!BrickJoints.IsEmpty()&&

@@ -49,8 +49,10 @@ STREET_SETTING("Movement", BrakeBend, 0.48, 0, 0.86, 0.02, "Braking crouch", "Ma
 STREET_SETTING("Movement", TissuePressure, 1, 0, 2, 0.05, "Tissue pressure", "Resistance to lost volume. High values push debris away and preserve a thicker core.")
 
 STREET_SETTING("Combat", Strike, 1, 0.1, 3, 0.05, "Strike power", "Scales impact speed and work for both monsters.")
-STREET_SETTING("Combat", ChargeTime, 0.8, 0.1, 3, 0.05, "Charge time  s", "Seconds from a tap to full strength with full stamina.")
+STREET_SETTING("Combat", ChargeTime, 0.8, 0.1, 3, 0.05, "Charge time  s", "Hold J or left mouse to charge. Hold H first to pierce. Release to strike.")
 STREET_SETTING("Combat", HitQueue, 0.067, 0, 0.18, 0.005, "Follow-up buffer  s", "Keep one strike or parry tap during the last part of recovery after a hit. Zero disables it.")
+STREET_SETTING("Combat", BluntTear, 0.26, 0.05, 1, 0.01, "Blunt tissue loss", "Fraction of a blunt wound torn loose by a similar-sized opponent. Does not change knockback.")
+STREET_SETTING("Combat", PinTime, 0.72, 0, 1.5, 0.02, "Pin time  s", "Keep holding H after a charged pierce to hold the wound. Release H to tear free.")
 STREET_SETTING("Combat", WristReturn, 1.85, 0, 3.2, 0.05, "Wrist recoil", "How strongly a stopped strike pulls the hand back. Zero keeps only the resting muscle tone.")
 STREET_SETTING("Combat", Damage, 1, 0.1, 3, 0.05, "Injury", "Amount of flesh lost when a creature is wounded.")
 STREET_SETTING("Combat", SeverKg, 23, 1, 160, 1, "Leg loss  kg", "Minimum wound for loss of a planted or swinging leg. The torn flesh must also cover the weight of the whole foot and calf.")
@@ -185,6 +187,7 @@ STREET_SETTING("Dust and exposure", DayHighlights, 0.54, 0.3, 1, 0.02, "Sunlit c
 STREET_SETTING("Dust and exposure", DayIris, 6, 1, 12, 0.5, "Iris speed  EV/s", "How fast the camera adjusts when you leave shade in daylight.")
 
 STREET_SETTING("Counter", ParryTime, 0.14, 0.045, 0.32, 0.005, "Parry window  s", "Time a tap can turn an incoming attack aside. Form and swing power change the catch window.")
+STREET_SETTING("Counter", DodgeGrace, 0.18, 0, 0.32, 0.005, "Dodge window  s", "Time a grounded Shift step can slip a punch. Step just before contact for a longer counter opening.")
 STREET_SETTING("Counter", StepTime, 0.215, 0.08, 0.42, 0.005, "Sidestep window  s", "Step across a punch and parry as the pad passes to catch the striking arm.")
 STREET_SETTING("Counter", SwingSpeed, 1570, 400, 2550, 30, "Swing speed  cm/s", "Maximum tangential drive at equal weight. Heavy opponents and poor footing slow the turn.")
 STREET_SETTING("Counter", CounterDraw, 0.36, 0, 0.7, 0.02, "Counter pull  radii", "How far a fully braced arm draws the opponent toward the shoulder. A sliding foot reduces the pull.")

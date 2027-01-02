@@ -79,6 +79,18 @@ namespace StreetLens {
     }
     constexpr double LockRange=3.72;
     constexpr double LockOffset=.56;
+    constexpr double FightArc=76.;
+    // Signed side of the striking axis seen from the actual eye.
+    // Zero means the two bodies overlap regardless of the lens yaw.
+    inline double ProfileView(FVector Eye,FVector Body,FVector Foe) {
+        const FVector Side=FVector::UpVector^(Foe-Body).GetSafeNormal2D();
+        return Side|(Eye-Body).GetSafeNormal2D();
+    }
+    inline double FightOffset(double From,double HalfGap,double Bank) {
+        const double Side=FMath::Sign(Bank);
+        const double Space=Side*FMath::Clamp(Side*HalfGap,LockOffset,1.8);
+        return FMath::Lerp(From,Space,FMath::Abs(Bank));
+    }
     inline double OrbitStep(double Radius,double Dt) {return FMath::Max(420.,Radius*11.4)*Dt;}
     // At range, even a clear eye cannot follow a full lock turn in
     // one step. The chord of a yaw change spans 2 r sin(angle / 2).
@@ -342,7 +354,10 @@ namespace StreetLens {
     }
     inline bool CoreFits(FVector Local,double Radius,double Gate) {
         const double Half=FMath::DegreesToRadians(.5*Gate);
+        // A wide recovery lens may fit the silhouette, yet leave the
+        // centre outside the normal guide when the lens closes.
         return Local.X*FMath::Sin(Half)-FMath::Abs(Local.Y)*FMath::Cos(Half)>=Radius&&
+            FMath::Abs(Local.Y)+GuideInset<Local.X*FMath::Tan(FMath::DegreesToRadians(.5*FOV))&&
             FMath::Abs(Local.Z)<CentreSlope*Local.X;
     }
     // A railing can block the eye's orbit before the lock finishes

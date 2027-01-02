@@ -7,7 +7,9 @@ const crossing=log.includes('-StreetCrossing')
 const circuit=log.includes('-StreetCircuit')
 const gait=log.includes('-StreetGait')
 const giantGait=log.includes('-StreetGiantGait')
-const frames=circuit||gait?1440:giantGait?480:crossing?408:288
+const duel=log.includes('-StreetDuel')
+const defence=log.includes('-StreetDefence')
+const frames=defence?2160:circuit||gait||duel?1440:giantGait?480:crossing?408:288
 const rows=[],eyes=[]
 for(const line of log.split(/\r?\n/)) {
   const match=/LogTemp: Display: (Controls|Orbit) (\d+) (.+)/.exec(line)
@@ -67,6 +69,11 @@ for(const [i,p] of rows.entries()){
   const lens=eyes[i]
   assert.equal(p.shot,i+1)
   assert.equal(lens.shot,p.shot)
+  if(duel||defence) {
+    // Target lock steers the lens independently of the raw mouse.
+    assert(Number.isFinite(lens.yaw)&&Math.abs(lens.pitch)<90,'Invalid locked camera at '+p.shot)
+    continue
+  }
   if(i&&(latch||leapAway||hang||kick||descend||pendulum)) {
     const [,x,y,z,r]=screen[i], [,a,b,c]=screen[i-1]
     assert(Math.abs(y/x-b/a)*.63<.16,'Lateral player jump at '+p.shot)
@@ -288,6 +295,35 @@ if(cable) {
   assert(loads.slice(0,-1).every(p=>p[2]<=2.4&&p[1]===loads.at(-1)[1]),'Reacquired a broken support')
   assert(rows.at(-1).feet>0&&rows.at(-1).pz<135,'Failed to settle after losing a hold')
   console.log('STREET CABLE PASS',loads.at(-1))
+  process.exit(0)
+}
+if(log.includes('-StreetGiantStrikes')) {
+  const hits=[...log.matchAll(/Hand on wall (\S+) (blunt|pierce) radius (\S+) cm effort (\S+)/g)]
+  console.log('Colossus wall hits',hits.map(m=>m.slice(1)))
+  assert.deepEqual(hits.map(m=>m[2]),['pierce','blunt'],'Missing the two facade contacts')
+  assert(+hits[1][3]>2*Number(hits[0][3]),'Fist and point have the same contact patch')
+  assert(/Local wall failure, [1-9]/.test(log),'No facade damage')
+  process.exit(0)
+}
+if(duel||defence) {
+  const count=pattern=>[...log.matchAll(pattern)].length
+  assert(count(/Lock sight [1-9]/g)>frames*.9,'Lost target lock')
+  const punches=count(/Stroke \S+ blunt .* by player /g)
+  if(duel) {
+    const points=count(/Stroke \S+ pierce .* by player /g)
+    const cuts=count(/Barb withdrew [^\n]*lost [1-9]/g)
+    console.log('Duel contacts',{punches,points,cuts})
+    assert(punches>=3&&points>=3&&cuts>=3,'Missing punches or punctures')
+    assert(/Local wall failure, [1-9]/.test(log),'No facade breach')
+  } else {
+    assert(log.includes('Wrist caught at')&&log.includes('Wrist released at'),'No catch and throw')
+    assert(log.includes('Palm deflection'),'No parry')
+    const late=[...log.matchAll(/Dodge (\S+) arrival \S+ late 1/g)].map(m=>+m[1])
+    const reply=[...log.matchAll(/Stroke (\S+) blunt .* by player /g)].map(m=>+m[1])
+    assert(late.some(t=>reply.some(r=>r>t&&r-t<1.3)),'No late dodge into a counter')
+    assert(rows.some(p=>p.shot>=84*24&&p.stun>0)&&/Stroke \S+ blunt .* by rival /.test(log),'No unguarded hit')
+  }
+  console.log(duel?'DUEL EVENTS PASS':'DEFENCE EVENTS PASS')
   process.exit(0)
 }
 if(gait||giantGait) {

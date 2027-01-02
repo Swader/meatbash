@@ -1,4 +1,5 @@
 #include "Simulation.h"
+#include "StreetLens.h"
 #include "FractureBond.h"
 #include "ContactHull.h"
 #include "BracketLoad.h"
@@ -6220,7 +6221,7 @@ int FStreet::ReleasePieces(UPrimitiveComponent* M,const FPart& Slab,const FHitRe
     });
     for(auto* Animal:Pressing) {
         const V Seat=Parent.TransformPosition(Animal->ContactLocal);
-        const double Width=Animal->Radius()*Animal->PadScale(Animal->Power);
+        const double Width=Animal->Radius()*Animal->StrikePad(Animal->Power);
         const auto Patch=Trace(Animal->Pos(),Seat+Animal->Strike*(Width*.12),Width,Animal->Body);
         auto* Child=Patch.GetComponent();
         if(!Released.Contains(Child)||Patch.bStartPenetrating||V::Dist(Patch.Location,Seat)>Width*.22) continue;
@@ -7780,6 +7781,10 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
             for(auto* Vehicle:Vehicles) Query.AddIgnoredComponent(Vehicle);
             World->LineTraceSingleByChannel(Member,At-Axis*57,At+Axis*115,ECC_Camera,Query);
             auto* Original=Parts.Find(Member.GetComponent());
+            if(ControlRun||Review) UE_LOG(LogTemp,Display,
+                TEXT("Envelope transfer %.3f site %d member %s finish %s accepted %d at %s"),
+                Time,*Site,*GetNameSafe(Member.GetComponent()),Original?*Original->Finish:TEXT("none"),
+                int(Original&&Original->Site==*Site),*At.ToCompactString());
             if(Original&&Original->Site==*Site) Impact(Member,Velocity,Force,StrikerKg,Striker);
         }
         return;
@@ -7877,7 +7882,18 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
             for(const auto& Pane:Panes)
                 Eject(Pane.Center,Axis*(Impulse/Kg),13,ESpall::Glass,V::ZeroVector,Pane.Area());
             Eject(At,H.ImpactNormal*215.+Up*99.,19,Panel.Spall());
-            Plume(At,H.ImpactNormal*218.+Up*89.,FMath::Max(Panel.Size.Y,Panel.Size.Z));
+            // A whole bay shears along its mortar bed. Powder vents
+            // from the two crushed jambs as the panel opens. Air in the
+            // opening stays clear until the two columns spread.
+            const V Jamb=Panel.Angle.RotateVector(V::RightVector);
+            const V VentFace=Panel.Center+H.ImpactNormal*(Panel.Size.X*.5);
+            const double BayWidth=Panel.Size.Y,BayHeight=Panel.Size.Z;
+            const double VentSize=FMath::Sqrt(.5*BayWidth*BayHeight);
+            for(double Side:{-1.,1.}) {
+                const V Out=Jamb*Side;
+                const V Vent=VentFace+Out*(.46*BayWidth);
+                Plume(Vent,H.ImpactNormal*175.+Out*116.+Up*89.,VentSize);
+            }
             Sound(TEXT("spall1"),At);
             UE_LOG(LogTemp,Display,TEXT("Local wall failure, %.0f kg released from %.0f kg at %s site %d, seam %.0f J motion %.0f J remaining %.0f J"),
                 Kg,Original.Kilograms(),*Panel.Center.ToCompactString(),Panel.Site,Cut,Motion,Load->Work);
@@ -7993,6 +8009,9 @@ void FStreet::Impact(const FHitResult& H,V Velocity,float Force,double StrikerKg
     if(!JoinedBed) Found->Wear+=Bearing?Found->SupportDamage(Velocity,H.ImpactNormal,StrikerKg,Tune):Force;
     Dirty=true;
     const float Threshold=Tune.Threshold(*Found);
+    if((ControlRun||Review)&&Found->Kind==FPart::Wall) UE_LOG(LogTemp,Display,
+        TEXT("Wall wear %.3f site %d member %s finish %s at %s work %.1f J added %.5f total %.5f threshold %.5f"),
+        Time,Found->Site,*GetNameSafe(Object),*Found->Finish,*At.ToCompactString(),PunchWork,Force,Found->Wear,Threshold);
     // An unbolted case still takes the stroke, even when its seams hold.
     if(Found->Kind==FPart::Loose&&Found->Finish==TEXT("display")) {
         const double Kg=Object->GetMass();
@@ -9246,6 +9265,9 @@ void FStreet::DustStep(float Dt)
     TArray<FCoreFlow,TInlineAllocator<3>> Cores;
     for(auto* G:{&Player,&Rival,&Scout}) if(G->Body&&G->Body->IsPhysicsCollisionEnabled())
         Cores.Add({G->Pos(),G->Body->GetPhysicsLinearVelocity(),G->Radius(),G});
+    const auto* MarkedFoe=WatchingScout()?&Scout:&Rival;
+    const double PairView=LockShoulder.Get(Targeting()?1.:0.);
+    const double ShoulderView=FMath::Max(PairView,Player.Body?StreetLens::CityScale(Player.Radius()):0.);
     struct FDustLeg { float LifeRatio; double Front,Crest,Turnover,Rise; };
     auto FlyDust=[&](FPlume& Cloud) -> FDustLeg {
         bool Seated=false;
@@ -9481,7 +9503,7 @@ void FStreet::DustStep(float Dt)
         // A wide, nearby column can fill the lens while the player is
         // still in clear air beyond it. Fade its near field after all
         // contact and sediment work so the eye cannot change deposition.
-        if(!Cloud.Draft.IsZero()) {
+        if(!Cloud.Draft.IsZero()||ShoulderView>0.) {
             const V ToCloud=Hub-Camera;
             const double Gap=ToCloud.Size()/Radius;
             const double Ahead=(ToCloud|Lens.Vector())/FMath::Max(1.,ToCloud.Size());
@@ -9491,16 +9513,38 @@ void FStreet::DustStep(float Dt)
             // Several vents can overlap halfway down the boom even
             // when the lens itself is clear. Let the initial puff land,
             // then thin only the foreground mist crossing the sightline.
-            const V Sight=Player.Pos()-Camera;
-            const double Reach=Sight.Size();
-            const double Along=(Sight|ToCloud)/FMath::Max(Reach,1.);
-            if(Along>0.&&Along<Reach) {
-                const double Offset=(ToCloud-Sight*(Along/Reach)).Size();
-                const double Cover=1.-FMath::SmoothStep(.24,1.12,Offset/Radius);
-                const double Foreground=FMath::SmoothStep(.0,Radius*.6,Reach-Along);
-                Density*=1.-.93*Cover*Foreground*FMath::SmoothStep(.52,.96,double(Cloud.Age));
+            // A locked exchange has two sightlines. Keep both shoulders
+            // readable through overlapping columns. Take the greater
+            // overlap so two silhouettes don't thin the same mist twice.
+            double Occlusion=0.;
+            for(const auto& Core:Cores) {
+                if(Core.Owner!=&Player&&(Core.Owner!=MarkedFoe||PairView<=0.)) continue;
+                V Sight=Core.Centre-Camera,Delta=ToCloud;
+                Sight.Z/=Stretch;
+                Delta.Z/=Stretch;
+                const double Reach=Sight.Size();
+                const double Along=(Sight|Delta)/FMath::Max(Reach,1.);
+                // The near face of an expanding cloud can already be
+                // between the fighters while its centre is behind them.
+                const double FrontEdge=Along-Radius;
+                if(Along<=0.||FrontEdge>=Reach+Core.Radius) continue;
+                const double Offset=(Delta-Sight*(Along/Reach)).Size();
+                const double Width=Core.Radius*ShoulderView*FMath::Min(1.,Along/Reach);
+                const double Cover=1.-FMath::SmoothStep(.24,1.12,FMath::Max(0.,Offset-Width)/Radius);
+                const double Foreground=FMath::SmoothStep(-Core.Radius,.45*Radius,Reach-FrontEdge);
+                Occlusion=FMath::Max(Occlusion,Cover*Foreground*(Core.Owner==&Player?1.:PairView));
             }
+            Density*=1.-.975*Occlusion*FMath::SmoothStep(.05,.46,double(Cloud.Age));
         }
+        // The fracture front flings coarse grit first. Fine particles
+        // spread into an opaque column as the air rolls up behind it.
+        // Leave the mass deposited by this parcel independent of the lens.
+        // A break can eject several overlapping vents. Coarse grains
+        // are visible first. Finer powder follows as the vent opens.
+        // Base that split on the source, so a jet striking a wall keeps
+        // the same visible mass as one that travels freely.
+        const double Early=.075/FMath::Max(1.,double(Cloud.Fines));
+        Density*=FMath::Lerp(Early,1.,FMath::SmoothStep(.50,.74,double(Cloud.Age)));
         DepositAir(Hub,Radius,Density,
             Cloud.Age,Cloud.Roll,Stretch,Cloud.Albedo,FLinearColor::Black,
             Flat(Cloud.Velocity-Wind*.36)*Front,Cloud.ArcTravel*Front);
@@ -10135,16 +10179,62 @@ void FStreet::ProcessContacts(float Dt)
                 // produce a large solver impulse without any closing work.
                 const bool Cramped=Landed->Squeeze>0.f||Landed->Trapped;
                 const auto* Pier=Cramped&&Approach>0.&&Work<=Threshold?Parts.Find(Obstacle):nullptr;
-                const double DriveSpeed=Pier?FMath::Min(SpeedLost,Approach):SpeedLost;
-                const double DriveWork=Pier?.00005*M->GetMass()*DriveSpeed*DriveSpeed:Work;
+                // A punched body can crack a pane below the running shoulder
+                // threshold. Charge only the part of its kick stopped here.
+                const bool Blunt=ContactLoad.BluntSpeed>0.&&Work<=Threshold;
+                double DriveSpeed=Pier?FMath::Min(SpeedLost,Approach):SpeedLost;
+                auto& Bearing=Landed->BluntStop;
+                if(Blunt) {
+                    DriveSpeed=0.;
+                    // A body already against the wall sheds the punch over
+                    // several solves. Count only new delivery into one face.
+                    if(Bearing.Strike!=ContactLoad.BluntStrike) {
+                        Bearing={};
+                        Bearing.Strike=ContactLoad.BluntStrike;
+                    }
+                    if(!Bearing.Spent&&Obstacle&&Approach>0.&&SpeedLost>0.) {
+                        const double Kg=FMath::Max(1.f,M->GetMass());
+                        const bool Continuous=Bearing.Step!=INDEX_NONE&&Frame<=Bearing.Step+1&&
+                            Bearing.Face.Get()==Obstacle&&Bearing.Item==H.Item&&(Bearing.Normal|H.ImpactNormal)>.999;
+                        // Different faces cannot pool impulse. A stronger stop
+                        // may replace a light brush, even in the same solve.
+                        // Repeated reports of one delivery only compete.
+                        const double Prior=Continuous&&ContactLoad.BluntPaid>Bearing.Paid?Bearing.Impulse:0.;
+                        const double Candidate=FMath::Min(Kg*ContactLoad.BluntSpeed,
+                            Prior+Kg*FMath::Min(SpeedLost,Approach));
+                        if(Candidate>Bearing.Impulse||Frame>Bearing.Step+1) {
+                            Bearing.Face=Obstacle;
+                            Bearing.Item=H.Item;
+                            Bearing.Normal=H.ImpactNormal;
+                            Bearing.Step=Frame;
+                            Bearing.Impulse=Candidate;
+                            Bearing.Paid=ContactLoad.BluntPaid;
+                            DriveSpeed=Candidate/Kg;
+                        }
+                    }
+                }
+                const double DriveWork=(Blunt||Pier)?.00005*M->GetMass()*DriveSpeed*DriveSpeed:Work;
+                if(ControlRun&&Blunt) UE_LOG(LogTemp,Display,
+                    TEXT("Blunt bearing %.3f #%u normal %.1f kg cm/s approach %.1f paid %.1f stop %.1f cm/s work %.1f J"),
+                    Time,ContactLoad.BluntStrike,FMath::Abs(J|H.ImpactNormal),Approach,ContactLoad.BluntSpeed,
+                    DriveSpeed,DriveWork);
+                // Chipping is an immediate effect. A wall also accumulates wear from
+                // repeated hard stops. Let the full drive arrive before spending a
+                // sub-chip stop so a partially delivered punch is never counted twice.
+                const bool Slam=Blunt&&(SlamForce(DriveWork)>=SlamYield(Parts.Find(Obstacle))||
+                    (ContactLoad.BluntPaid>=1.&&FContact::StopsThrow(DriveSpeed,DriveWork)));
+                if((ControlRun||Review)&&Blunt) UE_LOG(LogTemp,Display,
+                    TEXT("Bearing transfer %.3f #%u member %s item %d delivered %.5f force %.5f yield %.5f slam %d"),
+                    Time,ContactLoad.BluntStrike,*GetNameSafe(Obstacle),H.Item,ContactLoad.BluntPaid,
+                    SlamForce(DriveWork),SlamYield(Parts.Find(Obstacle)),int(Slam));
                 const double CoverLimit=20400.;
                 const bool Spall=Pier&&(Pier->Kind==FPart::Column||Pier->Kind==FPart::Pier)&&
                     DriveWork>CoverLimit*Tune.ChipThreshold(*Pier);
                 const bool SteadyPress=SpeedLost>0.&&!Cramped&&!Landed->Curl&&Landed->UsesPads()&&
                     (Approach>0.||!Landed->Plants.IsEmpty())&&!(Landed==&Rival&&Counter.Turning());
-                const bool FixedSurface=(Work>Threshold||TreadStop||Spall||SteadyPress)&&Obstacle&&!Obstacle->IsSimulatingPhysics()&&
+                const bool FixedSurface=(Work>Threshold||Slam||TreadStop||Spall||SteadyPress)&&Obstacle&&!Obstacle->IsSimulatingPhysics()&&
                     (Buildings.Contains(Obstacle)||Parts.Contains(Obstacle));
-                const bool Crush=(Work>Threshold||Spall)&&FixedSurface;
+                const bool Crush=(Work>Threshold||Slam||Spall)&&FixedSurface;
                 const bool SideTransfer=TreadStop&&FixedSurface;
                 const bool Brace=SpeedLost>179.&&Landed->Curl<=.38f&&
                     Obstacle!=Player.Body&&Obstacle!=Rival.Body&&Obstacle!=Scout.Body;
@@ -10179,6 +10269,10 @@ void FStreet::ProcessContacts(float Dt)
                     Flank.Weight+=SpeedLost;
                 }
                 if(Crush) {
+                    if(ContactLoad.BluntSpeed>0.) {
+                        Bearing.Strike=ContactLoad.BluntStrike;
+                        Bearing.Spent=true; // The ordinary crush also spends this strike.
+                    }
                     if(TitanRun) {
                         const auto* Struck=Parts.Find(H.GetComponent());
                         const auto* Grouped=Buildings.Find(H.GetComponent());
@@ -10193,7 +10287,11 @@ void FStreet::ProcessContacts(float Dt)
                             Structure?TEXT("structure"):TEXT("fixture"),Struck?*Struck->Finish:*GetNameSafe(H.GetComponent()),
                             Work,*H.ImpactPoint.ToCompactString());
                     }
-                    SolvedImpact(-H.ImpactNormal*DriveSpeed,BodyForce(DriveWork,M->GetMass(),Tune),M->GetMass(),M);
+                    const float Damage=Slam?float(SlamForce(DriveWork)):BodyForce(DriveWork,M->GetMass(),Tune);
+                    if(Slam&&(ControlRun||Review)) UE_LOG(LogTemp,Display,
+                        TEXT("Blunt wall %.3f stop %.1f cm/s work %.1f J at %s"),
+                        Time,DriveSpeed,DriveWork,*H.ImpactPoint.ToCompactString());
+                    SolvedImpact(-H.ImpactNormal*DriveSpeed,Damage,M->GetMass(),M);
                     Sound(TEXT("land1"),H.ImpactPoint);
                     Used.Add(M);
                     continue;

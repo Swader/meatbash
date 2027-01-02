@@ -100,6 +100,7 @@ TOptional<V> FStreet::FlankVehicle(V From,V Target,double Radius) const
 FInputFrame FStreet::RivalIntent(V P,V R,float Dt)
 {
     FInputFrame AI;
+    RivalDraw=0.f;
     float Dist=V::Dist(P,R);
     if(Dist<Tune.NoticeRange||Rival.Mass<Invasion.Population[Invasion.Active].Mass) Rival.Engaged=true;
     if(Rival.Engaged&&!Stake.RivalKg)
@@ -191,7 +192,16 @@ FInputFrame FStreet::RivalIntent(V P,V R,float Dt)
             // the cocked pad crowds the other fighter's guard.
             // Integrate the wet pavement braking response up to
             // release. Forecast only as long as this windup lasts.
-            constexpr double Effort=.78;
+            // Jab while a missed punch returns. Outside jab range
+            // keep winding up for the longer reach.
+            constexpr double Jab=.45;
+            const bool Missed=!Player.Connected&&!Player.DrivingStroke()&&Player.Recovery>0.f&&
+                (Player.Swing>0.f||Player.Cool>0.f);
+            const double JabReach=Player.Radius()+Rival.Radius()*FCreature::ReachScale(Jab);
+            // Power keeps the previous release throughout the next windup.
+            // Follow an ordinary blow with a full draw when stamina permits.
+            const bool Heavy=Rival.Power>=.78f&&Rival.Power<1.f&&Rival.ChargeLimit()>=1.f;
+            const double Effort=Missed&&Dist<JabReach?FMath::Max(Jab,double(Rival.Charge)):(Heavy?1.:.78);
             const V Heading=Dir(P-R);
             const double Closing=(Rival.Body->GetPhysicsLinearVelocity()-
                 Player.Body->GetPhysicsLinearVelocity())|Heading;
@@ -211,6 +221,7 @@ FInputFrame FStreet::RivalIntent(V P,V R,float Dt)
                 const double Pursue=FMath::SmoothStep(.0,Reach,Retreat)*FMath::SmoothStep(Brake,Reach,double(Dist));
                 if(Dist>Brake) AI.Move=Heading*FMath::Lerp(FightingPace,1.,Pursue);
                 AI.Strike=(Dist<Reach||Rival.Charge>0)&&Rival.Charge<Effort&&Rival.Energy>=34;
+                if(AI.Strike) RivalDraw=float(Effort);
             }
         }
     }
@@ -276,7 +287,7 @@ void FStreet::NextHunt(float Dt)
     IdentifyRival();
     Rival.ResetImpact();
     Rival.Wounds.Reset();Rival.Severed=Rival.TendonCuts=0;
-    Rival.Capture=Rival.Charge=Rival.Swing=Rival.Feed=Rival.Parry=Rival.Cool=Rival.Stun=0;
+    Rival.Power=Rival.Capture=Rival.Charge=Rival.Swing=Rival.Feed=Rival.Parry=Rival.Cool=Rival.Stun=0;
     Rival.Engaged=false;Rival.Feeding=false;
     Rival.Tissue={};Rival.Flexor.Active=false;Rival.Load=Rival.Recovery=0;
     Rival.Grip=nullptr;Rival.Torn=nullptr;Rival.Chew=Rival.Gulp=Rival.ReachTime=0;
@@ -351,6 +362,7 @@ void FStreet::Rematch()
     LeaveBurial();
     ExitPan=FVector2D::ZeroVector;
     Rival.Engaged=false;
+    Rival.Power=0.f;
     Player.Facing=Dir(Right-Left);Rival.Facing=-Player.Facing;
     View.Yaw=Player.Facing.Rotation().Yaw;
     Camera=Left-Player.Facing*488+Up*143;

@@ -326,6 +326,12 @@ void FStreet::TurnCounter(float Dt,bool Hold)
     ExchangeHold=1.f;
 }
 
+double FStreet::SlamYield(const FPart* Face) const
+{
+    return Face?FMath::Min(Tune.ChipThreshold(*Face),Tune.Threshold(*Face)):
+        FMath::Min3(Tune.GlassBreak,Tune.BrickChip,Tune.ConcreteChip);
+}
+
 bool FStreet::CounterImpact(const FContact& Contact,float Dt,float& ApproachTime)
 {
     const auto& Hit=Contact.Hit;
@@ -339,7 +345,7 @@ bool FStreet::CounterImpact(const FContact& Contact,float Dt,float& ApproachTime
     // increase the solver impulse beyond the actual closing stroke.
     const double Arrest=FMath::Min(Contact.Approach,FMath::Abs(Impulse|Hit.ImpactNormal)/FMath::Max(1.,Kg));
     const double Work=.00005*Kg*Arrest*Arrest;
-    const double Force=FMath::Min(1.46,Work/14800.);
+    const double Force=SlamForce(Work);
     // The pane can fail before the shoulder tears. Spend that stop
     // once, with the same approach and impulse limits as a hard slam.
     // Leave glancing contact and a moving target to their own solvers.
@@ -347,9 +353,7 @@ bool FStreet::CounterImpact(const FContact& Contact,float Dt,float& ApproachTime
         if(Counter.Turning()||Vehicle||Other->IsSimulatingPhysics()) return false;
         const FPart* Face=Parts.Find(Other);
         if(Face&&!(Face->Masonry()||Face->Glazing())) return false;
-        const double Yield=Face?FMath::Min(Tune.ChipThreshold(*Face),Tune.Threshold(*Face)):
-            FMath::Min3(Tune.GlassBreak,Tune.BrickChip,Tune.ConcreteChip);
-        if(Force<Yield) return false;
+        if(Force<SlamYield(Face)) return false;
         Counter.Landed=true;
         Impact(Hit,-Hit.ImpactNormal*Arrest,Force,Kg,Rival.Body);
         return true;
