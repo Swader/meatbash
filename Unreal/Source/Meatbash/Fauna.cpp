@@ -537,6 +537,7 @@ struct FImplBody
         // transforms persist, but a flight path is not a ground perch.
         if(FromSave) {
             for(auto& B:Beasts) if(B.Kind==ESpecies::Pigeon) {
+                if(B.Mode==EMode::Drawn) continue;
                 const auto Foot=Ground(B.Feet,B.Body.Get(),5.,5.);
                 if(Foot.IsValidBlockingHit()) continue;
                 Takeoff(B,B.Feet-Rot(0.,B.Yaw,0.).Vector());
@@ -974,6 +975,9 @@ struct FImplBody
     void BeginDraw(FBeast& B)
     {
         if(B.Mode==EMode::Drawn||Held>0.) return;
+        if(Opening(B)&&Beasts.ContainsByPredicate([](const FBeast& Other){
+            return Other.Body.IsValid()&&Other.Opening&&Other.Mode==EMode::Drawn;
+        })) return;
         SetMode(B,EMode::Drawn);
         B.DrawFrom=B.Feet;
         DrawnAt=B.Feet;DrawnClock=S.Time;
@@ -1441,7 +1445,7 @@ struct FImplBody
         }
         if(!B.Body.IsValid()) return;
         // Caught: the ball rolls over a small animal, or a big monster over any.
-        if(S.Player.Body&&B.Mode!=EMode::Hidden&&B.Mode!=EMode::Flight&&B.Mode!=EMode::Drawn&&B.Mode!=EMode::Crouch&&!(B.Kind==ESpecies::Cat&&B.Perch>0.)) {
+        if(S.Player.Body&&S.Player.Mass>0.f&&B.Mode!=EMode::Hidden&&B.Mode!=EMode::Flight&&B.Mode!=EMode::Drawn&&B.Mode!=EMode::Crouch&&!(B.Kind==ESpecies::Cat&&B.Perch>0.)) {
             const double Reach=S.Player.Radius()+B.Height*.25;
             const bool Small=B.Kind==ESpecies::Mouse||B.Kind==ESpecies::Pigeon||S.Player.Mass>=B.Food*3.;
             if(Small&&FVector::Dist(S.Player.Pos(),B.Feet+Up*B.Height*.4)<Reach) {
@@ -1833,6 +1837,56 @@ FFauna::FFauna(FStreet& InStreet):Impl(MakeUnique<FImpl>(InStreet))
     Impl->Active=Impl->Route||(!Check&&!FParse::Param(Cmd,TEXT("NoFauna")));
 }
 FFauna::~FFauna()=default;
+
+void FFauna::SaveOpening(FArchive& Ar,const TMap<UPrimitiveComponent*,int32>& Birds) const
+{
+    if(Impl->S.Stage!=FStreet::Landing) return;
+    int32 Piece=INDEX_NONE,ObserverId=FirstWitness;
+    uint8 Moved=Stirred?1:0;
+    FVector From=FVector::ZeroVector;
+    double Age=0.;
+    for(const auto& B:Impl->Beasts) if(B.Mode==FaunaDetail::EMode::Drawn&&B.Opening) {
+        const int32* Found=Birds.Find(B.Body.Get());
+        if(!Found) continue;
+        Piece=*Found;
+        From=B.DrawFrom;
+        Age=B.ModeTime;
+        break;
+    }
+    if(!Moved&&ObserverId==INDEX_NONE&&Piece==INDEX_NONE) return;
+    uint32 Kind=OpeningTag;
+    Ar<<Kind<<Moved<<ObserverId<<Piece;
+    if(Piece!=INDEX_NONE) Ar<<From<<Age;
+}
+
+bool FFauna::LoadOpening(FArchive& Ar,int64 PayloadEnd,const TMap<int32,UPrimitiveComponent*>& Birds)
+{
+    int32 Piece=INDEX_NONE,ObserverId=INDEX_NONE;
+    uint8 Moved=0;
+    Ar<<Moved<<ObserverId<<Piece;
+    if(Ar.IsError()||Ar.Tell()>PayloadEnd||Impl->S.Stage!=FStreet::Landing||Moved>1||
+       (ObserverId!=INDEX_NONE&&!Impl->S.Crowd.IsValidIndex(ObserverId))) return false;
+    FirstWitness=ObserverId;
+    Stirred=Moved!=0;
+    if(Piece==INDEX_NONE) return true;
+    FVector From;
+    double Age=0.;
+    Ar<<From<<Age;
+    if(Ar.IsError()||Ar.Tell()>PayloadEnd||WaitingForMove()||From.ContainsNaN()||
+       !FMath::IsFinite(Age)||Age<0.||Age>=2.4) return false;
+    auto* Bird=Birds.FindRef(Piece);
+    if(!Bird) return false;
+    if(!Impl->Active) return true;
+    auto* B=Impl->Adopt(Bird);
+    if(!B||!B->Opening||B->Mode==FaunaDetail::EMode::Drawn) return false;
+    B->Curious=true;
+    B->Mode=FaunaDetail::EMode::Drawn;
+    B->DrawFrom=From;
+    B->ModeTime=Age;
+    B->Fluffed=Age>.72;
+    Bird->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    return true;
+}
 
 bool FFauna::WaitingForMove() const {return Impl->Held>0.;}
 

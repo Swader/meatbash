@@ -37,7 +37,12 @@ struct FFauna
     double Commotion(FVector At,double Radius=1200.,FVector* Source=nullptr) const;
 
     // The opening bird has left Parts but has not yet joined the player's mass.
-    static constexpr uint32 MealTag=0x46415501;
+    static constexpr uint32 MealTag=0x46415501,OpeningTag=0x46415502;
+    // The first witness belongs to this meal, even across a reload.
+    int32 FirstWitness=INDEX_NONE;
+    bool Stirred=false;
+    void SaveOpening(FArchive& Ar,const TMap<UPrimitiveComponent*,int32>& Birds) const;
+    bool LoadOpening(FArchive& Ar,int64 PayloadEnd,const TMap<int32,UPrimitiveComponent*>& Birds);
     bool WaitingForMove() const;
     void SaveMeal(FArchive& Ar) const;
     bool LoadMeal(FArchive& Ar,int64 PayloadEnd);

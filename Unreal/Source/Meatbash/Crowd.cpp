@@ -178,26 +178,26 @@ void FStreet::CrowdStep(float Dt)
     }
     if(!Tune.CrowdBrains||Dt<=0.f||!Player.Body) return;
     B.WatchingFlock=false;
-    if(Stage==Landing&&Interactive()&&Fauna&&!B.Stirred) {
+    if(Stage==Landing&&Interactive()&&Fauna&&!Fauna->Stirred) {
         const V Centre=Player.Pos();
-        B.Stirred=V::DistSquared2D(Centre,FlockSite())>25.*25.;
-        B.WatchingFlock=!B.Stirred;
-        if(B.WatchingFlock&&Fauna->WaitingForMove()&&B.FirstWitness==INDEX_NONE) {
+        Fauna->Stirred=V::DistSquared2D(Centre,FlockSite())>25.*25.;
+        B.WatchingFlock=!Fauna->Stirred;
+        if(B.WatchingFlock&&Fauna->WaitingForMove()&&Fauna->FirstWitness==INDEX_NONE) {
             double Nearest=1400.;
             for(int32 i=0;i<Crowd.Num();++i) {
                 const auto& H=Crowd[i];
                 if(!H.Body||H.Escaped||H.Down||H.Mind.Role!=ECrowdRole::Civilian) continue;
                 const double Gap=V::Dist2D(Centre,H.Last);
                 if(Gap>=Nearest||WitnessBarrier(H.Last+Up*58.,Centre,2.,H.Body,Player.Body).bBlockingHit) continue;
-                B.FirstWitness=i;
+                Fauna->FirstWitness=i;
                 Nearest=Gap;
             }
-            if(Crowd.IsValidIndex(B.FirstWitness)) {
-                auto& H=Crowd[B.FirstWitness];
+            if(Crowd.IsValidIndex(Fauna->FirstWitness)) {
+                auto& H=Crowd[Fauna->FirstWitness];
                 CrowdVoice(H,ECrowdVoice::Scream);
                 H.Mind.VoiceCool=2.5f;
                 H.Mind.Flags|=FCrowdMind::Broken;
-                UE_LOG(LogTemp,Display,TEXT("Opening witness %d recoils at %.2f s, %.0f cm"),B.FirstWitness,Time,Nearest);
+                UE_LOG(LogTemp,Display,TEXT("Opening witness %d recoils at %.2f s, %.0f cm"),Fauna->FirstWitness,Time,Nearest);
             }
         }
     }
@@ -389,8 +389,8 @@ FCrowdOrders FStreet::Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Force
     }
     // Leave room to unfold. Perception can turn a passer-by towards
     // the ball, but only the witness breaks into a run at the swallow.
-    if(B.WatchingFlock&&G==&Player&&(Range<1050.||Id==B.FirstWitness)) {
-        const bool Startled=Id==B.FirstWitness;
+    if(B.WatchingFlock&&G==&Player&&(Range<1050.||Id==Fauna->FirstWitness)) {
+        const bool Startled=Id==Fauna->FirstWitness;
         Become(Startled?ECrowdAct::Run:ECrowdAct::Notice,TEXT("resting hatchling"));
         O.Steer=true;
         O.Face=!Startled;

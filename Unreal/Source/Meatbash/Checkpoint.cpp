@@ -1635,10 +1635,11 @@ bool FStreet::Save()
     }
     int32 Count=Parts.Num();
     Ar<<Count;
-    TMap<UPrimitiveComponent*,int32> WireIds;
+    TMap<UPrimitiveComponent*,int32> WireIds,BirdIds;
     int32 RecordIndex=0;
     for(auto& [M,Part]:Parts) {
         if(Part.Finish==TEXT("rubber")) WireIds.Add(M,RecordIndex);
+        if(Part.Site==FFauna::Tag&&Part.Kind==FPart::Bird) BirdIds.Add(M,RecordIndex);
         ++RecordIndex;
         FRecord Entry{Part,FBodyState(M)};
         Entry.Sleeping=SettledPieces.Contains(M)||((Part.Kind==FPart::Loose||Part.Kind==FPart::FallingSpan)&&
@@ -1691,7 +1692,10 @@ bool FStreet::Save()
     if(Filth) Filth->Save(Ar);
     // Crowd temperaments, acts and reinforcements, also before the hide coat.
     SaveCrowd(Ar);
-    if(Fauna) Fauna->SaveMeal(Ar);
+    if(Fauna) {
+        Fauna->SaveMeal(Ar);
+        Fauna->SaveOpening(Ar,BirdIds);
+    }
     // Older readers stop after the scout. Keep the optional deposit
     // inside the same CRC and atomic save, one signed byte per vertex.
     if(Player.Fouled||Rival.Fouled||(Loan>0&&Scout.Fouled)) {
@@ -1877,7 +1881,7 @@ void FStreet::Load()
     // Do not assume iteration order puts rubble before its stain.
     // Rebuild deposits once all receiving bodies and roofs exist.
     TArray<FPart> Deposits;
-    TMap<int32,UPrimitiveComponent*> WirePieces;
+    TMap<int32,UPrimitiveComponent*> WirePieces,BirdPieces;
     const bool CheckMotion=FParse::Param(FCommandLine::Get(),TEXT("StreetRead"));
     int32 MovingRecords=0,SpinningRecords=0,LostRecords=0;
     for(int i=0;i<Count;i++) {
@@ -1911,6 +1915,7 @@ void FStreet::Load()
             Created=Entry.Spawn(*this,&Stock);
         } else {
             Created=Entry.Spawn(*this);
+            if(Created&&P.Site==FFauna::Tag&&P.Kind==FPart::Bird) BirdPieces.Add(i,Created);
             if(Created&&P.Kind==FPart::Loose&&P.Finish==TEXT("rubber")&&
                P.BulkDensity>0.&&P.Size.Z>0.&&P.Size.X==P.Size.Y) WirePieces.Add(i,Created);
         }
@@ -2105,6 +2110,10 @@ void FStreet::Load()
         }
         if(Tag==CrowdV1) {
             if(!LoadCrowd(Ar,PayloadEnd)||Ar.IsError()) {Reject();return;}
+            continue;
+        }
+        if(Tag==FFauna::OpeningTag) {
+            if(!Fauna||!Fauna->LoadOpening(Ar,PayloadEnd,BirdPieces)) {Reject();return;}
             continue;
         }
         if(Tag==FFauna::MealTag) {
