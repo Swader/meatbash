@@ -1905,6 +1905,9 @@ struct FStreet
         TArray<FVector2f> Rest;
         V Point[Total],Speed[Total];
         float Opening=0;
+        // A glide that touches down folds once and stays folded until
+        // the glide input is released.
+        bool AirOpened=false,HeldShut=false;
         double Stroke=0, Bank=0, RibDrop=0;
         double Extension[2]{};
         // Contact shear opposing the reel, in units of deployed tissue weight.
@@ -1920,6 +1923,7 @@ struct FStreet
             Rest.Reset();
             Opening=0;
             Stroke=Bank=Area=RibDrop=0;
+            AirOpened=HeldShut=false;
             Extension[0]=Extension[1]=0;
             ReelLoad[0]=ReelLoad[1]=0;
         }
@@ -2359,7 +2363,7 @@ struct FStreet
     float LessonDelay=0.f;
     float StageTime=0,DepartureHour=0,DepartureRain=0;
     TOptional<V> GlideDeck;
-    bool SidewalkRun=false,MasonryRun=false,ArrivalRun=false,FinalRun=false,RaidRun=false,FormsRun=false,WingsRun=false;
+    bool SidewalkRun=false,MasonryRun=false,ArrivalRun=false,FinalRun=false,RaidRun=false,FormsRun=false,WingsRun=false,WingTrial=false;
     Skin* Observer=nullptr;
     V DepartureEye=V::ZeroVector,DepartureTarget=V::ZeroVector;
     Skin* NextBird=nullptr;

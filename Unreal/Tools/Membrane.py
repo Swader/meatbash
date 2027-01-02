@@ -6,7 +6,7 @@ The mesh (Membrane.cpp, FStreet::Drape) supplies
   UV1  x span reach 0..1 from the body, y rib position 0..1 from the
        leading edge;
   colour R thickness (1 on the leading edge and finger ridges, 0 in the
-       middle of a panel), G bone or vein line, B wet film, A slack
+       middle of a panel), G bone or vein line, B occlusion (1 open, 0 tucked), A slack
        (0 taut, 1 gathered).
 Shading is two-sided foliage: the sun passes through the thin panels as
 red subsurface light, while veins, fibre bundles and the thick ridges
@@ -21,7 +21,9 @@ name = 'Membrane'
 mat = (assets.load_asset(root+name) if assets.does_asset_exist(root+name) else
        u.AssetToolsHelpers.get_asset_tools().create_asset(name, root, u.Material, u.MaterialFactoryNew()))
 edit.delete_all_material_expressions(mat)
-mat.set_editor_property('blend_mode', u.BlendMode.BLEND_OPAQUE)
+# Masked: the thinnest film dithers so the scene behind shows faintly.
+mat.set_editor_property('blend_mode', u.BlendMode.BLEND_MASKED)
+mat.set_editor_property('opacity_mask_clip_value', .3333)
 mat.set_editor_property('two_sided', True)
 mat.set_editor_property('shading_model', u.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
 
@@ -157,22 +159,25 @@ FWebSkin S;
 """
 
 colour = shader([(rest, 'M'), (wing, 'W'), (tag, 'T'), (vein_scale, 'Scale')], LIB + r"""
-float thick = saturate(T.x), bone = saturate(T.y), wet = saturate(T.z), slack = saturate(T.w);
+float thick = saturate(T.x), bone = saturate(T.y), tuck = saturate(T.z), slack = saturate(T.w); float wet = .6;
 float vessel = S.Vessels(M, Scale);
 float blot = S.Noise(M*11.)*.6 + S.Noise(M*37.)*.4;
 // A pale, slightly bluish-pink film between the fingers; the ridges are
 // dark, dense red muscle; vessels read as purple-red threads.
-float3 film = lerp(float3(.26,.028,.034), float3(.36,.05,.05), blot);
+float3 film = lerp(float3(.17,.026,.026), float3(.24,.04,.036), blot);
 // Thin stretched patches go paler and slightly violet, like a bat wing.
 film = lerp(film, float3(.26,.045,.07), .3*S.Noise(M*float2(3.,5.)+4.1));
 // The attachment and the leading edge are the body's own raw muscle.
-float3 muscle = lerp(float3(.30,.03,.03), float3(.42,.055,.045), blot);
+float3 muscle = lerp(float3(.20,.025,.022), float3(.29,.04,.032), blot);
 float3 c = lerp(film, muscle, smoothstep(.1,.75,thick));
 // Fibre direction: bundles striate the flesh, strongest where it is thick.
 float bundle = S.Bundles(M);
 c *= lerp(1., lerp(.62, 1.08, bundle), .45 + .5*thick);
 c = lerp(c, float3(.12,.015,.04), vessel*(1. - .6*thick)*.85);
-c = lerp(c, float3(.24,.04,.05), bone*.55);
+// Struts and the leading edge are dense, dark ridges.
+c = lerp(c, float3(.11,.016,.014), bone*.7);
+// Tucked against the body and the struts: cavity occlusion.
+c *= lerp(.32, 1., tuck);
 // A gathered fold is thicker and darker.
 c *= 1. - .25*slack;
 // The wet film darkens the albedo slightly.
@@ -203,12 +208,13 @@ float hx = S.Relief(M + float2(e,0), W, T, Scale);
 float hy = S.Relief(M + float2(0,e), W, T, Scale);
 float k = .0011/e;
 float3 n = normalize(float3(-(hx-h0)*k, -(hy-h0)*k, 1.));
-float thick = saturate(T.x), wet = saturate(T.z), slack = saturate(T.w);
+float thick = saturate(T.x), wet = .6, slack = saturate(T.w);
 // Wet living tissue: a tight highlight on the film, a little broader on
 // the ridges and in the gathered folds.
-float rough = lerp(.3, .42, thick*.6 + slack*.4) - .1*wet;
+float rough = lerp(.46, .6, thick*.6 + slack*.4) - .06*wet;
 // Wet patches hold a tight gloss; the rest is satin tissue, not plastic.
-rough = lerp(rough, .16, smoothstep(.55, .8, S.Noise(M*6.+3.1)));
+// Moist, not plastic: small wet patches only.
+rough = lerp(rough, .3, smoothstep(.62, .85, S.Noise(M*6.+3.1)));
 rough += .06*S.Noise(M*23.) - .03;
 return float4(n, saturate(rough));
 """, -1500, 400, 'Membrane relief')
@@ -232,7 +238,19 @@ edit.connect_material_expressions(normal_ws, '', offset, 'B')
 output(rgb, 'BASE_COLOR')
 output(nrm, 'NORMAL')
 output(rough, 'ROUGHNESS')
-output(node('Constant', -900, 620, r=.42), 'SPECULAR')
+output(node('Constant', -900, 620, r=.35), 'SPECULAR')
+# Thin film: opacity falls to about 0.55 where the sheet is thinnest and
+# unfolded; dense flesh, struts and gathered folds stay solid.
+film_alpha = shader([(tag, 'T')], r'''
+float thin = pow(saturate(1. - T.x*1.6), 1.5) * (1. - saturate(T.w)*1.5);
+float alpha = 1. - .45*saturate(thin);
+// Interleaved gradient noise, rotated each frame so TSR resolves the
+// dither into a faint see-through film. Clip value is 1/3.
+float2 px = Parameters.SvPosition.xy + float(View.StateFrameIndexMod8)*float2(32.665, 11.815);
+float n = frac(52.9829189*frac(dot(px, float2(.06711056, .00583715))));
+return alpha + n - .5;
+''', -1500, 1100, 'Membrane film opacity', u.CustomMaterialOutputType.CMOT_FLOAT1)
+output(film_alpha, 'OPACITY_MASK')
 output(node('Constant', -900, 680, r=0.), 'METALLIC')
 output(transmit, 'SUBSURFACE_COLOR')
 output(offset, 'WORLD_POSITION_OFFSET')

@@ -1272,7 +1272,7 @@ void FStreet::Weather(float Dt)
             Pavement->StaticFriction=Friction+.09f;
             FChaosEngineInterface::UpdateMaterial(Pavement->GetPhysicsMaterial(),Pavement);
         }
-        Sun->SetWorldRotation(Rot(-FMath::Max(.07f,FMath::Abs(Angle))*65,Hour*15-239,0));
+        if(!WingTrial) Sun->SetWorldRotation(Rot(-FMath::Max(.07f,FMath::Abs(Angle))*65,Hour*15-239,0));
         const float High=FMath::SmoothStep(.04f,.79f,Angle);
         // The last direct sunlight disappears below the cloud bank
         // before the blue skylight fades. Keep both transitions smooth

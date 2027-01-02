@@ -253,6 +253,13 @@ void AStreetPawn::BeginPlay()
     // Test-only: review the membrane on another form.
     int WingForm=2;
     if(S.WingsRun) FParse::Value(FCommandLine::Get(),TEXT("StreetWingForm="),WingForm);
+    // Test-only membrane pass test: three glides at a set mass in clear
+    // air, with the sun held behind the membrane as seen by the camera.
+    S.WingTrial=S.WingsRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetWingTrial"));
+    if(S.WingTrial) {
+        S.Hour=13.f;S.Rainfall=0;S.Wet=0;
+        FParse::Value(FCommandLine::Get(),TEXT("StreetWingMass="),S.Player.Mass);
+    }
     S.Spawn(S.Player,Start,S.PlaySlot==5?FMath::Clamp(WingForm,0,2):0);
     if(RoofGlides) S.Player.Facing=Dir(S.View.Vector());
     const bool Exposed=S.FinalRun||S.RaidRun;
@@ -1176,9 +1183,12 @@ void FStreet::Step(APlayerController* PC,float Dt)
             PassId+1,Frame-48,Player.Mass,GlideDeck->Z,P.Z-GlideDeck->Z,Player.Body->GetPhysicsLinearVelocity().Z,
             I.Jump,Web.Opening,int(Web.Sheet&&Web.Sheet->IsVisible()&&Web.SheetSkin),Player.Facing.Rotation().Yaw,TowardSun.Rotation().Yaw);
     } else if(WingsRun) {
-        I.Decoy=Time>.21&&Time<=.21+Dt;
+        // The pass test glides at its set mass: no decoy is shed.
+        I.Decoy=!WingTrial&&Time>.21&&Time<=.21+Dt;
         I.Jump=Time>1.17&&Time<=1.17+Dt;
         I.Glide=Time>1.17&&Time<4.20;
+        // Three glides in one take, folding between them.
+        if(WingTrial) I.Glide=(Time>1.17&&Time<2.3)||(Time>2.75&&Time<3.75)||(Time>4.2&&Time<5.6);
         if(Time>.49&&Time<2.91) I.Move=Player.Facing;
         // Test a deliberate follow-up against the landed surface.
         // A cushioned touchdown alone need not puncture concrete.
@@ -1211,6 +1221,14 @@ void FStreet::Step(APlayerController* PC,float Dt)
                 Eye==TEXT("close")?P+Side*(3.4*WingR)+Up*(1.9*WingR)-Player.Facing*(2.2*WingR):
                 P+Side*(6.5*WingR)+Up*(.9*WingR)-Player.Facing*(1.2*WingR);
             RouteEye=FRouteEye{From,(P+Up*(.3*WingR)-From).Rotation(),Eye==TEXT("close")?48.f:55.f};
+        }
+        if(WingTrial&&Sun) {
+            // Light travels toward the camera: the sun sits beyond the
+            // membrane, low above the horizon, so the thin skin is backlit.
+            const V Look=RouteEye?RouteEye->Look.Vector():View.Vector();
+            Rot SunAim=(-Look).Rotation();
+            SunAim.Pitch=-14.;
+            Sun->SetWorldRotation(SunAim);
         }
     } else if(FormsRun) {
         if(Time>.62&&Time<3.24) I.Move=Player.Facing*.59;
