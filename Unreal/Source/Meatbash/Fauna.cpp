@@ -1,11 +1,11 @@
 #include "Fauna.h"
 #include "Simulation.h"
-#include "UnrealClient.h"
+#include "Serialization/MemoryWriter.h"
+#include "Serialization/MemoryReader.h"
 #include "Camera/CameraTypes.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SphereComponent.h"
 #include "Misc/CommandLine.h"
-#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
@@ -349,7 +349,7 @@ struct FImplBody
     double StillTime=0.;FVector LastBall=FVector::ZeroVector;
     // Route.
     bool Big=false;
-    double RouteClock=0.;int32 Shots=0;
+    double RouteClock=0.;
     FVector Kerb=FVector::ZeroVector,KerbAlong=FVector::ForwardVector,WallOut=FVector::ForwardVector,WallAt=FVector::ZeroVector;
     TOptional<TPair<FVector,FVector>> Eye;
     double Lens=50.;
@@ -730,7 +730,7 @@ struct FImplBody
         double Limit=B.Mode==EMode::Wary?.38:.55;
         if(Opening(B)) Limit=1.6;   // the first lesson keeps its flock
         if(Struck||Fear>Limit) {Takeoff(B,From.IsZero()?BallAt:From);return;}
-        const bool Tempted=B.Curious&&Ball&&StillTime>(Route?1.2:3.5)&&Fear<.5&&BallGap<900.;
+        const bool Tempted=B.Curious&&Ball&&StillTime>3.5&&Fear<.5&&BallGap<900.;
         if(Tempted) {
             if(B.Mode!=EMode::Curious&&B.Mode!=EMode::PeckBall) SetMode(B,EMode::Curious);
             return;
@@ -827,6 +827,7 @@ struct FImplBody
             B.Peck+=Dt*(B.Pecks==0?2.2:3.2);
             if(B.Peck>=1.) {
                 B.Peck=0.;++B.Pecks;
+                if(Route) UE_LOG(LogTemp,Display,TEXT("Fauna peck %d at %.2f s"),B.Pecks,S.Time);
                 S.Sound(TEXT("slap1"),B.Feet+Up*B.Height*.3,.12f);
                 if(S.Player.Hide) {
                     const FVector Local=S.Player.Hide->GetComponentTransform().InverseTransformVectorNoScale((B.Feet-BallAt).GetSafeNormal());
@@ -1008,7 +1009,7 @@ struct FImplBody
             // The ball stays folded, fed and pulsing, until it first stirs; only then
             // do the legs push out and the hunt begin.
             if(S.Observer) {S.Observer->DestroyComponent();S.Observer=nullptr;}
-            Hatching=true;HatchFrom=G.Pos();HatchClock=S.Time;
+            HatchFrom=G.Pos();HatchClock=S.Time;
         }
     }
 
@@ -1500,19 +1501,25 @@ struct FImplBody
         if(Crossed(.02)&&Breaths%3==0) Swell(.7,6,0.,.2);
     }
 
+    bool Ready(FVector At,double Now) const
+    {
+        return Held>0.&&(FVector::DistSquared2D(At,HatchFrom)>25.*25.||Now-HatchClock>=6.);
+    }
+
     void Step(float Dt)
     {
-        if(Dt<=0.f||!Active) return;
+        if(Dt<=0.f) return;
         const double Begin=FPlatformTime::Seconds();
-        if(Hatching&&S.Player.Body&&(FVector::Dist2D(S.Player.Pos(),HatchFrom)>25.||S.Time-HatchClock>6.)) {
-            Hatching=false;
+        if(S.Player.Body&&Ready(S.Player.Pos(),S.Time)) {
             // Now the meal takes: the mass arrives and the legs push out.
             S.Player.Mass+=float(Held);Held=0.;
             S.Player.Body->SetMassOverrideInKg(NAME_None,S.Player.PhysicalMass(),true);
             S.Stage=FStreet::Hunting;S.StageTime=0;
             UE_LOG(LogTemp,Display,TEXT("Opening hunt at %.2f mass, %.2f s after the meal"),S.Player.Mass,S.Time-HatchClock);
             S.NextAnimal(TEXT("bird"));
+            S.Dirty=true;
         }
+        if(!Active) return;
         for(auto& N:Noises) N.Age+=Dt;
         Noises.RemoveAll([](const FNoise& N){return N.Age>2.5;});
         Carcasses.RemoveAll([this](const TWeakObjectPtr<UPrimitiveComponent>& C){return !C.IsValid()||!S.Parts.Contains(C.Get());});
@@ -1531,7 +1538,7 @@ struct FImplBody
         // One curious pigeon near the ball at a time.
         bool HasCurious=false;
         for(const auto& B:Beasts) HasCurious|=B.Curious&&B.Body.IsValid();
-        if(!HasCurious&&S.Player.Body&&S.Player.Mass<=24.f) {
+        if(!HasCurious&&Held<=0.&&S.Player.Body&&S.Player.Mass<=24.f) {
             double Best=900.;int32 Pick=INDEX_NONE;
             for(int32 i=0;i<Beasts.Num();i++) {
                 const auto& B=Beasts[i];
@@ -1576,7 +1583,7 @@ struct FImplBody
 
     // The quarry waits by the nearest kerb until the pigeon beat is over.
     bool Staged=false;
-    double Held=0.;bool Hatching=false;FVector HatchFrom=FVector::ZeroVector;double HatchClock=0.;
+    double Held=0.;FVector HatchFrom=FVector::ZeroVector;double HatchClock=0.;
     void StageQuarry(FVector Site)
     {
         Staged=true;
@@ -1716,24 +1723,16 @@ struct FImplBody
             const FVector Mid=FVector::Dist2D(D,Ball)<700.?D*.65+Ball*.35:D;
             Frame(Mid,340.,12.,(Ball-Dog->Feet).GetSafeNormal2D().RotateAngleAxis(80.,Up),44.);
             if(U>1.) Go(Dog->Feet,.5);
-        } else if(Drawn<48.) {
+        } else {
             // The game's own chase camera, closing on whatever is left.
             Eye.Reset();
             if(Dog) Go(Dog->Feet,.8); else if(Cat) Go(Cat->Feet,.8);
-        } else {
-            UE_LOG(LogTemp,Display,TEXT("Fauna route done at %.2f s"),S.Time);
-            FPlatformMisc::RequestExit(false,TEXT("Fauna route"));
         }
         (void)Side;
         // Keep the lens out of kerbs, walls and the ground.
         if(Eye.IsSet()) {
             const auto Block=Ray(Eye->Value,Eye->Key,3.,nullptr);
             if(Block.bBlockingHit&&!Block.bStartPenetrating) Eye->Key=FVector(Block.Location)+(Eye->Value-Eye->Key).GetSafeNormal()*4.;
-        }
-        if(FApp::CanEverRender()&&T>.5) {
-            const FString Folder=FPaths::ProjectSavedDir()/TEXT("Fauna")/TEXT("Frames");
-            if(Shots==0) IFileManager::Get().MakeDirectory(*Folder,true);
-            FScreenshotRequest::RequestScreenshot(Folder/FString::Printf(TEXT("%04d.png"),Shots++),false,false);
         }
         if(S.Frame%24==0) {
             UE_LOG(LogTemp,Display,TEXT("Fauna route %.2f ball %.1f kg still %.1f drawn %.2f"),T,S.Player.Mass,StillTime,Drawn);
@@ -1752,14 +1751,56 @@ struct FFauna::FImpl : FaunaDetail::FImplBody
 FFauna::FFauna(FStreet& InStreet):Impl(MakeUnique<FImpl>(InStreet))
 {
     const TCHAR* Cmd=FCommandLine::Get();
-    Route=FParse::Param(Cmd,TEXT("StreetFauna"));
-    Impl->Route=Route;
+    Impl->Route=InStreet.FaunaRun;
     Impl->Big=FParse::Param(Cmd,TEXT("FaunaBig"));
     // Checks and scripted runs keep the street they were written for.
     const bool Check=FParse::Param(Cmd,TEXT("StreetWrite"))||FParse::Param(Cmd,TEXT("StreetRead"))||FParse::Param(Cmd,TEXT("StreetMenu"));
-    Impl->Active=Route||(!Check&&!FParse::Param(Cmd,TEXT("NoFauna")));
+    Impl->Active=Impl->Route||(!Check&&!FParse::Param(Cmd,TEXT("NoFauna")));
 }
 FFauna::~FFauna()=default;
+
+bool FFauna::WaitingForMove() const {return Impl->Held>0.;}
+
+void FFauna::SaveMeal(FArchive& Ar) const
+{
+    if(!WaitingForMove()) return;
+    uint32 TagValue=MealTag;
+    double Age=FMath::Clamp(Impl->S.Time-Impl->HatchClock,0.,6.);
+    Ar<<TagValue<<Impl->Held<<Impl->HatchFrom<<Age;
+}
+
+bool FFauna::LoadMeal(FArchive& Ar,int64 PayloadEnd)
+{
+    if(WaitingForMove()) return false;
+    FVector Origin;
+    double Kg=0.,Age=0.;
+    Ar<<Kg<<Origin<<Age;
+    if(Ar.IsError()||Ar.Tell()>PayloadEnd||Origin.ContainsNaN()||
+       !FMath::IsFinite(Kg)||Kg<=0.||!FMath::IsFinite(Age)||Age<0.||Age>6.) return false;
+    Impl->Held=Kg;
+    Impl->HatchFrom=Origin;
+    Impl->HatchClock=Impl->S.Time-Age;
+    return true;
+}
+
+bool FFauna::CheckMeal() const
+{
+    FFauna Before(Impl->S),After(Impl->S);
+    const double Now=Impl->S.Time;
+    const FVector Origin(183.,-291.,22.);
+    Before.Impl->Held=10.44;
+    Before.Impl->HatchFrom=Origin;
+    Before.Impl->HatchClock=Now-4.;
+    TArray<uint8> Bytes;
+    FMemoryWriter Out(Bytes);
+    Before.SaveMeal(Out);
+    uint32 Kind=0;
+    FMemoryReader In(Bytes);
+    In<<Kind;
+    return Kind==MealTag&&After.LoadMeal(In,Bytes.Num())&&In.AtEnd()&&After.Impl->Held==Before.Impl->Held&&
+        !After.Impl->Ready(Origin+FVector(25,0,50),Now+1.9)&&After.Impl->Ready(Origin+FVector(26,0,0),Now)&&
+        After.Impl->Ready(Origin,Now+2.)&&!After.LoadMeal(In,Bytes.Num());
+}
 
 void FFauna::Disturb(FVector At,double Loudness,double Radius)
 {
@@ -1772,8 +1813,8 @@ void FFauna::Populate()
     const FStreet& S=I.S;
     // Test only: -FaunaProfile keeps the animals in the frame-time profile.
     const bool Measure=S.ProfileRun&&FParse::Param(FCommandLine::Get(),TEXT("FaunaProfile"));
-    if(!Route&&!Measure&&(S.Trial||S.Demo||S.Review||S.ProfileRun||S.ControlRun||S.MenuTest||S.ReadOnly)) I.Active=false;
-    I.Ambient=I.Active&&!Route&&(Measure||S.Interactive());
+    if(!I.Route&&!Measure&&(S.Trial||S.Demo||S.Review||S.ProfileRun||S.ControlRun||S.MenuTest||S.ReadOnly)) I.Active=false;
+    I.Ambient=I.Active&&!I.Route&&(Measure||S.Interactive());
     I.Populate();
 }
 void FFauna::Step(float Dt) {Impl->Step(Dt);}
@@ -1792,7 +1833,7 @@ bool FFauna::Swallowed()
 }
 bool FFauna::RouteStart(FVector& Start)
 {
-    if(!Route) return false;
+    if(!Impl->Route) return false;
     // The take never touches the player's save, and stages its own opening.
     Impl->S.ReadOnly=true;
     // Judged frame by frame: no smear from the cuts or the pans.
@@ -1803,7 +1844,7 @@ bool FFauna::RouteStart(FVector& Start)
 void FFauna::RouteInput(FInputFrame& I,float Dt) {Impl->RouteInput(I,Dt);}
 bool FFauna::RouteCamera(FMinimalViewInfo& Out) const
 {
-    if(!Route||!Impl->Eye.IsSet()) return false;
+    if(!Impl->Route||!Impl->Eye.IsSet()) return false;
     Out.Location=Impl->Eye->Key;
     Out.Rotation=(Impl->Eye->Value-Impl->Eye->Key).Rotation();
     Out.FOV=float(Impl->Lens);

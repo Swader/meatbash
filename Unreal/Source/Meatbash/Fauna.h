@@ -36,6 +36,13 @@ struct FFauna
     void Disturb(FVector At,double Loudness,double Radius=1800.);
     double Commotion(FVector At,double Radius=1200.,FVector* Source=nullptr) const;
 
+    // The opening bird has left Parts but has not yet joined the player's mass.
+    static constexpr uint32 MealTag=0x46415501;
+    bool WaitingForMove() const;
+    void SaveMeal(FArchive& Ar) const;
+    bool LoadMeal(FArchive& Ar,int64 PayloadEnd);
+    bool CheckMeal() const;
+
     // Called once after the city and the save are loaded.
     void Populate();
     // Called from FStreet::Wildlife every step.
@@ -48,7 +55,6 @@ struct FFauna
 
     // Test route (-StreetFauna): a close, directed take of the animals and
     // of a pigeon pecking the still ball. Frames go to Saved/Fauna.
-    bool Route=false;
     bool RouteStart(FVector& Start);
     void RouteInput(FInputFrame& I,float Dt);
     bool RouteCamera(FMinimalViewInfo& Out) const;

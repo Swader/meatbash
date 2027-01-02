@@ -1,4 +1,4 @@
-param([ValidateSet("Controls","Film","Breach","Cover","Collapse","Flood","Surge","Arrival","Finale","Raid","Forms","Wings","Glides","Masonry","Sidewalk","Counter","Wreck","Titan","Contact","Crowd")][string]$Mode,[string]$Log,[string]$Folder,
+param([ValidateSet("Controls","Film","Breach","Cover","Collapse","Flood","Surge","Arrival","Finale","Raid","Forms","Wings","Glides","Masonry","Sidewalk","Counter","Wreck","Titan","Contact","Crowd","Fauna")][string]$Mode,[string]$Log,[string]$Folder,
       [string]$Evidence="$PSScriptRoot/../Evidence",[switch]$CheckTrace,[int]$Observe=-1,
       [ValidateRange(4,120)][int]$CrowdSeconds=20)
 $ErrorActionPreference="Stop"
@@ -11,6 +11,7 @@ $crossing=$Mode -eq 'Controls' -and (Select-String -Path $Log -Quiet -SimpleMatc
 # A valid video must actually reach the event the clip is named for.
 $events=@{
     Controls=@('Controls 288 ','Orbit 287 ')
+    Fauna=@('Fauna peck 3 at','Fauna pigeon drawn into the ball','absorbed whole, player 8\.00 kg','Opening hunt at')
     Crowd=@('Crowd seeded [1-9]','Crowd tally ','Crowd act ')
     Titan=@('District walk','City camera','Streetlight released','Sign bracket released','Shoulder contact .* structure .* work')
     Contact=@('District walk','Shoulder contact .* work',"Observer .+ id $Observe speed","(Shoulder|Hand) catch .+ pedestrian $Observe other 1","Recover .+ id $Observe centre")
@@ -37,7 +38,7 @@ $events=@{
     Collapse=@('Gravity released','Loss of bearing','Span fractured','Traffic signal disconnected',
                'Player squeezing under debris','Player mantle recovered full radius','Free stride [0-9.]+ cm','Market escape on foot')
 }
-$duration=if($defence){90}elseif($circuit -or $gait -or $duel){60}elseif($giantGait){20}elseif($crossing){17}elseif($Mode -in 'Controls','Film','Arrival','Cover','Breach','Glides'){12}elseif($Mode -eq 'Forms'){17}elseif($Mode -eq 'Raid'){28}elseif($Mode -eq 'Collapse'){32}elseif($Mode -in 'Masonry','Counter'){20}elseif($Mode -eq 'Titan'){48}elseif($Mode -eq 'Crowd'){$CrowdSeconds}else{9}
+$duration=if($defence){90}elseif($circuit -or $gait -or $duel -or $Mode -eq 'Fauna'){60}elseif($giantGait){20}elseif($crossing){17}elseif($Mode -in 'Controls','Film','Arrival','Cover','Breach','Glides'){12}elseif($Mode -eq 'Forms'){17}elseif($Mode -eq 'Raid'){28}elseif($Mode -eq 'Collapse'){32}elseif($Mode -in 'Masonry','Counter'){20}elseif($Mode -eq 'Titan'){48}elseif($Mode -eq 'Crowd'){$CrowdSeconds}else{9}
 if ($Mode -eq 'Cover') {
     node "$PSScriptRoot/CheckStride.mjs" --cover --check $Log
     if ($LASTEXITCODE) {throw 'Cover failed the paw volume or camera movement check. See the first reported frame above.'}

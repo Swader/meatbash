@@ -108,6 +108,7 @@ void AStreetPawn::BeginPlay()
     S.WingsRun=RoofGlides||FParse::Param(FCommandLine::Get(),TEXT("StreetWings"));
     S.FormsRun=FParse::Param(FCommandLine::Get(),TEXT("StreetForms"));
     S.CrowdRun=FParse::Param(FCommandLine::Get(),TEXT("StreetCrowd"));
+    S.FaunaRun=FParse::Param(FCommandLine::Get(),TEXT("StreetFauna"));
     S.Review=S.CrowdRun||S.TitanRun||S.WreckRun||S.CounterRun||S.SidewalkRun||S.MasonryRun||S.WingsRun||S.FormsRun||S.RaidRun||S.CoverRun||S.SurgeRun||S.ArrivalRun||S.FinalRun||S.FloodRun||S.Breach||S.Demolition||FParse::Param(FCommandLine::Get(),TEXT("StreetFilm"));
     S.Stress=FParse::Param(FCommandLine::Get(),TEXT("StreetStress"));
     S.Demolition|=S.Stress;
@@ -426,7 +427,7 @@ void FStreet::FBreakageCost::Report() const
 
 FString FStreet::ReviewFolder() const
 {
-    return FPaths::ProjectSavedDir()/(CrowdRun?TEXT("Crowd"):ControlRun?TEXT("Controls"):TitanRun?TEXT("Titan"):WreckRun?TEXT("Wreck"):CounterRun?TEXT("Counter"):SidewalkRun?TEXT("Sidewalk"):MasonryRun?TEXT("Masonry"):GlideDeck.IsSet()?TEXT("Glides"):WingsRun?TEXT("Wings"):FormsRun?TEXT("Forms"):SurgeRun?TEXT("Surge"):ArrivalRun?TEXT("Arrival"):FinalRun?TEXT("Finale"):RaidRun?TEXT("Raid"):FloodRun?TEXT("Flood"):Demolition?TEXT("Collapse"):Breach?TEXT("Breach"):CoverRun?TEXT("Cover"):Review?TEXT("Film"):TEXT("Preview"));
+    return FPaths::ProjectSavedDir()/(FaunaRun?TEXT("Fauna"):CrowdRun?TEXT("Crowd"):ControlRun?TEXT("Controls"):TitanRun?TEXT("Titan"):WreckRun?TEXT("Wreck"):CounterRun?TEXT("Counter"):SidewalkRun?TEXT("Sidewalk"):MasonryRun?TEXT("Masonry"):GlideDeck.IsSet()?TEXT("Glides"):WingsRun?TEXT("Wings"):FormsRun?TEXT("Forms"):SurgeRun?TEXT("Surge"):ArrivalRun?TEXT("Arrival"):FinalRun?TEXT("Finale"):RaidRun?TEXT("Raid"):FloodRun?TEXT("Flood"):Demolition?TEXT("Collapse"):Breach?TEXT("Breach"):CoverRun?TEXT("Cover"):Review?TEXT("Film"):TEXT("Preview"));
 }
 
 // A collision can be delivered at either side of the physics step.
@@ -1157,7 +1158,7 @@ void FStreet::Step(APlayerController* PC,float Dt)
     const bool UnderLoad=Player.Squeeze>.05f||Player.Trapped;
     if(!Demolition||Time<=8.5) ReadGap(I.Move.IsNearlyZero()?Player.Facing:Dir(I.Move),UnderLoad);
     if(Filth&&Filth->Steering()) Filth->RouteInput(I,Dt);
-    else if(Fauna&&Fauna->Route) Fauna->RouteInput(I,Dt);
+    else if(FaunaRun&&Fauna) Fauna->RouteInput(I,Dt);
     else if(Trial) {
         if(Won||Defeat||Time>80) {
             if(Won&&Invasion.Population[FInvasion::Saffron].Carrier==FInvasion::Player) {

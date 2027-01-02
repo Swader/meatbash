@@ -1516,6 +1516,7 @@ struct FStreet
             if(FParse::Param(FCommandLine::Get(),TEXT("StreetGiantGait"))) return 20;
             if(FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit"))||FParse::Param(FCommandLine::Get(),TEXT("StreetGait"))) return 60;
         }
+        if(FaunaRun) return 60;
         if(GlideDeck.IsSet()) return 12;
         if(CrowdRun) {
             int32 Seconds=20;
@@ -2220,7 +2221,8 @@ struct FStreet
     float PierLeap=-1.f;
     int CameraMount=1;
     bool SideView=false,Directed=false,ControlRun=false;
-    bool Recording() const {return Review||ControlRun;}
+    // Keep the interactive opening, including civilian reactions, on the low camera.
+    bool Recording() const {return Review||ControlRun||FaunaRun;}
     bool Orbit() const {return !SideView&&!Directed;}
     bool Targeting() const {return Locked&&(!Won||Scout.Body);}
     void ReplayControls(APlayerController* PC,float Dt);
@@ -2832,7 +2834,7 @@ struct FStreet
     void Evade(FPedestrian& H,V P,bool Watching,float Dt,bool Flooded);
     void Ragdoll(FPedestrian& H,V Kick);
     // Crowd brains (Crowd.cpp). The test route -StreetCrowd films them.
-    bool CrowdRun=false;
+    bool CrowdRun=false,FaunaRun=false;
     TSharedPtr<struct FCrowdBrain> Brain;
     void SeedCrowd();
     void CrowdStep(float Dt);

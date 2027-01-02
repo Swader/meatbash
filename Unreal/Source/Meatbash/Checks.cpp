@@ -6,6 +6,7 @@
 #include "GameFramework/PlayerInput.h"
 #include "Kismet/GameplayStatics.h"
 #include "Simulation.h"
+#include "Fauna.h"
 #include "Residue.h"
 #include "Components/DecalComponent.h"
 #include "StreetOutfits.h"
@@ -54350,6 +54351,7 @@ void FStreet::Verify(bool Write)
                 TEXT("Live wind direction carries the gust, steady air holds course, and calm cancels both"));
         }
         Require(CheckAir(),TEXT("Air noise carries across frame boundaries and shifts pitch with relative motion"));
+        Require(Fauna&&Fauna->CheckMeal(),TEXT("Opening meal survives a checkpoint with the same movement threshold and time left"));
         Require(CheckCrowd(),TEXT("Crowd temperaments follow the tuned shares at every size and the gibberish voices synthesise"));
         {
             FCoachwork GlassCab;

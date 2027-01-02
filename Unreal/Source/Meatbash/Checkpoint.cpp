@@ -1,5 +1,6 @@
 #include "Simulation.h"
 #include "Residue.h"
+#include "Fauna.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "Misc/Crc.h"
@@ -1690,6 +1691,7 @@ bool FStreet::Save()
     if(Filth) Filth->Save(Ar);
     // Crowd temperaments, acts and reinforcements, also before the hide coat.
     SaveCrowd(Ar);
+    if(Fauna) Fauna->SaveMeal(Ar);
     // Older readers stop after the scout. Keep the optional deposit
     // inside the same CRC and atomic save, one signed byte per vertex.
     if(Player.Fouled||Rival.Fouled||(Loan>0&&Scout.Fouled)) {
@@ -2105,6 +2107,10 @@ void FStreet::Load()
             if(!LoadCrowd(Ar,PayloadEnd)||Ar.IsError()) {Reject();return;}
             continue;
         }
+        if(Tag==FFauna::MealTag) {
+            if(!Fauna||!Fauna->LoadMeal(Ar,PayloadEnd)) {Reject();return;}
+            continue;
+        }
         if(Tag==HideCoatV1) {
             // FormBody resets the film on a change of sculpt. Bind the
             // restored form first and skip deposits for replaced scans.
@@ -2159,6 +2165,6 @@ void FStreet::Load()
         G->Hide->SetWorldLocation(G->Previous);
         G->Hide->SetWorldScale3D(V(G->Radius()));
     }
-    if((Stage==Landing||Stage==Feeding)&&Player.Mass>0) PlaceOpeningWitness();
+    if((Stage==Landing||Stage==Feeding)&&Player.Mass>0&&!(Fauna&&Fauna->WaitingForMove())) PlaceOpeningWitness();
     UE_LOG(LogTemp,Display,TEXT("Restored %d pieces and %d structural sites"),Count,Changed.Num());
 }

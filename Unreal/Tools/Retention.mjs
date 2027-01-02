@@ -10,7 +10,7 @@ const root=path.resolve(import.meta.dirname,'..')
 const version=/^(Continuity|Living|Windows)(\d+)([a-z]?)$/
 // Keep the existing repeatable routes with known Encode.ps1 durations.
 // Blocked is an unreproduced outcome, with no encoder mode of its own.
-const takeSeconds={Arrival:12,BellStreet:12,Breach:12,Collapse:32,Controls:12,Counter:12,Crowd:20,
+const takeSeconds={Arrival:12,BellStreet:12,Breach:12,Collapse:32,Controls:12,Counter:12,Crowd:20,Fauna:60,
   Cover:12,Flood:9,Forms:17,Glides:12,Masonry:9,Raid:28,Sidewalk:9,Surge:9,Titan:9,Wings:9,Wreck:9}
 const cooked=/^Meatbash\/Content\/Paks\/(Meatbash-Windows\.(ucas|utoc|pak)|global\.(ucas|utoc))$/
 const generated=/^(Engine\/(Binaries|Content|Extras|Plugins)\/|Meatbash\/Binaries\/Win64\/).+\.(exe|dll|html|pdb|ttf|tps|json)$/

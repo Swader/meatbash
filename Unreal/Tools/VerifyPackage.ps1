@@ -7,7 +7,7 @@ param([string]$Build="$PSScriptRoot\..\Builds\Playtest\Windows",
       [ValidateRange(4,120)][int]$CrowdSeconds=20,
       [switch]$Corner,[switch]$Hatch,[switch]$Snack,[switch]$Latch,[switch]$Cable,[switch]$Leap,[switch]$Hang,[switch]$Flank,[switch]$Kick,[switch]$LimbSweep,[switch]$MawClimb,[switch]$StriderClimb,[switch]$Traverse,[switch]$Pendulum,[switch]$Crossing,[switch]$Circuit,[switch]$Gait,[switch]$GiantGait,[switch]$GiantStrikes,[switch]$Duel,[switch]$Defence,
       [string]$TuningFile,
-      [ValidateSet("Write","Read","Profile","Stress","Trial","Menu","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Glides","Masonry","Sidewalk","Counter","Wreck","Titan","TitanProfile","Crowd")]
+      [ValidateSet("Write","Read","Profile","Stress","Trial","Menu","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Glides","Masonry","Sidewalk","Counter","Wreck","Titan","TitanProfile","Crowd","Fauna")]
       [string[]]$Modes=@("Write","Read","Profile"),
       [string]$Evidence="$PSScriptRoot/../Evidence",
       [string]$LogDirectory="$PSScriptRoot/../Saved",
@@ -19,7 +19,7 @@ if ($TracePath -and ($Modes.Count -ne 1 -or $Modes[0] -notin 'Profile','Stress' 
 $logs=(New-Item -ItemType Directory -Force $LogDirectory).FullName
 $executable=(Resolve-Path "$Build\Meatbash.exe").Path
 foreach ($mode in $Modes) {
-    $record=$mode -in 'Controls','Film','Breach','Cover','Collapse','Flood','Surge','Arrival','Finale','Forms','Raid','Wings','Glides','Masonry','Sidewalk','Counter','Wreck','Titan','Crowd'
+    $record=$mode -in 'Controls','Film','Breach','Cover','Collapse','Flood','Surge','Arrival','Finale','Forms','Raid','Wings','Glides','Masonry','Sidewalk','Counter','Wreck','Titan','Crowd','Fauna'
     $log=Join-Path $logs "Package$mode.log"
     $flags=@('-unattended','-RenderOffscreen','-windowed','-ResX=1440','-ResY=810','-nosplash','-NoScreenMessages',"-abslog=$log")
     if ($CrashDetails) {
