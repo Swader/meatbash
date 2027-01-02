@@ -375,7 +375,11 @@ FCrowdOrders FStreet::Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Force
     LastStumble(M)=H.Stumble;
     if(M.Act==ECrowdAct::Calm) {
         // Panic spreads: a runner, a screamer or a fresh body nearby.
-        if(!H.Alarm&&Due) for(int i=0;i<Crowd.Num();++i) {
+        int Glances=0;   // sight lines are traces: two a look
+        // Start somewhere new each look so a blocked pair never hogs it.
+        const int Start=int(Frame%FMath::Max(1,Crowd.Num()));
+        if(!H.Alarm&&Due) for(int k=0;k<Crowd.Num()&&Glances<2;++k) {
+            const int i=(k+Start)%Crowd.Num();
             const auto& Other=Crowd[i];
             if(i==Id||Other.Escaped||!Other.Body) continue;
             const V At=Other.Down&&!Other.Bones.IsEmpty()?Other.Bones[0]->GetComponentLocation():Other.Body->GetComponentLocation();
@@ -384,6 +388,7 @@ FCrowdOrders FStreet::Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Force
             const bool Fleeing=!Other.Down&&Other.Mind.Act!=ECrowdAct::Calm&&Other.Mind.Act!=ECrowdAct::Notice;
             const bool Body=Other.Down;
             if(!(Fleeing&&D<1100.)&&!(Body&&D<1400.)) continue;
+            ++Glances;
             if(Trace(P+Up*54.,At+Up*20.,0,H.Body,Other.Down?Other.Bones[0]:Other.Body).bBlockingHit) continue;
             H.Alarm=.02f;
             H.Danger=Other.Down?At:Other.Danger;
@@ -416,11 +421,15 @@ FCrowdOrders FStreet::Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Force
         // A body on the street breaks nerve, once per victim. Look for one
         // every third decision: each glance is a trace through the debris.
         M.Spare3.Z+=1.;
-        if(FMath::Fmod(M.Spare3.Z,3.)<.5) for(int i=0;i<Crowd.Num();++i) {
+        int Looks=0;
+        const int From=int((Frame+Id)%FMath::Max(1,Crowd.Num()));
+        if(FMath::Fmod(M.Spare3.Z,3.)<.5) for(int k=0;k<Crowd.Num()&&Looks<2;++k) {
+            const int i=(k+From)%Crowd.Num();
             const auto& Other=Crowd[i];
             if(!Other.Down||Other.Bones.IsEmpty()||B.Seen.Contains(Id*64+i)) continue;
             const V At=Other.Bones[0]->GetComponentLocation();
             if(V::DistSquared2D(At,P)>1300.*1300.) continue;
+            ++Looks;
             if(Trace(P+Up*54.,At+Up*15.,0,H.Body,Other.Bones[0]).bBlockingHit) continue;
             B.Seen.Add(Id*64+i);
             M.Shaken=FMath::Min(1.f,M.Shaken+.55f);
@@ -622,6 +631,7 @@ FCrowdOrders FStreet::Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Force
         }
         if(M.Move==ECrowdMove::Aim&&M.Aim>.85f&&ShotClock(M)<=0.f&&(H.Heading|Toward)>.85) {
             // Police fire single aimed shots, soldiers short bursts.
+            FClock Fire{B.FireSeconds};
             ++M.Shots;
             ShotClock(M)=Soldier?(M.Shots%3?.16f:1.1f+.5f*Roll(Id,M.Shots)):.75f+.7f*Roll(Id,M.Shots);
             ++B.Shots;
@@ -979,7 +989,7 @@ void FStreet::CrowdRoute(FInputFrame& I,float Dt)
             if(Sum) UE_LOG(LogTemp,Display,TEXT("Crowd summary size %d decided %d: attack %d shoot %d duck %d freeze %d run %d"),
                 Size,Sum,D[int(ECrowdAct::Attack)],D[int(ECrowdAct::Shoot)],D[int(ECrowdAct::Duck)],D[int(ECrowdAct::Freeze)],D[int(ECrowdAct::Run)]);
         }
-        UE_LOG(LogTemp,Display,TEXT("Crowd summary people %.3f ms per frame, brains %d, of which thinking %.3f ms"),Cost.Crowd*1000./FMath::Max(1,Frame),int(Tune.CrowdBrains),B.ThinkSeconds*1000./FMath::Max(1,Frame));
+        UE_LOG(LogTemp,Display,TEXT("Crowd summary people %.3f ms per frame, brains %d, of which thinking %.3f ms, firing %.3f ms"),Cost.Crowd*1000./FMath::Max(1,Frame),int(Tune.CrowdBrains),B.ThinkSeconds*1000./FMath::Max(1,Frame),B.FireSeconds*1000./FMath::Max(1,Frame));
         UE_LOG(LogTemp,Display,TEXT("Crowd summary blows %d shots %d hits %d shoves %d broke %d soldiers %d voices %d dropped %d"),
             B.Blows,B.Shots,B.Hits,B.Shoves,B.Breaks,B.Reinforced,
             B.Spoken[0]+B.Spoken[1]+B.Spoken[2]+B.Spoken[3]+B.Spoken[4]+B.Spoken[5]+B.Spoken[6],B.Dropped);
