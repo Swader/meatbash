@@ -2663,6 +2663,7 @@ struct FStreet
     // The same stain once rain has rinsed it: colour only, under the wet sheen.
     UMaterialInterface* BloodRinse=nullptr;
     TArray<UPrimitiveComponent*> Drying;
+    float BloodWashClock=0.f,RinseDose=0.f;
     void StainDecal(Skin* Film,const FPart& Part);
     void DryStains(float Dt);
     bool OpenToRain(V At,double Lift) const;

@@ -62,21 +62,20 @@ void FStreet::DryStains(float Dt)
     // Rain rinses blood from open ground twice a second. Pavement under an
     // awning, a doorway or a car keeps its stain, and the stain soaked
     // into asphalt and concrete never washes out completely.
-    static float Rinse=0.f;
-    if((Rinse+=Dt)<.5f) return;
-    const float Step=Rinse;
-    Rinse=0.f;
-    const float Shower=RainIntensity();
-    if(Shower<.02f||Tune.RainWash<=0.f) return;
+    // Integrate the same rainfall as the street tiles. A brief shower
+    // between decal updates should rinse only for the time it fell.
+    RinseDose+=RainIntensity()*Dt*Tune.RainWash;
+    BloodWashClock+=Dt;
+    if(BloodWashClock<.5f) return;
+    const float Wash=RinseDose;
+    BloodWashClock=RinseDose=0.f;
+    if(Wash<=0.f) return;
     constexpr float Stained=.2f;
-    // Shelter is fixed for a stain where it lies: ask once.
-    static TMap<TWeakObjectPtr<UPrimitiveComponent>,bool> Open;
     for(auto& [Film,Part]:Parts) {
         if(Part.Kind!=FPart::Stain||Part.Finish!=TEXT("blood")||Part.Residue<=Stained) continue;
-        bool* Known=Open.Find(Film);
-        if(!Known) Known=&Open.Add(Film,OpenToRain(Film->GetComponentLocation(),4.));
-        if(!*Known) continue;
-        Part.Residue=FMath::Max(Stained,Part.Residue-Step*Shower*Tune.RainWash);
+        // A vehicle can move and an awning can fall during the shower.
+        if(!OpenToRain(Film->GetComponentLocation(),4.)) continue;
+        Part.Residue=FMath::Max(Stained,Part.Residue-Wash);
         WashFilm(Film,Part.Residue);
         Dirty=true;
     }

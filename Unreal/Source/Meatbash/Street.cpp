@@ -1155,10 +1155,12 @@ void FStreet::Step(APlayerController* PC,float Dt)
         const int PassId=Time<3.19f?0:Time<6.36f?1:2;
         const double SincePress=Time-(PassId==0?.62:PassId==1?3.79:6.96);
         const V TowardSun=-Sun->GetForwardVector();
-        const double CourseYaw=TowardSun.Rotation().Yaw+(PassId==1?85.:0.);
+        // The last run heads down the centre of the crossing. Following
+        // the sun exactly sends the trailing camera through a signal.
+        const double CourseYaw=TowardSun.Rotation().Yaw+(PassId==1?85.:PassId==2?13.:0.);
         View.Yaw=FMath::FixedTurn(View.Yaw,CourseYaw,Dt*158.);
         I.Jump=SincePress>=0.&&SincePress<Dt;
-        I.Glide=SincePress>=0.&&(PassId==2||SincePress<1.97);
+        I.Glide=SincePress>=0.&&SincePress<(PassId==2?3.29:1.97);
         const V ToMark=Flat(*GlideDeck+V(-235,PassId==0?233:-394,0)-P);
         if(PassId==2) I.Move=Dir(View.Vector())*FMath::SmoothStep(-.38,.05,SincePress);
         else I.Move=(ToMark/1060.).GetClampedToMaxSize(.39);
@@ -1181,9 +1183,9 @@ void FStreet::Step(APlayerController* PC,float Dt)
         I.Strike=Time>6.47&&Time<7.43;
         // Bank while there is still air across the web. Aim the
         // descent onto the deck instead of glancing off the next tower.
-        // Bank before passing the stairwell. A foot landing first on
-        // its raised cap stops the drop short of the main deck.
-        if(Time>1.91&&Time<6.73) {
+        // Clear the near cornice before banking onto the lower
+        // landing strip on the street side of the stair enclosure.
+        if(Time>2.155&&Time<6.73) {
             // Optional recorded turn after the powered run ends. Only
             // rotate the view input, leaving momentum and all flight
             // responses to exactly the same code used by the player.
@@ -4072,6 +4074,7 @@ void AStreetPawn::CalcCamera(float Dt,FMinimalViewInfo& Out)
     }
     if(S.RouteEye.IsSet()) {
         Out.Location=S.RouteEye->At;Out.Rotation=S.RouteEye->Look;Out.FOV=S.RouteEye->FOV;
+        if(S.Frame>48&&S.WingsRun&&!S.ProfileRun) S.SurfaceMap(Out);
         return;
     }
     if(S.ControlRun||((S.SidewalkRun||S.CounterRun||S.MasonryRun)&&S.Rival.Body&&S.Rival.Mass>0&&V::DistSquared(S.Player.Pos(),S.Rival.Pos())<1250.*1250.)) {
