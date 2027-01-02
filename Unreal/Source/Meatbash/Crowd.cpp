@@ -219,16 +219,24 @@ void FStreet::CrowdStep(float Dt)
             for(int k=0;k<int(UE_ARRAY_COUNT(Offsets));++k) {
                 const V Try=Hunter+Offsets[(k+B.Reinforced)%UE_ARRAY_COUNT(Offsets)];
                 const auto Floor=Trace(V(Try.X,Try.Y,Hunter.Z+900.),V(Try.X,Try.Y,Hunter.Z-900.),0,Player.Body);
-                if(!Floor.bBlockingHit||Floor.ImpactNormal.Z<.9||Floor.GetComponent()==Player.Body) continue;
-                const V At=Floor.ImpactPoint+Up*92.;
-                const auto Room=Trace(At,At+Up*60.,27.f,Player.Body);
-                if(Room.bBlockingHit||Room.bStartPenetrating) continue;
+                if(!Floor.IsValidBlockingHit()||Floor.ImpactNormal.Z<.9||!Floor.GetComponent()||
+                   Floor.GetComponent()==Player.Body||Floor.GetComponent()->IsSimulatingPhysics()||
+                   Floor.GetComponent()->IsA<UCapsuleComponent>()||(Fauna&&Fauna->Owns(Floor.GetComponent()))) continue;
                 auto& H=Crowd[Pick];
-                H.Escaped=false;
+                const double Height=H.Body->GetScaledCapsuleHalfHeight();
+                const V At=Floor.ImpactPoint+Up*(Height+4.);
+                FCollisionQueryParams Room;
+                Room.AddIgnoredComponent(H.Body);
+                if(World->OverlapBlockingTestByChannel(At,FQuat::Identity,H.Body->GetCollisionObjectType(),
+                    H.Body->GetCollisionShape(),Room,FCollisionResponseParams(H.Body->GetCollisionResponseToChannels()))) continue;
+                // Reassigning a walker can cross kilometres of traffic.
+                // No vehicle on that path should see a kinematic sweep.
+                H.Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                H.Body->SetWorldLocation(At,false,nullptr,ETeleportType::TeleportPhysics);
                 H.Body->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-                H.Body->SetWorldLocation(At);
+                H.Escaped=false;
                 H.Last=At;
-                H.Plants[0]=H.Plants[1]=At-Up*88.;
+                H.Plants[0]=H.Plants[1]=At-Up*Height;
                 for(auto& Sole:H.Soles) Sole.Support.Reset();
                 H.Heading=Dir(Hunter-At);
                 H.Speed=0.f;H.HasPose=false;H.Hiding=false;H.Decision=0.f;
