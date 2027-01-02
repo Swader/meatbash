@@ -2360,6 +2360,9 @@ struct FStreet
     void WetStep(const FCreature::FPlant& Foot,V Velocity,double Radius,double Kg,bool PushOff=false);
     // Prints, smears and stains left by the flesh. See Residue.h.
     TSharedPtr<struct FResidue> Filth;
+    // Pigeons, mice, a cat and a dog, and the shared "loud or fast thing
+    // near here" query that animals and people both read. See Fauna.h.
+    TSharedPtr<struct FFauna> Fauna;
     TArray<FSplash> Impacts;
     FRandomStream WeatherNoise{775};
     Skin* Ripples=nullptr;

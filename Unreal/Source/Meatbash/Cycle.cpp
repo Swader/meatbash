@@ -1,4 +1,5 @@
 #include "Simulation.h"
+#include "Fauna.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/RectLightComponent.h"
 #include "Engine/Texture2D.h"
@@ -139,6 +140,8 @@ void FStreet::PlaceBird(V At,float Height,Rot Turn)
     Bird.Angle=Turn;
     Bird.Food=Height*.29;
     Bird.Center=At+Up*Height*.5;
+    // The opening flock walks, pecks and flies with the street animals.
+    Bird.Site=FFauna::Tag;
     Add(Bird);
 }
 
@@ -265,14 +268,15 @@ void FStreet::Wildlife(float Dt)
 {
     TArray<UPrimitiveComponent*> Gone;
     TArray<UPrimitiveComponent*,TInlineAllocator<4>> Animals;
-    for(auto& Pair:Parts) if(Pair.Value.Kind==FPart::Prey) Animals.Add(Pair.Key);
+    if(Fauna) Fauna->Step(Dt);
+    for(auto& Pair:Parts) if(Pair.Value.Kind==FPart::Prey&&!(Fauna&&Fauna->Owns(Pair.Key))) Animals.Add(Pair.Key);
     for(auto* Body:Animals) {
         // A lunge can add lost tissue and reallocate the part map.
         auto Pose=Parts[Body];
         AnimalStep(Body,Pose,Dt);
         Parts[Body].Wear=Pose.Wear;Parts[Body].Angle=Pose.Angle;
     }
-    for(auto& [M,P]:Parts) if(P.Kind==FPart::Bird) {
+    for(auto& [M,P]:Parts) if(P.Kind==FPart::Bird&&!(Fauna&&Fauna->Owns(M))) {
         if(P.Wear>0) {
             P.Wear+=Dt;
             if(P.Wear>3.1f) {Gone.Add(M); continue;}
