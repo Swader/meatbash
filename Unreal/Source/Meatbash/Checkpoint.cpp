@@ -2166,5 +2166,6 @@ void FStreet::Load()
         G->Hide->SetWorldScale3D(V(G->Radius()));
     }
     if((Stage==Landing||Stage==Feeding)&&Player.Mass>0&&!(Fauna&&Fauna->WaitingForMove())) PlaceOpeningWitness();
+    if(Fauna) Fauna->Restored=true;
     UE_LOG(LogTemp,Display,TEXT("Restored %d pieces and %d structural sites"),Count,Changed.Num());
 }

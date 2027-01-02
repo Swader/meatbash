@@ -21,6 +21,11 @@ void Report(TArray<int16>& Out,bool Rifle,int Variant);
 
 struct FCrowdBrain
 {
+    // The undisturbed first meal ends on movement, even if the
+    // player subsequently rolls back to the same patch of road.
+    bool Stirred=false,WatchingFlock=false;
+    int32 FirstWitness=INDEX_NONE;
+
     // Test route target.
     int Target=INDEX_NONE;
     float TargetSince=-1.f;

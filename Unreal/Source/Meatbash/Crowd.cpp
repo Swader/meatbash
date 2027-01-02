@@ -1,5 +1,6 @@
 #include "Crowd.h"
 #include "CrowdBrain.h"
+#include "Fauna.h"
 #include "StreetOutfits.h"
 #include "AudioDevice.h"
 #include "Components/AudioComponent.h"
@@ -176,6 +177,30 @@ void FStreet::CrowdStep(float Dt)
         else if(Line.Until<Time) {Line.Sound->Stop();B.Lines.RemoveAtSwap(k);}
     }
     if(!Tune.CrowdBrains||Dt<=0.f||!Player.Body) return;
+    B.WatchingFlock=false;
+    if(Stage==Landing&&Interactive()&&Fauna&&!B.Stirred) {
+        const V Centre=Player.Pos();
+        B.Stirred=V::DistSquared2D(Centre,FlockSite())>25.*25.;
+        B.WatchingFlock=!B.Stirred;
+        if(B.WatchingFlock&&Fauna->WaitingForMove()&&B.FirstWitness==INDEX_NONE) {
+            double Nearest=1400.;
+            for(int32 i=0;i<Crowd.Num();++i) {
+                const auto& H=Crowd[i];
+                if(!H.Body||H.Escaped||H.Down||H.Mind.Role!=ECrowdRole::Civilian) continue;
+                const double Gap=V::Dist2D(Centre,H.Last);
+                if(Gap>=Nearest||WitnessBarrier(H.Last+Up*58.,Centre,2.,H.Body,Player.Body).bBlockingHit) continue;
+                B.FirstWitness=i;
+                Nearest=Gap;
+            }
+            if(Crowd.IsValidIndex(B.FirstWitness)) {
+                auto& H=Crowd[B.FirstWitness];
+                CrowdVoice(H,ECrowdVoice::Scream);
+                H.Mind.VoiceCool=2.5f;
+                H.Mind.Flags|=FCrowdMind::Broken;
+                UE_LOG(LogTemp,Display,TEXT("Opening witness %d recoils at %.2f s, %.0f cm"),B.FirstWitness,Time,Nearest);
+            }
+        }
+    }
     // Soldiers are sent once the monster outgrows the police. They come
     // from people already out of sight, so no one vanishes on camera.
     if(SizeOf(Player.Mass)>=4&&B.Reinforced<int(Tune.Soldiers)&&Time>=B.NextSoldier&&Time>2.5f) {
@@ -359,6 +384,19 @@ FCrowdOrders FStreet::Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Force
     };
     if(Forced) {
         if(M.Act!=ECrowdAct::Calm&&M.Act!=ECrowdAct::Run) Become(ECrowdAct::Run,TEXT("water or collapse"));
+        Settle();
+        return O;
+    }
+    // Leave room to unfold. Perception can turn a passer-by towards
+    // the ball, but only the witness breaks into a run at the swallow.
+    if(B.WatchingFlock&&G==&Player&&(Range<1050.||Id==B.FirstWitness)) {
+        const bool Startled=Id==B.FirstWitness;
+        Become(Startled?ECrowdAct::Run:ECrowdAct::Notice,TEXT("resting hatchling"));
+        O.Steer=true;
+        O.Face=!Startled;
+        O.Wish=Startled?-Toward:Toward;
+        O.Speed=Startled?425.f*Tune.FleeSpeed:0.f;
+        H.Danger=T;
         Settle();
         return O;
     }

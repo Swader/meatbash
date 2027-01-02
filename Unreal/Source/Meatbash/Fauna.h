@@ -44,6 +44,7 @@ struct FFauna
     bool CheckMeal() const;
 
     // Called once after the city and the save are loaded.
+    bool Restored=false;
     void Populate();
     // Called from FStreet::Wildlife every step.
     void Step(float Dt);
