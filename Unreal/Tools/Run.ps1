@@ -1,4 +1,4 @@
-param([ValidateSet("Play","Demo","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Masonry","Sidewalk","Counter","Wreck","Titan","TitanProfile","Write","Read","Profile","Stress","Trial","Menu")][string]$Mode="Play",[string]$Engine="$HOME\Epic Games\UE_5.9\Engine",[int]$Width=1440,[int]$Height=810,[ValidateRange(1,240)][int]$TrialFPS=24,[string]$Evidence="$PSScriptRoot/../Evidence",[string]$TracePath,[string]$TuningFile,[switch]$NamedEvents,[int]$Observe=-1,[switch]$Corner,[switch]$Hatch,[switch]$Snack,[switch]$Latch,[switch]$Cable,[switch]$Leap,[switch]$Hang,[switch]$Flank,[switch]$Kick,[switch]$LimbSweep,[switch]$WaterSight,[switch]$MawClimb,[switch]$StriderClimb,[switch]$Traverse,[switch]$Pendulum,[switch]$Crossing,[switch]$Circuit,[switch]$Orbit)
+param([ValidateSet("Play","Demo","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Masonry","Sidewalk","Counter","Wreck","Titan","TitanProfile","Write","Read","Profile","Stress","Trial","Menu")][string]$Mode="Play",[string]$Engine="$HOME\Epic Games\UE_5.9\Engine",[int]$Width=1440,[int]$Height=810,[ValidateRange(1,240)][int]$TrialFPS=24,[string]$Evidence="$PSScriptRoot/../Evidence",[string]$TracePath,[string]$TuningFile,[switch]$NamedEvents,[int]$Observe=-1,[switch]$Corner,[switch]$Hatch,[switch]$Snack,[switch]$Latch,[switch]$Cable,[switch]$Leap,[switch]$Hang,[switch]$Flank,[switch]$Kick,[switch]$LimbSweep,[switch]$WaterSight,[switch]$MawClimb,[switch]$StriderClimb,[switch]$Traverse,[switch]$Pendulum,[switch]$Crossing,[switch]$Circuit,[switch]$Gait,[switch]$GiantGait,[switch]$Orbit)
 $ErrorActionPreference='Stop'
 if ($TuningFile) {$TuningFile=(Resolve-Path -LiteralPath $TuningFile).Path}
 Push-Location "$PSScriptRoot\.."
@@ -8,7 +8,7 @@ if ($TuningFile) {
     if ($Mode -in 'Read','Write','Menu') {throw 'Regression tests use isolated settings.'}
     $flags+='-StreetTuning="'+$TuningFile+'"'
 }
-$flags+=@(& "$PSScriptRoot/ControlRoute.ps1" -Mode $Mode -Corner:$Corner -Hatch:$Hatch -Snack:$Snack -Latch:$Latch -Cable:$Cable -Leap:$Leap -Hang:$Hang -Flank:$Flank -Kick:$Kick -MawClimb:$MawClimb -StriderClimb:$StriderClimb -Traverse:$Traverse -Pendulum:$Pendulum -Crossing:$Crossing -Circuit:$Circuit -Orbit:$Orbit)
+$flags+=@(& "$PSScriptRoot/ControlRoute.ps1" -Mode $Mode -Corner:$Corner -Hatch:$Hatch -Snack:$Snack -Latch:$Latch -Cable:$Cable -Leap:$Leap -Hang:$Hang -Flank:$Flank -Kick:$Kick -MawClimb:$MawClimb -StriderClimb:$StriderClimb -Traverse:$Traverse -Pendulum:$Pendulum -Crossing:$Crossing -Circuit:$Circuit -Gait:$Gait -GiantGait:$GiantGait -Orbit:$Orbit)
 if ($WaterSight) {
     if ($Mode -ne 'Surge') { throw 'Use -WaterSight with Surge.' }
     $flags+='-WaterSight'

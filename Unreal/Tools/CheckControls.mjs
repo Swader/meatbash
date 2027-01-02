@@ -5,7 +5,9 @@ import assert from 'node:assert/strict'
 const log=fs.readFileSync(process.argv[2],'utf8')
 const crossing=log.includes('-StreetCrossing')
 const circuit=log.includes('-StreetCircuit')
-const frames=circuit?1440:crossing?408:288
+const gait=log.includes('-StreetGait')
+const giantGait=log.includes('-StreetGiantGait')
+const frames=circuit||gait?1440:giantGait?480:crossing?408:288
 const rows=[],eyes=[]
 for(const line of log.split(/\r?\n/)) {
   const match=/LogTemp: Display: (Controls|Orbit) (\d+) (.+)/.exec(line)
@@ -70,7 +72,7 @@ for(const [i,p] of rows.entries()){
     assert(Math.abs(y/x-b/a)*.63<.16,'Lateral player jump at '+p.shot)
     assert(Math.hypot(x-a,y-b,z-c)<r*1.65,'Camera jumped relative to the body at '+p.shot)
   }
-  if((circuit||latch||cable||leapAway||hang||kick||descend||pendulum)&&p.pitch>15.25) {
+  if((circuit||gait||giantGait||latch||cable||leapAway||hang||kick||descend||pendulum)&&p.pitch>15.25) {
     assert(delta(lens.yaw,p.yaw)<.02&&lens.pitch>=15.24&&lens.pitch<=p.pitch+.02&&p.pitch-lens.pitch<24,
       'Aim left frame while sliding over a ledge at '+p.shot)
   } else assert(delta(lens.yaw,p.yaw)<.02&&Math.abs(lens.pitch-p.pitch)<.02,'Lost camera control at '+p.shot)
@@ -286,6 +288,20 @@ if(cable) {
   assert(loads.slice(0,-1).every(p=>p[2]<=2.4&&p[1]===loads.at(-1)[1]),'Reacquired a broken support')
   assert(rows.at(-1).feet>0&&rows.at(-1).pz<135,'Failed to settle after losing a hold')
   console.log('STREET CABLE PASS',loads.at(-1))
+  process.exit(0)
+}
+if(gait||giantGait) {
+  const size=giantGait?'32 t':'100 kg'
+  const speed=p=>Math.hypot(p.vx,p.vy)
+  const walking=rows.filter(p=>Math.abs(Math.hypot(p.x,p.y)-.32)<.015&&speed(p)>45&&p.feet)
+  assert(walking.length>=12,'Walk never settled onto the feet')
+  assert(rows.some(p=>p.shot>=90&&p.shot<=118&&speed(p)<35&&p.feet>=2),'No planted stop')
+  assert(rows.some(p=>p.shot>108&&p.shot<177&&p.vx< -100&&delta(p.face,0)<55),'No backpedal')
+  assert(rows.some(p=>p.vx>480)&&rows.some(p=>p.vy>220),'Missing sprint or turn')
+  assert(rows.some(p=>p.py>640),'Did not reach the footpath')
+  assert(/Local wall failure, [1-9][0-9]* kg released/.test(log),'No market rubble')
+  assert(rows.some(p=>p.shot>(giantGait?230:1008)&&p.px>1200&&p.py>505&&p.feet>0&&speed(p)>55),'No strides at the broken wall')
+  console.log('STREET GAIT PASS',size,walking.length,'walking samples')
   process.exit(0)
 }
 if(circuit) {

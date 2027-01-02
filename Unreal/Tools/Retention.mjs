@@ -145,7 +145,7 @@ export function collect(base,config,now=Date.now()){
         const mode=file==='BellStreet'?'Film':file
         const location=path.dirname(p)
         const route=rel(dir,location)
-        if(route&&!/^(Opening|Controls|Glide|Corner|Surge|Arrival|Counter|Breach|Cover|Latch|Climb|Cable|Wings|Shield|Crossing|Circuit|StriderClimb|MawClimb|Leap|Hang|Flank|Kick|Traverse|Pendulum|Wet|Dry)$/.test(route))continue
+        if(route&&!/^(Opening|Controls|Glide|Corner|Surge|Arrival|Counter|Breach|Cover|Latch|Climb|Cable|Wings|Shield|Crossing|Circuit|Gait|GiantGait|StriderClimb|MawClimb|Leap|Hang|Flank|Kick|Traverse|Pendulum|Wet|Dry)$/.test(route))continue
         const log=[mode,'Package'+mode,mode+'Engine',file,'Package'+file].map(n=>path.join(location,n+'.log')).find(f=>fs.existsSync(f)&&fs.statSync(f).isFile())
         if(!log)continue
         let seconds=takeSeconds[file],variant
@@ -162,7 +162,8 @@ export function collect(base,config,now=Date.now()){
           // A custom tuning file can change in place. Keep those takes.
           if(!flags.includes('-street'+mode.toLowerCase())||flags.some(a=>a.startsWith('-streettuning')))continue
           if(mode==='Controls'&&flags.includes('-streetcrossing'))seconds=17
-          if(mode==='Controls'&&flags.includes('-streetcircuit'))seconds=60
+          if(mode==='Controls'&&(flags.includes('-streetcircuit')||flags.includes('-streetgait')))seconds=60
+          if(mode==='Controls'&&flags.includes('-streetgiantgait'))seconds=20
           variant=flags.filter(a=>a!=='-streetlimbsweep').sort().join(' ')
         }finally{fs.closeSync(fd)}
         // Keep the original shoulder recording separate from the district run.

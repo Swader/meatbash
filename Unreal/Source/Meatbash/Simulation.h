@@ -1478,7 +1478,10 @@ struct FStreet
         // Test takes only: room for a residue review after the scripted part.
         int32 Longer=0;
         if(FParse::Value(FCommandLine::Get(),TEXT("ResidueReviewSeconds="),Longer)&&Longer>0) return Longer;
-        if(ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit"))) return 60;
+        if(ControlRun) {
+            if(FParse::Param(FCommandLine::Get(),TEXT("StreetGiantGait"))) return 20;
+            if(FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit"))||FParse::Param(FCommandLine::Get(),TEXT("StreetGait"))) return 60;
+        }
         if(GlideDeck.IsSet()) return 12;
         if(FormsRun||(ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetCrossing")))) return 17;
         // Keep the pursuit through the second turn at street pace.

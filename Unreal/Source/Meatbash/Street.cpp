@@ -124,7 +124,8 @@ void AStreetPawn::BeginPlay()
     S.PlaySlot=FMath::Clamp(UGameplayStatics::GetIntOption(Mode->OptionsString,TEXT("StreetSlot"),0),0,StreetRoutes().Num()-1);
     if(S.ControlRun) S.PlaySlot=FParse::Param(FCommandLine::Get(),TEXT("StreetHatch"))?0:1;
     if(S.MasonryRun) S.PlaySlot=6;
-    if(S.TitanRun) S.PlaySlot=7;
+    const bool GiantStart=S.ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetGiantGait"));
+    if(S.TitanRun||GiantStart) S.PlaySlot=7;
     S.NewGame=UGameplayStatics::HasOption(Mode->OptionsString,TEXT("NewStreet"));
     if(S.Interactive()) {
         PrimaryActorTick.bTickEvenWhenPaused=S.MenuTest;
@@ -236,7 +237,7 @@ void AStreetPawn::BeginPlay()
         S.Player.Mass=S.Tune.TitanMass;
         // Keep the new core inside the crossing. Starting in the
         // west arm crushed its lamp and injured the player at rest.
-        Start=V(0.,0.,S.Player.FreeRadius()+23.);
+        Start=V(GiantStart?CityBlockCm:0.,0.,S.Player.FreeRadius()+23.);
         S.View.Pitch=-12.f;
         // Start after the storm. The wet road dries through the same
         // evaporation and grip model used when the rain stops in play.
@@ -258,8 +259,9 @@ void AStreetPawn::BeginPlay()
     S.Rival.Mass=Exposed?15.f:120.f;
     // Use the hunt's far end of the block for the traversal lap so
     // the test crosses the market instead of starting a duel there.
-    const bool FarStart=Opening||(S.ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit")));
-    S.Spawn(S.Rival,FarStart?V(3790,-221,113):Exposed?V(-393,0,51):Barricade?V(2050,0,105):S.CounterRun?Start+V(0,464,10):(S.FloodRun||S.WreckRun||S.RemainsRun)?V(-3560,117,105):V(767,154,100),3);
+    const bool FarStart=Opening||(S.ControlRun&&(FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit"))||
+        FParse::Param(FCommandLine::Get(),TEXT("StreetGait"))));
+    S.Spawn(S.Rival,FarStart?V(3790,-221,113):Exposed?V(-393,0,51):Barricade?V(2050,0,105):S.CounterRun?Start+V(0,464,10):(S.FloodRun||S.WreckRun||S.RemainsRun||GiantStart)?V(-3560,117,105):V(767,154,100),3);
     if(S.RemainsRun) {S.Rival.Stun=1.e4f;S.Hour=15.2f;S.Rainfall=0;}
     if(S.SurgeRun||S.PlaySlot==2) {S.View.Yaw=180;S.Player.Facing=-V::ForwardVector;}
     if(S.FloodRun) {S.SideView=true;S.View.Yaw=142;S.Player.Facing=Dir(S.View.Vector());}

@@ -4166,12 +4166,23 @@ V FCreature::SocketVertex(int i) const
 // transverse component of each fibre. Its remaining length sets how
 // far one end can rise before it must lift its neighbour too.
 static void LiftFold(const FScan& D,TArray<V>& Points,bool Open,int Corner,V Step,
-                     TArray<int,TInlineAllocator<128>>& Changed)
+                     TArray<int,TInlineAllocator<128>>& Changed,const TMap<int,FSkinPlanes>& Seats)
 {
     const V N=Step.GetSafeNormal();
     struct FLift { int Id; double Distance; };
     TArray<FLift,TInlineAllocator<32>> Front;
     auto Raise=[&](int Id,double Distance) {
+        // A short fibre can transmit a second lift back into a previous
+        // support. Clip that travel on the same ray as the driving
+        // corner. ReleaseFolds shares any excess the weld cannot carry.
+        if(Id!=Corner) if(const auto* Stops=Seats.Find(D.Fan[Id].X)) for(const auto& Seat:*Stops) {
+            const double Into=-(Seat.Normal|N);
+            if(Into<=0.) continue;
+            const double Room=(Points[Id]|Seat.Normal)-Seat.Height;
+            if(Room<=0.) return;
+            Distance=FMath::Min(Distance,Room/Into);
+        }
+        if(Distance<1.e-9) return;
         const V Moved=Points[Id]+N*Distance;
         int Copy=Id;
         do {
@@ -4221,6 +4232,21 @@ static void SeatLoadedSkin(const FScan& D,TArray<V>& Points,bool Open,const FCre
     constexpr int BatchSize=FScan::FoldBatch;
     TArray<FBox,TInlineAllocator<128>> Groups[4];
     TArray<int,TInlineAllocator<128>> Changed;
+    // At a joint, seating a weld on one member can put it straight
+    // back inside its neighbour. Keep the surviving tangents in the
+    // same space as the weld, including across compound hulls.
+    TMap<int,FSkinPlanes> Creases;
+    const V Inside=SkinFrame.InverseTransformPosition(Chest);
+    auto SeatWeld=[&](int Id,V Stroke,int Pass) {
+        const V From=Points[Id];
+        V To=From+Stroke;
+        if(Pass>=2) {
+            const V N=Stroke.GetSafeNormal();
+            if(N.IsZero()) return;
+            HoldSkinPoint(Creases.FindOrAdd(D.Fan[Id].X),Inside,To,N,To|N);
+        }
+        LiftFold(D,Points,Open,Id,(To-From).GetClampedToMaxSize(.21),Changed,Creases);
+    };
     FBox LimbBounds[4];
     for(int Pass=0;Pass<12;++Pass) {
         for(int k=0;k<4;++k) {
@@ -4249,6 +4275,8 @@ static void SeatLoadedSkin(const FScan& D,TArray<V>& Points,bool Open,const FCre
                     const auto& Limb=D.LimbFaces[k];
                     const V Heel=Local.TransformPosition(SkinBed.Heel[k]);
                     TOptional<FSkinPlane> Common;
+                    TSet<int,DefaultKeyFuncs<int>,TInlineSetAllocator<32>> SharedFans;
+                    TArray<int,TInlineAllocator<32>> ContactFront;
                     for(int g=0;g<Groups[k].Num();++g) {
                         if(!Groups[k][g].IsValid||!Groups[k][g].Intersect(Around)) continue;
                         const int Stop=FMath::Min(Limb.Num(),(g+1)*BatchSize);
@@ -4263,16 +4291,23 @@ static void SeatLoadedSkin(const FScan& D,TArray<V>& Points,bool Open,const FCre
                             if(!Span.Intersect(Box)) continue;
                             const double Slack=FMath::Min3(P[0]|Axis,P[1]|Axis,P[2]|Axis)-Bearing.Height;
                             if(Slack>=-.04) continue;
-                            const V* Pad=FoldBearing(D,First,SkinBed.Embedded[k],Heel);
+                            // A foot may straddle a beam, but an internal
+                            // end cap shared by two hulls cannot bear it.
+                            const V* Pad=Pass<2?FoldBearing(D,First,SkinBed.Embedded[k],Heel):nullptr;
                             FSkinPlane Seat=Bearing;
                             if(Seat.SeatFold(Hull,Box,P,Centre,Pad,Slack)>=-.04) continue;
                             V Witness;
                             if(ProbeTriangle(Hull,P[0],P[1],P[2],Witness,.04)<=.04) continue;
-                            // A thin sash can pass between adjacent fibres
-                            // even when its long edge spans several feet.
-                            // Keep the whole pad on one side of loose stock
-                            // that fits between its heel and toe.
-                            if(Set==&SkinBed.Loose&&Box.GetSize().GetMin()<=PadWidth) {
+                            // A narrow member can emerge between two clear corners.
+                            // If a crossing persists, keep neighbouring faces on
+                            // the same side, including those on a fixed shaft.
+                            const V Half=Box.GetExtent();
+                            const double Gauge=.11*SkinFrame.GetScale3D().X;
+                            const double HalfLength=Half.GetMax();
+                            const double Cross=Half.X==HalfLength?FMath::Max(Half.Y,Half.Z):
+                                Half.Y==HalfLength?FMath::Max(Half.X,Half.Z):FMath::Max(Half.X,Half.Y);
+                            const bool Shaft=Pass>0&&Cross<=Gauge&&HalfLength>4.*Cross;
+                            if(Shaft||(Set==&SkinBed.Loose&&Box.GetSize().GetMin()<=PadWidth)) {
                                 if(!Common.IsSet()) {
                                     FSkinPlane Side=Bearing;
                                     if(!SkinBed.Embedded[k]) GuideCalf(Hull,Centre,Axis,Gap,Heel,Side.Normal,Side.Height);
@@ -4280,15 +4315,56 @@ static void SeatLoadedSkin(const FScan& D,TArray<V>& Points,bool Open,const FCre
                                 }
                                 Seat=Common.GetValue();
                             }
-                            // All three corners must leave by the same side,
-                            // including either side of a split texture seam.
+                            ContactFront.Reset();
                             for(int j=0;j<3;++j) {
                                 const int Id=Faces[First+j];
                                 const V Here=Local.TransformPosition(Points[Id]);
                                 const double Lift=Seat.Height+FSkinPlane::Clearance-(Here|Seat.Normal);
                                 if(Lift<=0.) continue;
                                 const V Step=Local.InverseTransformVector(Seat.Normal*Lift);
-                                LiftFold(D,Points,Open,Id,Step.GetClampedToMaxSize(.21),Changed);
+                                SeatWeld(Id,Step,Pass);
+                                if(!Shaft) continue;
+                                SharedFans.Add(D.Fan[Id].X);
+                                ContactFront.Add(Id);
+                            }
+                            // Lifting one face can move the crossing onto the
+                            // next one. Follow the actual welded surface until
+                            // it clears the finite member, in either scan order.
+                            // The frontier contains only lifts from this seat.
+                            for(int h=0;h<ContactFront.Num();++h) {
+                                const int Id=ContactFront[h];
+                                for(int e=D.StretchOffset[Id];e<D.StretchOffset[Id+1];++e) {
+                                    const auto& Link=D.StretchEdges[e];
+                                    if(!(Open?Link.Open:Link.Closed)) continue;
+                                    // Adjacent corners and UV copies can reach the same weld.
+                                    // Share one stroke per seat, leaving direct hits free to lift.
+                                    const int Fan=D.Fan[Link.Vertex].X;
+                                    if(SharedFans.Contains(Fan)) continue;
+                                    const V Peer=Local.TransformPosition(Points[Link.Vertex]);
+                                    const double Room=Seat.Height+FSkinPlane::Clearance-(Peer|Seat.Normal);
+                                    if(Room<=0.) continue;
+                                    V Move=FSkinPlane::FoldTravel(Hull,Box,Peer,Seat.Normal,FMath::Min(Gauge,Room));
+                                    // A cable can lie wholly inside a triangle
+                                    // while its three vertices are clear.
+                                    const auto FacesAt=D.Fan[Link.Vertex];
+                                    bool Crossing=false;
+                                    for(int m=FacesAt.X;m<FacesAt.Y;++m) {
+                                        const int f=3*D.Adjacent[m];
+                                        if(f>=Faces.Num()) continue;
+                                        const V A=Local.TransformPosition(Points[Faces[f]]);
+                                        const V B=Local.TransformPosition(Points[Faces[f+1]]);
+                                        const V C=Local.TransformPosition(Points[Faces[f+2]]);
+                                        if(!Box.Intersect(FBox(A.ComponentMin(B).ComponentMin(C),A.ComponentMax(B).ComponentMax(C)))) continue;
+                                        if(ProbeTriangle(Hull,A,B,C,Witness,.04)>.04) {Crossing=true;break;}
+                                    }
+                                    if(Crossing) Move=Seat.Normal*FMath::Min(Room,.21*SkinFrame.GetScale3D().X);
+                                    if(Move.IsZero()) continue;
+                                    SharedFans.Add(Fan);
+                                    const V Stroke=Local.InverseTransformVector(Move);
+                                    if(Crossing) SeatWeld(Link.Vertex,Stroke,Pass);
+                                    else LiftFold(D,Points,Open,Link.Vertex,Stroke,Changed,Creases);
+                                    if(Crossing) ContactFront.Add(Link.Vertex);
+                                }
                             }
                         }
                     }
@@ -4334,10 +4410,15 @@ void FCreature::PublishSkin(const FScan& D,bool KeepSockets,const FLoadedSkin* S
             const double Gap=V::DistSquared(SkinPose[i],Free[i]);
             if(Gap<=Width*Width) continue;
             const double Outside=Envelope.ComputeSquaredDistanceToPoint(SkinPose[i]);
-            if(Outside<=Draw*Draw) continue;
-            const double Peel=FMath::SmoothStep(Draw*Draw,4.*Draw*Draw,Outside)*
+            const double PastBody=FMath::SmoothStep(Draw*Draw,4.*Draw*Draw,Outside)*
                 FMath::SmoothStep(Width*Width,FMath::Square(Width+Draw),Gap);
-            SkinPose[i]=FMath::Lerp(SkinPose[i],Free[i],Peel);
+            // A sole left on a ledge can rise through the whole torso
+            // without leaving its box. Release outward pulls past one pad
+            // diameter from the moving joint, leaving core compression intact.
+            const double PastJoint=FMath::SmoothStep(FMath::Square(2.*Width),FMath::Square(2.*Width+Draw),Gap)*
+                FMath::SmoothStep(1.,FMath::Square(1.+Draw),SkinPose[i].SizeSquared());
+            const double Peel=FMath::Max(PastBody,PastJoint);
+            if(Peel>0.) SkinPose[i]=FMath::Lerp(SkinPose[i],Free[i],Peel);
         }
     }
     D.ReleaseFolds(SkinPose,Open,Submitted);

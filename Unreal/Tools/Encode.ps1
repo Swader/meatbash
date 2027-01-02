@@ -1,6 +1,8 @@
 param([ValidateSet("Controls","Film","Breach","Cover","Collapse","Flood","Surge","Arrival","Finale","Raid","Forms","Wings","Glides","Masonry","Sidewalk","Counter","Wreck","Titan","Contact")][string]$Mode,[string]$Log,[string]$Folder,
       [string]$Evidence="$PSScriptRoot/../Evidence",[switch]$CheckTrace,[int]$Observe=-1)
 $ErrorActionPreference="Stop"
+$gait=$Mode -eq 'Controls' -and (Select-String -Path $Log -Quiet -SimpleMatch '-StreetGait')
+$giantGait=$Mode -eq 'Controls' -and (Select-String -Path $Log -Quiet -SimpleMatch '-StreetGiantGait')
 $circuit=$Mode -eq 'Controls' -and (Select-String -Path $Log -Quiet -SimpleMatch '-StreetCircuit')
 $crossing=$Mode -eq 'Controls' -and (Select-String -Path $Log -Quiet -SimpleMatch '-StreetCrossing')
 # A valid video must actually reach the event the clip is named for.
@@ -31,7 +33,7 @@ $events=@{
     Collapse=@('Gravity released','Loss of bearing','Span fractured','Traffic signal disconnected',
                'Player squeezing under debris','Player mantle recovered full radius','Free stride [0-9.]+ cm','Market escape on foot')
 }
-$duration=if($circuit){60}elseif($crossing){17}elseif($Mode -in 'Controls','Film','Arrival','Cover','Breach','Glides'){12}elseif($Mode -eq 'Forms'){17}elseif($Mode -eq 'Raid'){28}elseif($Mode -eq 'Collapse'){32}elseif($Mode -in 'Masonry','Counter'){20}elseif($Mode -eq 'Titan'){48}else{9}
+$duration=if($circuit -or $gait){60}elseif($giantGait){20}elseif($crossing){17}elseif($Mode -in 'Controls','Film','Arrival','Cover','Breach','Glides'){12}elseif($Mode -eq 'Forms'){17}elseif($Mode -eq 'Raid'){28}elseif($Mode -eq 'Collapse'){32}elseif($Mode -in 'Masonry','Counter'){20}elseif($Mode -eq 'Titan'){48}else{9}
 if ($Mode -eq 'Cover') {
     node "$PSScriptRoot/CheckStride.mjs" --cover --check $Log
     if ($LASTEXITCODE) {throw 'Cover failed the paw volume or camera movement check. See the first reported frame above.'}
@@ -54,6 +56,8 @@ if ($Mode -eq 'Titan') {
 if ($Mode -eq 'Masonry' -and (Select-String -Quiet -Pattern 'Gravity released' -Path $Log)) {
     throw 'The masonry run must leave the supporting frame standing'
 }
+if ($gait) { $events.Controls=@('Controls 1440 ','Orbit 1439 ') }
+if ($giantGait) { $events.Controls=@('Controls 480 ','Orbit 479 ') }
 if ($circuit) { $events.Controls=@('Controls 1440 ','Orbit 1439 ','Landing pitch ') }
 if ($crossing) { $events.Controls=@('Controls 408 ','Orbit 407 ','Wall jump ','Landing pitch ') }
 foreach ($event in $events[$Mode]) {

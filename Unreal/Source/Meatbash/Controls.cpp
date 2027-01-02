@@ -3764,6 +3764,9 @@ void FStreet::ReplayControls(APlayerController* PC,float Dt)
     auto Axis=[&](FKey Button,float Amount) {
         PC->InputKey(FInputKeyEventArgs(Viewport,Device,Button,Amount,Dt,1,FPlatformTime::Cycles64()));
     };
+    auto Hold=[&](FKey Button,bool Press) {
+        if(Press!=PC->IsInputKeyDown(Button)) Key(Button,Press?Shot:-1,Press?-1:Shot);
+    };
     if(PlaySlot==0) {
         Key(EKeys::LeftMouseButton,40,61);
         // Release the first meal while several bites remain and let
@@ -3851,7 +3854,9 @@ void FStreet::ReplayControls(APlayerController* PC,float Dt)
     const bool ClimbMaw=FParse::Param(FCommandLine::Get(),TEXT("StreetMawClimb"));
     const bool ClimbStrider=FParse::Param(FCommandLine::Get(),TEXT("StreetStriderClimb"));
     const bool Circuit=FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit"));
-    if(Circuit&&Shot>220) {
+    const bool Gait=FParse::Param(FCommandLine::Get(),TEXT("StreetGait"));
+    const bool GiantGait=FParse::Param(FCommandLine::Get(),TEXT("StreetGiantGait"));
+    if((Circuit&&Shot>220)||Gait||GiantGait) {
         // Follow the roof to its south edge. Cross the street to the
         // market, jump-strike the brick pier, then cut back through the
         // rubble to the traffic mast. Send mouse counts and keys only.
@@ -3859,8 +3864,43 @@ void FStreet::ReplayControls(APlayerController* PC,float Dt)
         const V Coast=P+Flat(Player.Body->GetPhysicsLinearVelocity())*.21;
         V Goal;
         double Yaw,Pitch;
-        bool Hit=false,Leap=false;
-        if(Shot<280) {
+        bool Hit=false,Leap=false,Walk=false,Back=false;
+        if(GiantGait) {
+            // Brake alongside the eastern kerb, back into the open
+            // intersection and shoulder the corner on the turn north.
+            const double Cross=CityBlockCm;
+            Yaw=0.; Pitch=-16.;
+            Walk=Shot<48;
+            Back=Shot>=118&&Shot<160;
+            if(Walk) Goal=V(Cross+2200.,0.,0.);
+            else if(Shot<118) Goal=Coast;
+            else if(Back) Goal=V(Cross-1050.,0.,0.);
+            else if(Shot<204) Goal=V(Cross+400.,0.,0.);
+            else if(Shot<290) {
+                Yaw=67.; Pitch=-19.;
+                Goal=V(Cross+780.,1780.,0.);
+            } else if(Shot<393) {
+                Yaw=90.; Pitch=-21.;
+                Goal=V(Cross+105.,3180.,0.);
+            } else {
+                Yaw=118.; Pitch=-17.;
+                Goal=V(Cross-530.,4790.,0.);
+            }
+        } else if(Gait&&Shot<420) {
+            // Walk, settle, backpedal under guard, then turn across
+            // the west kerb before the full run at the market.
+            Yaw=0.; Pitch=-13.;
+            Walk=Shot<81||(Shot>=207&&Shot<321);
+            Back=Shot>=118&&Shot<176;
+            if(Shot<81) Goal=V(650,0,0);
+            else if(Shot<118) Goal=Coast;
+            else if(Shot<176) Goal=V(-1260,0,0);
+            else if(Shot<258) {Goal=V(-1510,699,0); Yaw=95.; Pitch=-23.;}
+            else if(Shot<310) {Goal=V(-1930,686,0); Yaw=120.; Pitch=-23.;}
+            else if(Shot<353) {Goal=V(-1930,20,0); Yaw=87.; Pitch=-21.;}
+            else if(Shot<405) Goal=V(-2300,0,0);
+            else Goal=Coast;
+        } else if(Shot<280) {
             Goal=V(-2340,1420,0);
             Yaw=180.; Pitch=-16.;
         } else if(Shot<420) {
@@ -3870,6 +3910,20 @@ void FStreet::ReplayControls(APlayerController* PC,float Dt)
         } else if(Shot<675) {
             Goal=V(1571,P.X<1100?0:514,0);
             Yaw=Shot<615?0.:90.; Pitch=Shot<615?-12.:29.;
+        } else if(Gait&&Shot>=720) {
+            // The first jump strike dislodges the brickwork. Walk both
+            // ways through its fall line, then exit across the gutter.
+            Pitch=-22.;
+            Yaw=Shot<806?90.:Shot<975?62.:Shot<1100?110.:Shot<1250?80.:174.;
+            Walk=Shot<1170;
+            if(Shot<782) Goal=V(1360,325,0);
+            else if(Shot<879) Goal=V(1350,710,0);
+            else if(Shot<968) Goal=V(1660,690,0);
+            else if(Shot<1070) Goal=V(1260,665,0);
+            else if(Shot<1140) Goal=V(1430,720,0);
+            else if(Shot<1220) Goal=V(1275,90,0);
+            else if(Shot<1395) Goal=V(-2050,0,0);
+            else Goal=Coast;
         } else if(Shot<1008) {
             const int Elapsed=Shot-675,Beat=Elapsed%67;
             Goal=Elapsed<46?V(1571,514,0):Elapsed<99?V(1890,565,0):V(1710,525,0);
@@ -3902,9 +3956,10 @@ void FStreet::ReplayControls(APlayerController* PC,float Dt)
         Axis(EKeys::MouseY,Turn(Pitch-View.Pitch,Tune.MousePitch));
         const V Ahead=Rot(0.,View.Yaw+Mouse*Tune.MouseYaw,0.).Vector();
         const V ToGoal=Flat(Goal-Coast);
-        auto Hold=[&](FKey Button,bool Press) {
-            if(Press!=PC->IsInputKeyDown(Button)) Key(Button,Press?Shot:-1,Press?-1:Shot);
-        };
+        if(Gait||GiantGait) {
+            Hold(EKeys::Z,Walk);
+            Hold(EKeys::K,Back);
+        }
         Hold(EKeys::W,(ToGoal|Ahead)>38.);
         Hold(EKeys::S,(ToGoal|Ahead)<-38.);
         Hold(EKeys::A,(ToGoal|(Up^Ahead))<-38.);
