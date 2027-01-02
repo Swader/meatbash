@@ -1066,8 +1066,18 @@ void FStreet::Membrane(const FInputFrame& I,float Dt,bool OnGround,float CurlTim
     const double R=G.Radius();
     const V Velocity=G.Body->GetPhysicsLinearVelocity();
     const bool Powered=Invasion.Learned(FInvasion::Flight)&&G.Energy>3;
+    // A glide that touches down folds once. Powered flight may open the
+    // web on the ground, but not from the same held input that landed;
+    // leaving the ground again (a ledge) or a fresh press reopens it.
+    if(!I.Glide||!OnGround) Web.HeldShut=false;
+    if(!I.Glide) Web.AirOpened=false;
+    else if(OnGround&&Web.AirOpened) {
+        Web.HeldShut=true;Web.AirOpened=false;
+        if(WingsRun) UE_LOG(LogTemp,Display,TEXT("Glide touchdown folds the web at %d"),Frame-48);
+    }
     const bool Open=I.Glide&&!G.Preload&&G.Stun<=0&&G.Squeeze<=0&&
-        G.Wading<.7&&(Powered||!OnGround);
+        G.Wading<.7&&(OnGround?Powered&&!Web.HeldShut:true);
+    if(Open&&!OnGround) Web.AirOpened=true;
     if(!Open&&!Web.Opening) return;
     if(!G.UsesPads()) {
         if(!Web.Panels) {
@@ -1992,6 +2002,40 @@ void FStreet::DrawMembrane(const V* Nodes)
                 At=FMath::Lerp(At,Ruled,Taut);
             }
         }
+    }
+    // Sew the root of the sheet onto the back. The solved net's roots can
+    // ride above the hide, most of all while the fingers fold, which left
+    // daylight between the folded web and the body. Move each chord row so
+    // its root sits on the nearest hide point; near the body, and for the
+    // whole row as the web folds away, the sheet follows its root.
+    if(const FProcMeshSection* HideMesh=G.Hide?G.Hide->GetProcMeshSection(0):nullptr) {
+        static TArray<V> DorsalPoints;
+        DorsalPoints.Reset();
+        const FTransform Placed=G.Hide->GetComponentTransform();
+        const int Skip=FMath::Max(1,HideMesh->ProcVertexBuffer.Num()/500);
+        for(int v=0;v<HideMesh->ProcVertexBuffer.Num();v+=Skip) {
+            const V At=Placed.TransformPosition(HideMesh->ProcVertexBuffer[v].Position)-Root;
+            if((At|Up)>-.2*R) DorsalPoints.Add(At);
+        }
+        if(DorsalPoints.Num()) for(int w=0;w<2;++w) for(int i=0;i<NI;++i) {
+            const V& Seat=P[w*Bank+i*NJ];
+            double Best=DBL_MAX;
+            V Closest=Seat;
+            for(const V& At:DorsalPoints) {
+                const double D=V::DistSquared(At,Seat);
+                if(D<Best) {Best=D;Closest=At;}
+            }
+            // Tuck the seam just under the hide surface so no sky shows.
+            const V Shift=Closest-Closest.GetSafeNormal(1.e-6,Up)*(.03*R)-Seat;
+            const double Folded=FMath::Square(1.-Growth);
+            for(int j=0;j<NJ;++j) {
+                const double Reach=double(j)/(NJ-1);
+                const double Follow=FMath::Lerp(1.-FMath::SmoothStep(.0,.45,Reach),1.,Folded);
+                P[w*Bank+i*NJ+j]+=Shift*Follow;
+            }
+        }
+        // The two banks were moved separately; share the spine again.
+        for(int i=0;i<NI;++i) P[i*NJ]=P[Bank+i*NJ]=(P[i*NJ]+P[Bank+i*NJ])*.5;
     }
     // Rest coordinates: arc length from the leading edge (chord) and
     // from the body (span), in metres. Keep the largest seen this glide.

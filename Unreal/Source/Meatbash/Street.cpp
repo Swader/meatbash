@@ -1181,10 +1181,11 @@ void FStreet::Step(APlayerController* PC,float Dt)
             PassId+1,Frame-48,Player.Mass,GlideDeck->Z,P.Z-GlideDeck->Z,Player.Body->GetPhysicsLinearVelocity().Z,
             I.Jump,Web.Opening,int(Web.Sheet&&Web.Sheet->IsVisible()&&Web.SheetSkin),Player.Facing.Rotation().Yaw,TowardSun.Rotation().Yaw);
     } else if(WingsRun) {
-        I.Decoy=Time>.21&&Time<=.21+Dt;
+        // The pass test glides at its set mass: no decoy is shed.
+        I.Decoy=!WingTrial&&Time>.21&&Time<=.21+Dt;
         I.Jump=Time>1.17&&Time<=1.17+Dt;
         I.Glide=Time>1.17&&Time<4.20;
-        // Three glides in one descent: open, fold, open, fold, open.
+        // Three glides in one take, folding between them.
         if(WingTrial) I.Glide=(Time>1.17&&Time<2.3)||(Time>2.75&&Time<3.75)||(Time>4.2&&Time<5.6);
         if(Time>.49&&Time<2.91) I.Move=Player.Facing;
         // Test a deliberate follow-up against the landed surface.
