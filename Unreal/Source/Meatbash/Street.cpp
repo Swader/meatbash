@@ -7,6 +7,7 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Simulation.h"
 #include "Residue.h"
+#include "Fauna.h"
 #include "Camera/CameraTypes.h"
 #include "Camera/PlayerCameraManager.h"
 #include "GameFramework/PlayerController.h"
@@ -275,6 +276,9 @@ void AStreetPawn::BeginPlay()
         FParse::Value(FCommandLine::Get(),TEXT("StreetWingMass="),S.Player.Mass);
     }
     if(S.CrowdRun&&S.PlaySlot!=7) {S.Player.Mass=CrowdMass;S.Hour=14.6f;S.Rainfall=0;}
+    // Street animals. Their test take stages the opening itself.
+    S.Fauna=MakeShared<FFauna>(S);
+    S.Fauna->RouteStart(Start);
     S.Spawn(S.Player,Start,S.PlaySlot==5?FMath::Clamp(WingForm,0,2):0);
     if(RoofGlides) S.Player.Facing=Dir(S.View.Vector());
     const bool Exposed=S.FinalRun||S.RaidRun;
@@ -318,6 +322,7 @@ void AStreetPawn::BeginPlay()
     }
     S.Load();
     S.NewGame=false;
+    S.Fauna->Populate();
     if(S.FinalRun) {
         // Stage the last two survivors. The player still has to take the exposed core.
         for(int i=2;i<S.Invasion.Population.Num();i++) S.Invasion.Consume(0,i);
@@ -1152,6 +1157,7 @@ void FStreet::Step(APlayerController* PC,float Dt)
     const bool UnderLoad=Player.Squeeze>.05f||Player.Trapped;
     if(!Demolition||Time<=8.5) ReadGap(I.Move.IsNearlyZero()?Player.Facing:Dir(I.Move),UnderLoad);
     if(Filth&&Filth->Steering()) Filth->RouteInput(I,Dt);
+    else if(Fauna&&Fauna->Route) Fauna->RouteInput(I,Dt);
     else if(Trial) {
         if(Won||Defeat||Time>80) {
             if(Won&&Invasion.Population[FInvasion::Saffron].Carrier==FInvasion::Player) {
@@ -4161,6 +4167,7 @@ void AStreetPawn::CalcCamera(float Dt,FMinimalViewInfo& Out)
     Out.Location=S.Camera;
     Out.Rotation=S.Lens; Out.FOV=StreetLens::FOV;
     if(S.Filth&&S.Filth->RouteCamera(Out)) return;
+    if(S.Fauna&&S.Fauna->RouteCamera(Out)) return;
     // At arm's length a retracted eye needs a wider field than an
     // unobstructed chase. Match the gate used by the projection below.
     if((S.Orbit()||S.CarryFraming>0.f)&&S.Player.Body&&S.BurialClip<=0) {

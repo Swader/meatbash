@@ -1,5 +1,6 @@
 #include "Simulation.h"
 #include "Audio.h"
+#include "Fauna.h"
 #include "AudioDevice.h"
 #include "AudioMixerDevice.h"
 #include "AudioMixerPlatformNonRealtime.h"
@@ -35,12 +36,15 @@ USoundAttenuation* FStreet::Acoustics()
 
 void FStreet::Sound(const FString& Name,V P,float Volume)
 {
+    // Animals hear the street even when nobody is listening.
+    if(Fauna&&Volume>=.3f) Fauna->Disturb(P,FMath::Min(1.5,Volume*.9),900.+900.*FMath::Min(2.,double(Volume)));
     if(!World->GetAudioDeviceRaw()||V::DistSquared(P,Camera)>4800.*4800.) return;
     UGameplayStatics::PlaySoundAtLocation(World,Foley(Name),P,.69f*Volume,FoleyNoise.FRandRange(.88,1.08),0,Acoustics());
 }
 
 void FStreet::BreakSound(V At,float Gain)
 {
+    if(Fauna&&Gain>0.f) Fauna->Disturb(At,FMath::Min(2.,1.+Gain),2400.);
     if(!World->GetAudioDeviceRaw()||Gain<=0.f) return;
     UGameplayStatics::PlaySoundAtLocation(World,Foley(TEXT("land1")),At,Gain,.52f,0.f,Acoustics());
     UGameplayStatics::PlaySoundAtLocation(World,Foley(TEXT("crash1")),At,Gain*.49f,.65f,0.f,Acoustics());

@@ -1,4 +1,5 @@
 #include "Simulation.h"
+#include "Fauna.h"
 
 namespace
 {
@@ -62,6 +63,8 @@ void FStreet::NextAnimal(const FString& Last)
 {
     int Id=Last==TEXT("bird")?0:Species(Last)+1;
     if(Last!=TEXT("bird")&&Id==0) return;
+    // A street animal eaten off the pavement is not a lesson.
+    if(Last!=TEXT("bird")&&Fauna&&Fauna->Swallowed()) return;
     static_assert(UE_ARRAY_COUNT(Types)==LessonCount);
     if(Id==LessonCount) {
         PendingLesson=0;
