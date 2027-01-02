@@ -17,9 +17,10 @@
 // like any other game's made-up speech. Recorded clips named
 // /Game/Street/voice_<event>_<nn> replace the synthesis when imported.
 
-namespace
+// Named, not anonymous: a unity build would spill these short names
+// (A, E, I, Gap, Render) into the neighbouring files.
+namespace CrowdPhonology
 {
-using namespace CrowdSpeech;
 
 struct FFormants { float F1,F2,F3; };
 // a e i o u schwa ae and the rounded front vowel.
@@ -47,10 +48,10 @@ struct FResonator
     double A=1.,B=0.,C=0.,Y1=0.,Y2=0.;
     void Tune(double Hz,double Bw)
     {
-        Hz=FMath::Clamp(Hz,60.,Rate*.45);
-        const double R=FMath::Exp(-PI*Bw/Rate);
+        Hz=FMath::Clamp(Hz,60.,CrowdSpeech::Rate*.45);
+        const double R=FMath::Exp(-PI*Bw/CrowdSpeech::Rate);
         C=-R*R;
-        B=2.*R*FMath::Cos(2.*PI*Hz/Rate);
+        B=2.*R*FMath::Cos(2.*PI*Hz/CrowdSpeech::Rate);
         A=1.-B-C;
     }
     double Step(double X)
@@ -67,10 +68,10 @@ struct FBand
     double A=0.,B=0.,C=0.,Y1=0.,Y2=0.;
     void Tune(double Hz,double Bw)
     {
-        Hz=FMath::Clamp(Hz,100.,Rate*.46);
-        const double R=FMath::Exp(-PI*Bw/Rate);
+        Hz=FMath::Clamp(Hz,100.,CrowdSpeech::Rate*.46);
+        const double R=FMath::Exp(-PI*Bw/CrowdSpeech::Rate);
         C=-R*R;
-        B=2.*R*FMath::Cos(2.*PI*Hz/Rate);
+        B=2.*R*FMath::Cos(2.*PI*Hz/CrowdSpeech::Rate);
         A=(1.-R);
     }
     double Step(double X)
@@ -185,7 +186,7 @@ void Render(TArray<int16>& Out,const TArray<FPhone>& Phones,const FSpeaker& S,co
 {
     double Total=0.;
     for(const auto& P:Phones) Total+=P.Dur;
-    const int Count=FMath::Max(1,FMath::CeilToInt(Total*Rate))+Rate/20;
+    const int Count=FMath::Max(1,FMath::CeilToInt(Total*CrowdSpeech::Rate))+CrowdSpeech::Rate/20;
     TArray<float> Mix;
     Mix.SetNumZeroed(Count);
     FResonator F[4];
@@ -196,10 +197,10 @@ void Render(TArray<int16>& Out,const TArray<FPhone>& Phones,const FSpeaker& S,co
     double PhoneStart=0.;
     double CurF1=Phones[0].F.F1,CurF2=Phones[0].F.F2,CurF3=Phones[0].F.F3,CurVoice=0.,CurNoise=0.,CurPitch=Phones[0].Pitch,CurAmp=0.;
     double Drift=0.;
-    const double Glide=1.-FMath::Exp(-1./(Rate*.018));  // 18 ms formant glide
-    const double Env=1.-FMath::Exp(-1./(Rate*.012));
-    const double PitchGlide=1.-FMath::Exp(-1./(Rate*.05));
-    for(int n=0;n<Count;++n,Time+=1./Rate) {
+    const double Glide=1.-FMath::Exp(-1./(CrowdSpeech::Rate*.018));  // 18 ms formant glide
+    const double Env=1.-FMath::Exp(-1./(CrowdSpeech::Rate*.012));
+    const double PitchGlide=1.-FMath::Exp(-1./(CrowdSpeech::Rate*.05));
+    for(int n=0;n<Count;++n,Time+=1./CrowdSpeech::Rate) {
         while(Which<Phones.Num()-1&&Time>=PhoneStart+Phones[Which].Dur) {PhoneStart+=Phones[Which].Dur;++Which;}
         const FPhone& P=Phones[FMath::Min(Which,Phones.Num()-1)];
         const bool Ended=Time>=Total;
@@ -226,10 +227,10 @@ void Render(TArray<int16>& Out,const TArray<FPhone>& Phones,const FSpeaker& S,co
         }
         const double Vib=1.+How.Vibrato*FMath::Sin(2.*PI*How.VibratoHz*Time)+How.Jitter*Drift;
         const double F0=S.F0*CurPitch*Vib;
-        Phase+=F0/Rate;
+        Phase+=F0/CrowdSpeech::Rate;
         if(Phase>=1.) Phase-=1.;
         const double Flow=Phase<How.Open?.5-.5*FMath::Cos(2.*PI*Phase/How.Open):0.;
-        const double Pulse=(Flow-LastFlow)*(Rate/F0)*.35;
+        const double Pulse=(Flow-LastFlow)*(CrowdSpeech::Rate/F0)*.35;
         LastFlow=Flow;
         const double White=R.FRandRange(-1.f,1.f);
         const double Shim=1.+How.Shimmer*Drift;
@@ -250,7 +251,7 @@ void Render(TArray<int16>& Out,const TArray<FPhone>& Phones,const FSpeaker& S,co
     float Peak=1.e-6f;
     for(float X:Mix) Peak=FMath::Max(Peak,FMath::Abs(X));
     const float Norm=.85f*How.Gain/Peak;
-    const int Fade=Rate/200;
+    const int Fade=CrowdSpeech::Rate/200;
     Out.SetNumUninitialized(Count);
     for(int n=0;n<Count;++n) {
         float Edge=1.f;
@@ -263,6 +264,7 @@ void Render(TArray<int16>& Out,const TArray<FPhone>& Phones,const FSpeaker& S,co
 
 void CrowdSpeech::Speak(TArray<int16>& Out,ECrowdVoice Event,float Timbre,bool High,int Variant)
 {
+    using namespace CrowdPhonology;
     FRandomStream R(int32(uint32(Timbre*65521.f)*131u+uint32(Event)*7919u+uint32(Variant)*104729u+(High?17u:3u)));
     FSpeaker S=SpeakerFor(Timbre,High);
     FRender How;
@@ -349,16 +351,17 @@ void CrowdSpeech::Speak(TArray<int16>& Out,ECrowdVoice Event,float Timbre,bool H
 
 void CrowdSpeech::Report(TArray<int16>& Out,bool Rifle,int Variant)
 {
+    using namespace CrowdPhonology;
     // Supersonic crack, muzzle blast through the chest, and the first
     // reflection from the facades a street-width away.
     FRandomStream R(9173+Variant*31+(Rifle?7:0));
-    const int Count=Rate*(Rifle?0.9f:0.75f);
+    const int Count=CrowdSpeech::Rate*(Rifle?0.9f:0.75f);
     Out.SetNumUninitialized(Count);
     double Low=0.,Body=0.,Echo=0.;
     TArray<float> Dry;
     Dry.SetNumZeroed(Count);
     for(int n=0;n<Count;++n) {
-        const double T=double(n)/Rate;
+        const double T=double(n)/CrowdSpeech::Rate;
         const double White=R.FRandRange(-1.f,1.f);
         const double Crack=White*FMath::Exp(-T/(Rifle?.004:.006));
         Low+=(White-Low)*.08;
@@ -366,7 +369,7 @@ void CrowdSpeech::Report(TArray<int16>& Out,bool Rifle,int Variant)
         Body=FMath::Sin(2.*PI*(Rifle?70.:95.)*T)*FMath::Exp(-T/.05)*.7;
         Dry[n]=float(Crack*1.2+Blast+Body);
     }
-    const int Delay=int(Rate*.055);
+    const int Delay=int(CrowdSpeech::Rate*.055);
     float Peak=1.e-6f;
     for(int n=0;n<Count;++n) {
         Echo=n>=Delay?Dry[n-Delay]*.35:0.;
@@ -386,6 +389,7 @@ const float VoiceVolume[]={.62f,.9f,1.f,.5f,.8f,.95f,.95f};
 
 void FStreet::CrowdVoice(FPedestrian& H,ECrowdVoice Event,float Gain)
 {
+    using namespace CrowdPhonology;
     if(!Brain||Tune.VoiceGain<=0.f||Tune.VoiceLimit<1.f||!World->GetAudioDeviceRaw()||!H.Body) return;
     auto& B=*Brain;
     const int Speaker=int(&H-Crowd.GetData());
