@@ -7,6 +7,9 @@
 #include "Misc/CommandLine.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "Engine/OverlapResult.h"
+#include "Engine/World.h"
+#include "Materials/MaterialInterface.h"
 
 namespace FaunaDetail
 {
@@ -871,7 +874,7 @@ struct FImplBody
         case EMode::Drawn: {
             // The ball draws the bird in, wings flung open.
             // It is not shrunk: it sinks whole into the flesh, which swells and closes over it.
-            const double T=FMath::Clamp(B.ModeTime/1.5,0.,1.);
+            const double T=FMath::Clamp(B.ModeTime/2.4,0.,1.);
             const FVector Core=S.Player.Body?S.Player.Pos():B.DrawFrom;
             const FVector Toward=(Core-B.DrawFrom).GetSafeNormal2D();
             const double Skin=S.Player.Body?S.Player.Radius():20.;
@@ -880,7 +883,23 @@ struct FImplBody
             B.Feet=T<.3?FMath::Lerp(B.DrawFrom,Lip,FMath::InterpEaseIn(0.,1.,T/.3,2.)):FMath::Lerp(Lip,Core-Up*B.Height*.3,FMath::SmoothStep(.3,1.,T));
             B.Yaw=Toward.Rotation().Yaw;
             B.Shrink=1.-.35*FMath::SmoothStep(.75,1.,T);
-            if(T>.3&&!B.Fluffed) {B.Fluffed=true;SpawnTufts(0,Core-Toward*Skin,10,120.);}
+            if(T>.3&&!B.Fluffed) {B.Fluffed=true;SpawnTufts(0,Core-Toward*Skin,14,80.);}
+            // Lips rise either side of the bird, then a lump rolls in over the top.
+            if(S.Player.Hide) {
+                const FTransform Skinward=S.Player.Hide->GetComponentTransform();
+                const FVector Out=Skinward.InverseTransformVectorNoScale(-Toward);
+                const FVector Across=Skinward.InverseTransformVectorNoScale(Toward^Up);
+                const FVector Top=Skinward.InverseTransformVectorNoScale(Up);
+                auto Pull=[&](FVector Dir,double Speed){Dir=Dir.GetSafeNormal();S.Player.Tissue.Strike(FVector(0,0,.5)+Dir*.8,Dir,-Speed);};
+                const double Was=(B.ModeTime-Dt)/2.4;
+                auto At=[&](double Mark){return Was<Mark&&T>=Mark;};
+                if(At(.3)||At(.42)) {Pull(Out+Across*.55+Top*.2,.8);Pull(Out-Across*.55+Top*.2,.8);}
+                if(At(.5)) Pull(Out+Top*.5,.9);
+                if(At(.62)) Pull(Out*.4+Top,.8);
+                if(At(.74)) Pull(-Out*.2+Top,.7);
+                if(At(.86)) Pull(-Out+Top*.6,.6);
+                if(At(.97)) Pull(-Out+Top*.1,.5);
+            }
             B.Flap+=Dt*11.;
             B.BodyPitch=.18*FMath::Sin(B.ModeTime*23.)*(1.-T)-.1;
             if(T>=1.) {Swallow(B);return;}
@@ -949,6 +968,8 @@ struct FImplBody
         S.Sound(TEXT("rip1"),B.Feet,.4f);
         SpawnTufts(0,B.Feet+Up*B.Height*.45,6,140.);
         if(FPart* Part=S.Parts.Find(B.Body.Get())) Part->Wear=0.f;
+        // The trailer beat: at the pull the whole flock bursts off the road.
+        if(B.Opening) for(auto& O:Beasts) if(&O!=&B&&O.Kind==ESpecies::Pigeon&&O.Body.IsValid()&&FVector::Dist2D(O.Feet,B.Feet)<2000.) Takeoff(O,B.Feet);
         // It goes into the flesh: nothing of it may push the skin.
         if(B.Body.IsValid()) B.Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         UE_LOG(LogTemp,Display,TEXT("Fauna pigeon drawn into the ball at %.2f s"),S.Time);
@@ -1452,6 +1473,7 @@ struct FImplBody
     // The resting hatchling is alive: a slow lub-dub swells the flesh
     // while it lies still. It fades as the body grows past a small meal.
     double Beat=0.;
+    double Ripple=0.;int32 Breaths=0;
     void Heartbeat(float Dt)
     {
         FCreature& G=S.Player;
@@ -1461,14 +1483,21 @@ struct FImplBody
         Beat=FMath::Fmod(Beat+Dt,Period);
         const double Strength=FMath::Clamp((24.-G.Mass)/16.,0.,1.)*FMath::Min(1.,(StillTime-.3)/1.5);
         auto Crossed=[&](double At){return Before<At&&(Beat>=At||Beat<Before);};
-        auto Swell=[&](double Speed) {
-            for(int k=0;k<3;k++) {
-                const FVector Local=FVector(FMath::Cos(k*2.1+Before),FMath::Sin(k*2.1+Before),.55).GetSafeNormal();
-                G.Tissue.Strike(FVector(0,0,.5)+Local*.8,Local,Speed*Strength);
+        // A negative strike pulls the skin outward at a point; a ring of them swells it.
+        auto Swell=[&](double Speed,int Count,double Turn,double Rise) {
+            for(int k=0;k<Count;k++) {
+                const double A=Turn+k*2.*PI/Count;
+                const FVector Local=FVector(FMath::Cos(A),FMath::Sin(A),Rise).GetSafeNormal();
+                G.Tissue.Strike(FVector(0,0,.5)+Local*.8,Local,-Speed*Strength);
             }
         };
-        if(Crossed(.02)) Swell(1.9);
-        if(Crossed(.27)) Swell(1.1);
+        if(Crossed(.02)) Swell(.9,3,Before,.6);
+        if(Crossed(.27)) Swell(.55,3,Before+1.,.4);
+        // Something shifts under the skin between beats, a slow ripple round the flank.
+        if(Crossed(.6)) {Ripple+=1.3;Swell(.5,1,Ripple,.15);}
+        // And it breathes: a slow full swell every third beat.
+        Breaths+=Crossed(.02)?1:0;
+        if(Crossed(.02)&&Breaths%3==0) Swell(.7,6,0.,.2);
     }
 
     void Step(float Dt)
@@ -1540,6 +1569,9 @@ struct FImplBody
         if(Big) {S.Player.Mass=140.f;S.Player.Body->SetMassOverrideInKg(NAME_None,S.Player.PhysicalMass(),true);}
         for(auto& [Body,Part]:S.Parts) if(Part.Site==FFauna::Tag) Adopt(Body);
         UE_LOG(LogTemp,Display,TEXT("Fauna route scene %d animals"),Beasts.Num());
+        // The opening's teal witness morsel (FStreet::PlaceOpeningWitness) sits at the
+        // flock's edge; the take keeps it out of the trailer shots.
+        if(S.Observer) S.Observer->SetHiddenInGame(true);
     }
 
     // The quarry waits by the nearest kerb until the pigeon beat is over.
@@ -1623,7 +1655,7 @@ struct FImplBody
             I.Move=Way*Speed;S.Player.Facing=Way;
         };
         // Staging adds animals, so it runs before any pointer into them is taken.
-        if(DrawnClock>0.&&S.Time-DrawnClock>4.5&&!Staged) StageQuarry(Ball);
+        if(DrawnClock>0.&&S.Time-DrawnClock>6.&&!Staged) StageQuarry(Ball);
         const FVector Site=FStreet::FlockSite();
         const FBeast* Pigeon=Beasts.IsValidIndex(Star)&&Beasts[Star].Body.IsValid()?&Beasts[Star]:nullptr;
         const FBeast* Mouse=Find(ESpecies::Mouse);
@@ -1635,33 +1667,36 @@ struct FImplBody
             // Low along the road across the flock.
             const FVector Look=Site+FVector(150,0,14);
             Eye=TPair<FVector,FVector>(Look+FVector(-40.+T*10.,-300.+T*8.,22.),Look);Lens=38.;
-        } else if(Drawn<0.||Drawn<5.) {
+        } else if(Drawn<0.||Drawn<6.5) {
             // Close, side-on at pavement level: one tripod for the approach, the pecks,
             // the pull, and the legs pushing out when the ball first moves.
             if(Pigeon&&Pigeon->Mode!=EMode::Forage&&Pigeon->Mode!=EMode::Peck&&Shot!=9) {
                 Shot=9;CloseLook=(Pigeon->Feet+Ball)*.5+FVector(0,0,6);
-                const FVector Across=(Pigeon->Feet-Ball).GetSafeNormal2D()^Up;
-                CloseEye=CloseLook+Across*170.+FVector(0,0,10);
+                // Three-quarter on, with the rest of the flock behind: they burst at the pull.
+                FVector Rest=FVector::ZeroVector;int Others=0;
+                for(const auto& O:Beasts) if(&O!=Pigeon&&O.Kind==ESpecies::Pigeon&&O.Body.IsValid()) {Rest+=O.Feet;++Others;}
+                const FVector Away=Others?(Rest/Others-Ball).GetSafeNormal2D():(Pigeon->Feet-Ball).GetSafeNormal2D();
+                CloseEye=CloseLook-Away.RotateAngleAxis(55.,Up)*200.+FVector(0,0,10);
             }
             if(Shot==9) {
                 // Pull back as it unfolds, so the legs coming out stay in frame.
-                const FVector Back=(CloseEye-CloseLook).GetSafeNormal()*160.*FMath::SmoothStep(2.8,4.8,Drawn)+Up*25.*FMath::SmoothStep(2.8,4.8,Drawn);
-                Eye=TPair<FVector,FVector>(CloseEye+Back,FMath::Lerp(CloseLook,Ball+FVector(0,0,6),Drawn>2.?.7:.35));Lens=40.;}
+                const FVector Back=(CloseEye-CloseLook).GetSafeNormal()*160.*FMath::SmoothStep(3.8,5.8,Drawn)+Up*25.*FMath::SmoothStep(3.8,5.8,Drawn);
+                Eye=TPair<FVector,FVector>(CloseEye+Back,FMath::Lerp(CloseLook,Ball+FVector(0,0,6),Drawn>2.?.7:.35));Lens=46.;}
             else {const FVector Look=Pigeon?(Pigeon->Feet+Ball)*.5+FVector(0,0,8):Ball;
                 const FVector Across=Pigeon?((Pigeon->Feet-Ball).GetSafeNormal2D()^Up):FVector::RightVector;
                 Eye=TPair<FVector,FVector>(Look+Across*190.+FVector(0,0,14),Look);Lens=40.;}
             // Fed, the ball stirs: a few steps past the camera's subject, legs out.
-            if(Drawn>3.) Go(Ball-(CloseEye-CloseLook).GetSafeNormal2D()*100.+(CloseEye-CloseLook).GetSafeNormal2D().RotateAngleAxis(90.,Up)*60.,.35);
+            if(Drawn>4.) Go(Ball-(CloseEye-CloseLook).GetSafeNormal2D()*100.+(CloseEye-CloseLook).GetSafeNormal2D().RotateAngleAxis(90.,Up)*60.,.35);
             if(T>45.&&Drawn<0.) {UE_LOG(LogTemp,Warning,TEXT("Fauna route: no pigeon came to the ball"));DrawnClock=S.Time-2.5;}
-        } else if(Drawn<8.) {
+        } else if(Drawn<9.) {
             // Wide: the flock leaving, the ball swelling.
             FVector Flock=FVector::ZeroVector;int Flying=0;
             for(const auto& O:Beasts) if(O.Kind==ESpecies::Pigeon&&O.Body.IsValid()&&O.Mode==EMode::Flight) {Flock+=O.Feet;++Flying;}
             const FVector Look=Flying?(Flock/Flying)*.5+Ball*.5:Ball+FVector(150,0,60);
             Eye=TPair<FVector,FVector>(Ball+(Ball-Look).GetSafeNormal2D()*380.+FVector(0,0,70),Look);Lens=58.;
-        } else if(Mouse&&Drawn<19.) {
+        } else if(Mouse&&Drawn<20.) {
             if(Shot!=1) {Shot=1;Bearing=1e9;}
-            const double U=Drawn-8.;
+            const double U=Drawn-9.;
             const FVector M=Mouse->Feet;
             // At the mouse's own height, along the kerb from the road side.
             Frame(M+FVector(0,0,3),90.,9.,WallOut-KerbAlong*.6,30.);
