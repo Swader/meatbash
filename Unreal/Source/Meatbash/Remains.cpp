@@ -21,12 +21,17 @@ void FStreet::StainDecal(Skin* Film,const FPart& Part)
     // The decal colour reaches the material as RGB only. Pack the kind
     // and the washed residue into blue: integer part and fraction.
     const FLinearColor State(Seed,Dry,FMath::RoundToFloat(Kind*2.f)+.9f*FMath::Clamp(Part.Residue,0.f,1.f),1.f);
+    // A decal that writes normal and roughness replaces the wet road's own
+    // sheen, which read as a pale haze over every rinsed stain in the rain.
+    // Once rain has started on it, the stain only darkens the ground.
+    UMaterialInterface* Look=BloodRinse&&Part.Residue<.9f?BloodRinse:BloodPool;
     if(Decal) {
         if(Decal->DecalColor!=State) Decal->SetDecalColor(State);
+        if(Decal->GetDecalMaterial()!=Look) Decal->SetDecalMaterial(Look);
         return;
     }
     Decal=NewObject<UDecalComponent>(Pawn);
-    Decal->SetDecalMaterial(BloodPool);
+    Decal->SetDecalMaterial(Look);
     // Project down the film normal. Thin enough to keep the liquid on
     // this face, deep enough to run over a kerb arris and a joint.
     Decal->DecalSize=V(Drop?3.:6.5,.56*Part.Size.Y,.56*Part.Size.X);

@@ -2660,6 +2660,8 @@ struct FStreet
     // Blood deposits draw as projected liquid. The film keeps the
     // footprint, its receiver and its save record.
     UMaterialInterface* BloodPool=nullptr;
+    // The same stain once rain has rinsed it: colour only, under the wet sheen.
+    UMaterialInterface* BloodRinse=nullptr;
     TArray<UPrimitiveComponent*> Drying;
     void StainDecal(Skin* Film,const FPart& Part);
     void DryStains(float Dt);

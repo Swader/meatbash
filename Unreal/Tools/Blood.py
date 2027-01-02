@@ -224,3 +224,21 @@ edit.recompile_material(mat)
 if not assets.save_loaded_asset(mat, False):
     raise RuntimeError('Blood pool material was not saved')
 print('Saved blood pool decal')
+
+# The rinsed stain: the same colour and coverage, nothing else. A decal that
+# writes normal and roughness replaces the wet road's sheen, which showed as a
+# pale haze over rinsed stains in the rain.
+rinse_path = root + 'BloodRinse'
+if assets.does_asset_exist(rinse_path):
+    assets.delete_asset(rinse_path)
+rinse = assets.duplicate_loaded_asset(mat, rinse_path)
+if not rinse:
+    raise RuntimeError('Cannot duplicate the blood pool decal')
+for prop in ('NORMAL', 'ROUGHNESS', 'SPECULAR', 'METALLIC'):
+    src = edit.get_material_property_input_node(rinse, getattr(u.MaterialProperty, 'MP_'+prop))
+    if src:
+        edit.delete_material_expression(rinse, src)
+edit.recompile_material(rinse)
+if not assets.save_loaded_asset(rinse, False):
+    raise RuntimeError('Rinsed blood decal was not saved')
+print('Saved rinsed blood decal')

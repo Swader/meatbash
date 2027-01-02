@@ -139,6 +139,8 @@ void AStreetPawn::BeginPlay()
     // Content made before Tools/Blood.py keeps the older film.
     S.BloodPool=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Street/BloodPool"));
     if(S.BloodPool) Assets.AddUnique(S.BloodPool);
+    S.BloodRinse=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Street/BloodRinse"));
+    if(S.BloodRinse) Assets.AddUnique(S.BloodRinse);
     else UE_LOG(LogTemp,Warning,TEXT("Blood decal material missing. Run Tools/Art.ps1 to build /Game/Street/BloodPool."));
     auto* SpraySheet=S.Asset<UMaterialInterface>(TEXT("/Game/Street/SpraySheet"));
     // Make the fracture material resident during street loading even
