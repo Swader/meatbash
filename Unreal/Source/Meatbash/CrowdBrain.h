@@ -54,4 +54,9 @@ struct FCrowdBrain
     int Shoves=0,Blows=0,Shots=0,Hits=0,Breaks=0;
     // Wall time spent in the brain itself, for the frame-cost report.
     double ThinkSeconds=0.;
+    // Bodies each person has already seen, person*64+body.
+    TSet<int32> Seen;
+    // Cover searches are ring traces; spread them over frames.
+    int64 CoverFrame=-1;
+    int CoverSearches=0;
 };

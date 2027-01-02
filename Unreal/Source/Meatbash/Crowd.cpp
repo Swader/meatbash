@@ -296,6 +296,9 @@ FCrowdOrders FStreet::Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Force
     };
     // Find a place out of the monster's sight: a car, a doorway, a shelter.
     auto FindCover=[&](bool IgnoreClaims)->bool {
+        // At most two searches a frame. The rest duck where they stand.
+        if(B.CoverFrame!=Frame) {B.CoverFrame=Frame;B.CoverSearches=0;}
+        if(++B.CoverSearches>2) return false;
         double Best=DBL_MAX;
         V Spot=V::ZeroVector;
         int32 Cell=INDEX_NONE;
@@ -321,6 +324,8 @@ FCrowdOrders FStreet::Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Force
                 }
                 if(Cost<Best) {Best=Cost;Spot=C;Cell=Here;}
             }
+            // The nearest ring with a spot wins; farther rings cost more anyway.
+            if(Cell!=INDEX_NONE) break;
         }
         if(Cell==INDEX_NONE) return false;
         M.Goal=Spot;M.Cover=Cell;
@@ -408,14 +413,16 @@ FCrowdOrders FStreet::Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Force
     // Staggered re-evaluation.
     if(Due) {
         if(Size>M.Size&&M.Size) Decide(TEXT("it grew"));
-        // A body on the street breaks nerve, once per victim.
-        for(int i=0;i<Crowd.Num();++i) {
+        // A body on the street breaks nerve, once per victim. Look for one
+        // every third decision: each glance is a trace through the debris.
+        M.Spare3.Z+=1.;
+        if(FMath::Fmod(M.Spare3.Z,3.)<.5) for(int i=0;i<Crowd.Num();++i) {
             const auto& Other=Crowd[i];
-            if(!Other.Down||Other.Bones.IsEmpty()||i+1==int(M.Spare3.X)) continue;
+            if(!Other.Down||Other.Bones.IsEmpty()||B.Seen.Contains(Id*64+i)) continue;
             const V At=Other.Bones[0]->GetComponentLocation();
             if(V::DistSquared2D(At,P)>1300.*1300.) continue;
             if(Trace(P+Up*54.,At+Up*15.,0,H.Body,Other.Bones[0]).bBlockingHit) continue;
-            M.Spare3.X=i+1;   // the last body seen
+            B.Seen.Add(Id*64+i);
             M.Shaken=FMath::Min(1.f,M.Shaken+.55f);
             if(M.Act==ECrowdAct::Attack&&M.Role==ECrowdRole::Civilian) {
                 M.Flags|=FCrowdMind::Broken;
