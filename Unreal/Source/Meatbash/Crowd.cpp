@@ -532,7 +532,8 @@ FCrowdOrders FStreet::Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Force
                     if(!Victim.Down&&V::Dist2D(At,P)<125.) {
                         Push(Victim,Dir(At-P),At-Dir(At-P)*24.+Up*30.,.85+.3*M.Flavor);
                         ++B.Shoves;
-                        if(Review) UE_LOG(LogTemp,Display,TEXT("Crowd shove %.2f id %d pushes %d out of cover"),Time,Id,M.Peer);
+                        if(Review) UE_LOG(LogTemp,Display,TEXT("Crowd shove %.2f id %d pushes %d %s"),Time,Id,M.Peer,
+                            M.Act==ECrowdAct::Seek?TEXT("out of cover"):TEXT("while fleeing"));
                         Victim.Mind.VoiceCool=0.f;
                         CrowdVoice(Victim,ECrowdVoice::Pain,.9f);
                         if(Victim.Mind.Act==ECrowdAct::Calm) {
@@ -972,6 +973,13 @@ void FStreet::CrowdRoute(FInputFrame& I,float Dt)
     const double Gap=V::Dist2D(Aim,P)-Player.Radius();
     const bool Fighter=Crowd.IsValidIndex(B.Target)&&Crowd[B.Target].Mind.Act==ECrowdAct::Attack;
     if(Time>.5f) I.Move=(Gap>(Fighter?380.:120.)||Giant)?Dir(Aim-P)*(Giant?.8:.72):V::ZeroVector;
+    // Start the small walk down the west lane. Face the people
+    // spilling into the road before following the nearest aggressor.
+    if(Player.Mass<=20.f&&Time<7.f) {
+        Aim=V(-2600.,-525.,0.);
+        const V Lane=V(-1980.,-240.,0.)-P;
+        I.Move=Time>.5f?(Flat(Lane)/240.).GetClampedToMaxSize(.92):V::ZeroVector;
+    }
     View.Yaw=FMath::FixedTurn(View.Yaw,Dir(Aim-P).Rotation().Yaw,Dt*(Giant?28.:55.));
     View.Pitch=FMath::FInterpTo(View.Pitch,Giant?-14.:-9.,double(Dt),2.);
     Player.Facing=Dir(View.Vector());
