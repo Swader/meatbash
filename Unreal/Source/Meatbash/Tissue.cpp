@@ -4270,6 +4270,43 @@ static void SeatLoadedSkin(const FScan& D,TArray<V>& Points,bool Open,const FCre
                 const double Gap=Hull.PhiWithNormal(Centre,Axis);
                 if(Gap<=0.) return;
                 const FSkinPlane Bearing{Axis,(Centre|Axis)-Gap};
+                // A dislodged tube can cross the middle of a large torso
+                // triangle without touching a single corner. The pad lists
+                // below deliberately contain no torso-only faces. Narrow
+                // the test to thin loose shafts and overlapping face batches.
+                const V Extent=Box.GetExtent();
+                const double Width=FMath::Max(Extent.X,Extent.Y);
+                if(Set==&SkinBed.Loose&&Width<.11*G.Radius()&&Extent.Z>4.*Width) {
+                    for(int Start=0;Start<Faces.Num();Start+=FScan::SweepBatch) {
+                        FBox Region(ForceInit);
+                        for(int i=Start;i<FMath::Min(Start+FScan::SweepBatch,Faces.Num());++i) Region+=Points[Faces[i]];
+                        if(!Region.Intersect(Around)) continue;
+                        const int End=FMath::Min(Start+FScan::SweepBatch,Faces.Num());
+                        for(int First=Start;First<End;First+=3) {
+                            V P[3];
+                            FBox Span(ForceInit);
+                            bool Limb=false;
+                            for(int j=0;j<3;++j) {
+                                const int Id=Faces[First+j];
+                                const int Bone=D.Bones[Id].R;
+                                if(Bone>0&&Bone<=12) {Limb=true;break;}
+                                P[j]=Local.TransformPosition(Points[Id]);
+                                Span+=P[j];
+                            }
+                            if(Limb||!Span.Intersect(Box)) continue;
+                            V Witness;
+                            if(ProbeTriangle(Hull,P[0],P[1],P[2],Witness,.04)<=.04) continue;
+                            // One chest-side tangent for all three corners.
+                            // SeatWeld keeps adjacent folds and their strain
+                            // limit in the same solve as the limbs.
+                            for(int j=0;j<3;++j) {
+                                const int Id=Faces[First+j];
+                                const double Lift=Bearing.Height+FSkinPlane::Clearance-(Local.TransformPosition(Points[Id])|Axis);
+                                if(Lift>0.) SeatWeld(Id,Local.InverseTransformVector(Axis*Lift),Pass);
+                            }
+                        }
+                    }
+                }
                 for(int k=0;k<4;++k) {
                     if((G.Severed&(1<<k))||!LimbBounds[k].IsValid||!LimbBounds[k].Intersect(Around)) continue;
                     const auto& Limb=D.LimbFaces[k];
