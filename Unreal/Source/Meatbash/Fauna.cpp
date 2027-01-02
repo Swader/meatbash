@@ -6,6 +6,7 @@
 #include "Components/SphereComponent.h"
 #include "Misc/CommandLine.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 
 namespace FaunaDetail
 {
@@ -316,6 +317,7 @@ struct FImplBody
         // Absorption.
         FVector DrawFrom=FVector::ZeroVector;
         double Shrink=1.;
+        bool Fluffed=false;
         // Scratch, kept for the life of the animal.
         TArray<FVector> Pose,Normal,WingP[2],WingN[2];
         TArray<FVector3f> Work,WorkN;
@@ -868,10 +870,17 @@ struct FImplBody
         }
         case EMode::Drawn: {
             // The ball draws the bird in, wings flung open.
-            const double T=FMath::Clamp(B.ModeTime/.75,0.,1.);
+            // It is not shrunk: it sinks whole into the flesh, which swells and closes over it.
+            const double T=FMath::Clamp(B.ModeTime/1.5,0.,1.);
             const FVector Core=S.Player.Body?S.Player.Pos():B.DrawFrom;
-            B.Feet=FMath::Lerp(B.DrawFrom,Core-Up*B.Height*.25,FMath::InterpEaseIn(0.,1.,T,2.2));
-            B.Shrink=1.-.82*FMath::InterpEaseIn(0.,1.,T,1.8);
+            const FVector Toward=(Core-B.DrawFrom).GetSafeNormal2D();
+            const double Skin=S.Player.Body?S.Player.Radius():20.;
+            // First the lip: body pressed to the surface; then in, tail last.
+            const FVector Lip=Core-Toward*(Skin*.9)-Up*Skin*.35;
+            B.Feet=T<.3?FMath::Lerp(B.DrawFrom,Lip,FMath::InterpEaseIn(0.,1.,T/.3,2.)):FMath::Lerp(Lip,Core-Up*B.Height*.3,FMath::SmoothStep(.3,1.,T));
+            B.Yaw=Toward.Rotation().Yaw;
+            B.Shrink=1.-.35*FMath::SmoothStep(.75,1.,T);
+            if(T>.3&&!B.Fluffed) {B.Fluffed=true;SpawnTufts(0,Core-Toward*Skin,10,120.);}
             B.Flap+=Dt*11.;
             B.BodyPitch=.18*FMath::Sin(B.ModeTime*23.)*(1.-T)-.1;
             if(T>=1.) {Swallow(B);return;}
@@ -938,8 +947,10 @@ struct FImplBody
         Disturb(B.Feet,1.4,900.);
         S.Sound(TEXT("slap2"),B.Feet,.8f);
         S.Sound(TEXT("rip1"),B.Feet,.4f);
-        SpawnTufts(0,B.Feet+Up*B.Height*.45,18,260.);
+        SpawnTufts(0,B.Feet+Up*B.Height*.45,6,140.);
         if(FPart* Part=S.Parts.Find(B.Body.Get())) Part->Wear=0.f;
+        // It goes into the flesh: nothing of it may push the skin.
+        if(B.Body.IsValid()) B.Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         UE_LOG(LogTemp,Display,TEXT("Fauna pigeon drawn into the ball at %.2f s"),S.Time);
     }
 
@@ -951,9 +962,11 @@ struct FImplBody
         if(!Body) return;
         const FVector At=B.Feet;
         FCreature& G=S.Player;
+        const bool First=Opening(B);
         if(G.Body) {
-            G.Mass+=float(B.Food);
-            G.Body->SetMassOverrideInKg(NAME_None,G.PhysicalMass(),true);
+            // The opening meal is held in the folded ball until it first stirs.
+            if(First) Held+=B.Food;
+            else {G.Mass+=float(B.Food);G.Body->SetMassOverrideInKg(NAME_None,G.PhysicalMass(),true);}
             G.Gulp=1.f;
             if(G.Hide) {
                 const FVector Local=G.Hide->GetComponentTransform().InverseTransformVectorNoScale((At-G.Pos()).GetSafeNormal());
@@ -965,17 +978,16 @@ struct FImplBody
         S.Sound(TEXT("gulp1"),At);
         Disturb(At,1.1,1200.);
         S.Dirty=true;
-        const bool First=Opening(B);
         if(B.Wings) {B.Wings->DestroyComponent();B.Wings=nullptr;}
         S.Remove(Body);
         B.Body=nullptr;
         UE_LOG(LogTemp,Display,TEXT("Fauna %s absorbed whole, player %.2f kg"),Kinds[int(B.Kind)].Scan,G.Mass);
         if(First) {
             // The first meal of the opening: the same hand-off as eating the cut.
+            // The ball stays folded, fed and pulsing, until it first stirs; only then
+            // do the legs push out and the hunt begin.
             if(S.Observer) {S.Observer->DestroyComponent();S.Observer=nullptr;}
-            S.Stage=FStreet::Hunting;S.StageTime=0;
-            UE_LOG(LogTemp,Display,TEXT("Opening hunt at %.2f mass"),G.Mass);
-            S.NextAnimal(TEXT("bird"));
+            Hatching=true;HatchFrom=G.Pos();HatchClock=S.Time;
         }
     }
 
@@ -1205,7 +1217,8 @@ struct FImplBody
             Face(B,B.Goal);
             const double Gap=FVector::Dist2D(B.Goal,B.Feet)-S.Player.Radius();
             const double Keep=B.Mode==EMode::Hold?260.:650.;
-            if(Gap<Keep-60.) Backstep(B,K.Walk*.9,Dt);
+            // It gives ground grudgingly: a slow backstep, never a retreat.
+            if(Gap<Keep-120.) Backstep(B,K.Walk*.35,Dt);
             else {B.SpeedGoal=Gap>Keep+200.&&B.Mode==EMode::Hold?K.Walk*.8:0.;Stride(B,Dt);}
             B.Bark-=Dt;
             if(B.Bark<=0.) {
@@ -1462,6 +1475,15 @@ struct FImplBody
     {
         if(Dt<=0.f||!Active) return;
         const double Begin=FPlatformTime::Seconds();
+        if(Hatching&&S.Player.Body&&(FVector::Dist2D(S.Player.Pos(),HatchFrom)>25.||S.Time-HatchClock>6.)) {
+            Hatching=false;
+            // Now the meal takes: the mass arrives and the legs push out.
+            S.Player.Mass+=float(Held);Held=0.;
+            S.Player.Body->SetMassOverrideInKg(NAME_None,S.Player.PhysicalMass(),true);
+            S.Stage=FStreet::Hunting;S.StageTime=0;
+            UE_LOG(LogTemp,Display,TEXT("Opening hunt at %.2f mass, %.2f s after the meal"),S.Player.Mass,S.Time-HatchClock);
+            S.NextAnimal(TEXT("bird"));
+        }
         for(auto& N:Noises) N.Age+=Dt;
         Noises.RemoveAll([](const FNoise& N){return N.Age>2.5;});
         Carcasses.RemoveAll([this](const TWeakObjectPtr<UPrimitiveComponent>& C){return !C.IsValid()||!S.Parts.Contains(C.Get());});
@@ -1522,6 +1544,7 @@ struct FImplBody
 
     // The quarry waits by the nearest kerb until the pigeon beat is over.
     bool Staged=false;
+    double Held=0.;bool Hatching=false;FVector HatchFrom=FVector::ZeroVector;double HatchClock=0.;
     void StageQuarry(FVector Site)
     {
         Staged=true;
@@ -1561,7 +1584,7 @@ struct FImplBody
 
     // A clear view of Target from about Distance away: keep the last bearing
     // while it stays clear, otherwise swing round until nothing is between.
-    double Bearing=1e9;int32 Shot=0;
+    double Bearing=1e9;int32 Shot=0;FVector Fixed=FVector::ZeroVector;
     void Frame(FVector Target,double Distance,double Height,FVector Prefer,double InLens)
     {
         auto Clear=[&](double Yaw,FVector& At) {
@@ -1571,12 +1594,15 @@ struct FImplBody
             if(!Under.bBlockingHit||Under.bStartPenetrating) return false;
             return !Ray(Target,At,4.,nullptr).bBlockingHit;
         };
+        // A fixed tripod: once placed it only pans, until the subject leaves or is hidden.
+        if(Bearing<1e8&&FVector::Dist(Fixed,Target)<Distance*2.4&&!Ray(Target,Fixed,4.,nullptr).bBlockingHit) {Eye=TPair<FVector,FVector>(Fixed,Target);Lens=InLens;return;}
         FVector At;
-        if(Bearing<1e8&&Clear(Bearing,At)) {Eye=TPair<FVector,FVector>(At,Target);Lens=InLens;return;}
         const double Start=Prefer.GetSafeNormal2D().Rotation().Yaw;
         for(double Step:{0.,25.,-25.,50.,-50.,75.,-75.,105.,-105.,140.,-140.,180.})
-            if(Clear(Start+Step,At)) {Bearing=Start+Step;Eye=TPair<FVector,FVector>(At,Target);Lens=InLens;return;}
-        Eye=TPair<FVector,FVector>(Target+Up*(Distance*.6)+Prefer.GetSafeNormal2D()*Distance*.5,Target);Lens=InLens;
+            if(Clear(Start+Step,At)) {Bearing=Start+Step;Fixed=At;Eye=TPair<FVector,FVector>(At,Target);Lens=InLens;return;}
+        // Boxed in: stay low and close rather than looking down on it.
+        Fixed=Target+Prefer.GetSafeNormal2D()*Distance*.45+Up*FMath::Max(Height,6.);Bearing=Start;
+        Eye=TPair<FVector,FVector>(Fixed,Target);Lens=InLens;
     }
 
     const FBeast* Find(ESpecies Kind) const
@@ -1585,6 +1611,7 @@ struct FImplBody
         return nullptr;
     }
 
+    FVector CloseEye=FVector::ZeroVector,CloseLook=FVector::ZeroVector;
     void RouteInput(FInputFrame& I,float Dt)
     {
         I=FInputFrame();
@@ -1608,40 +1635,53 @@ struct FImplBody
             // Low along the road across the flock.
             const FVector Look=Site+FVector(150,0,14);
             Eye=TPair<FVector,FVector>(Look+FVector(-40.+T*10.,-300.+T*8.,22.),Look);Lens=38.;
-        } else if(Drawn<0.||Drawn<2.4) {
-            // Close, side-on at pavement level on the ball and the visitor.
-            const FVector Look=Pigeon?(Pigeon->Feet+Ball)*.5+FVector(0,0,8):Ball;
-            const FVector Across=Pigeon?((Pigeon->Feet-Ball).GetSafeNormal2D()^Up):FVector::RightVector;
-            Eye=TPair<FVector,FVector>(Look+Across*190.+FVector(0,0,14),Look);Lens=40.;
+        } else if(Drawn<0.||Drawn<5.) {
+            // Close, side-on at pavement level: one tripod for the approach, the pecks,
+            // the pull, and the legs pushing out when the ball first moves.
+            if(Pigeon&&Pigeon->Mode!=EMode::Forage&&Pigeon->Mode!=EMode::Peck&&Shot!=9) {
+                Shot=9;CloseLook=(Pigeon->Feet+Ball)*.5+FVector(0,0,6);
+                const FVector Across=(Pigeon->Feet-Ball).GetSafeNormal2D()^Up;
+                CloseEye=CloseLook+Across*170.+FVector(0,0,10);
+            }
+            if(Shot==9) {
+                // Pull back as it unfolds, so the legs coming out stay in frame.
+                const FVector Back=(CloseEye-CloseLook).GetSafeNormal()*160.*FMath::SmoothStep(2.8,4.8,Drawn)+Up*25.*FMath::SmoothStep(2.8,4.8,Drawn);
+                Eye=TPair<FVector,FVector>(CloseEye+Back,FMath::Lerp(CloseLook,Ball+FVector(0,0,6),Drawn>2.?.7:.35));Lens=40.;}
+            else {const FVector Look=Pigeon?(Pigeon->Feet+Ball)*.5+FVector(0,0,8):Ball;
+                const FVector Across=Pigeon?((Pigeon->Feet-Ball).GetSafeNormal2D()^Up):FVector::RightVector;
+                Eye=TPair<FVector,FVector>(Look+Across*190.+FVector(0,0,14),Look);Lens=40.;}
+            // Fed, the ball stirs: a few steps past the camera's subject, legs out.
+            if(Drawn>3.) Go(Ball-(CloseEye-CloseLook).GetSafeNormal2D()*100.+(CloseEye-CloseLook).GetSafeNormal2D().RotateAngleAxis(90.,Up)*60.,.35);
             if(T>45.&&Drawn<0.) {UE_LOG(LogTemp,Warning,TEXT("Fauna route: no pigeon came to the ball"));DrawnClock=S.Time-2.5;}
-        } else if(Drawn<6.) {
+        } else if(Drawn<8.) {
             // Wide: the flock leaving, the ball swelling.
             FVector Flock=FVector::ZeroVector;int Flying=0;
             for(const auto& O:Beasts) if(O.Kind==ESpecies::Pigeon&&O.Body.IsValid()&&O.Mode==EMode::Flight) {Flock+=O.Feet;++Flying;}
             const FVector Look=Flying?(Flock/Flying)*.5+Ball*.5:Ball+FVector(150,0,60);
             Eye=TPair<FVector,FVector>(Ball+(Ball-Look).GetSafeNormal2D()*380.+FVector(0,0,70),Look);Lens=58.;
-        } else if(Mouse&&Drawn<17.) {
+        } else if(Mouse&&Drawn<19.) {
             if(Shot!=1) {Shot=1;Bearing=1e9;}
-            const double U=Drawn-6.;
+            const double U=Drawn-8.;
             const FVector M=Mouse->Feet;
             // At the mouse's own height, along the kerb from the road side.
             Frame(M+FVector(0,0,3),90.,9.,WallOut-KerbAlong*.6,30.);
             if(U>3.) Go(M,.6);
-        } else if(Cat&&Drawn<28.) {
+        } else if(Cat&&Drawn<30.) {
             if(Shot!=2) {Shot=2;Bearing=1e9;}
-            const double U=Drawn-17.;
+            const double U=Drawn-19.;
             const FVector C=Cat->Feet+Up*20.;
-            Frame(C,190.,-4.,WallOut-KerbAlong*.5,36.);
+            // From the monster's side, a little off its line: the cat's face, not its back.
+            Frame(C,190.,-4.,(Ball-Cat->Feet).GetSafeNormal2D().RotateAngleAxis(50.,Up),36.);
             if(U>2.) Go(Cat->Feet,.6);
-        } else if(Dog&&Drawn<40.) {
+        } else if(Dog&&Drawn<42.) {
             if(Shot!=3) {Shot=3;Bearing=1e9;}
-            const double U=Drawn-28.;
+            const double U=Drawn-30.;
             const FVector D=Dog->Feet+Up*35.;
             // Side-on across the pavement: the dog holds its ground as the flesh comes.
-            const FVector Mid=D*.65+Ball*.35;
-            Frame(Mid,340.,12.,WallOut+KerbAlong*.2,44.);
+            const FVector Mid=FVector::Dist2D(D,Ball)<700.?D*.65+Ball*.35:D;
+            Frame(Mid,340.,12.,(Ball-Dog->Feet).GetSafeNormal2D().RotateAngleAxis(80.,Up),44.);
             if(U>1.) Go(Dog->Feet,.5);
-        } else if(Drawn<47.) {
+        } else if(Drawn<48.) {
             // The game's own chase camera, closing on whatever is left.
             Eye.Reset();
             if(Dog) Go(Dog->Feet,.8); else if(Cat) Go(Cat->Feet,.8);
@@ -1720,6 +1760,8 @@ bool FFauna::RouteStart(FVector& Start)
     if(!Route) return false;
     // The take never touches the player's save, and stages its own opening.
     Impl->S.ReadOnly=true;
+    // Judged frame by frame: no smear from the cuts or the pans.
+    if(auto* Blur=IConsoleManager::Get().FindConsoleVariable(TEXT("r.MotionBlurQuality"))) Blur->Set(0,ECVF_SetByCode);
     Start=FStreet::FlockSite()+FVector(0,0,470);
     return true;
 }
