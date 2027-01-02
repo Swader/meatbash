@@ -3,9 +3,11 @@ param([string]$Build="$PSScriptRoot\..\Builds\Playtest\Windows",
       [switch]$CaptureGpu,[switch]$CrashDetails,
       [switch]$WaterSight,[switch]$Orbit,
       [int]$Observe=-1,
+      [ValidateSet(8,100,32000)][int]$CrowdMass=8,
+      [ValidateRange(4,120)][int]$CrowdSeconds=20,
       [switch]$Corner,[switch]$Hatch,[switch]$Snack,[switch]$Latch,[switch]$Cable,[switch]$Leap,[switch]$Hang,[switch]$Flank,[switch]$Kick,[switch]$LimbSweep,[switch]$MawClimb,[switch]$StriderClimb,[switch]$Traverse,[switch]$Pendulum,[switch]$Crossing,[switch]$Circuit,[switch]$Gait,[switch]$GiantGait,[switch]$GiantStrikes,[switch]$Duel,[switch]$Defence,
       [string]$TuningFile,
-      [ValidateSet("Write","Read","Profile","Stress","Trial","Menu","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Glides","Masonry","Sidewalk","Counter","Wreck","Titan","TitanProfile")]
+      [ValidateSet("Write","Read","Profile","Stress","Trial","Menu","Controls","Film","Breach","Cover","Collapse","Flood","Surge","SurgeProfile","Arrival","Finale","Raid","Forms","Wings","Glides","Masonry","Sidewalk","Counter","Wreck","Titan","TitanProfile","Crowd")]
       [string[]]$Modes=@("Write","Read","Profile"),
       [string]$Evidence="$PSScriptRoot/../Evidence",
       [string]$LogDirectory="$PSScriptRoot/../Saved",
@@ -17,7 +19,7 @@ if ($TracePath -and ($Modes.Count -ne 1 -or $Modes[0] -notin 'Profile','Stress' 
 $logs=(New-Item -ItemType Directory -Force $LogDirectory).FullName
 $executable=(Resolve-Path "$Build\Meatbash.exe").Path
 foreach ($mode in $Modes) {
-    $record=$mode -in 'Controls','Film','Breach','Cover','Collapse','Flood','Surge','Arrival','Finale','Forms','Raid','Wings','Glides','Masonry','Sidewalk','Counter','Wreck','Titan'
+    $record=$mode -in 'Controls','Film','Breach','Cover','Collapse','Flood','Surge','Arrival','Finale','Forms','Raid','Wings','Glides','Masonry','Sidewalk','Counter','Wreck','Titan','Crowd'
     $log=Join-Path $logs "Package$mode.log"
     $flags=@('-unattended','-RenderOffscreen','-windowed','-ResX=1440','-ResY=810','-nosplash','-NoScreenMessages',"-abslog=$log")
     if ($CrashDetails) {
@@ -28,6 +30,7 @@ foreach ($mode in $Modes) {
     elseif ($mode -eq 'SurgeProfile') {$flags+=@('-StreetSurge','-StreetProfile')}
     else {$flags+="-Street$mode"}
     $flags+=@(& "$PSScriptRoot/ControlRoute.ps1" -Mode $Mode -Corner:$Corner -Hatch:$Hatch -Snack:$Snack -Latch:$Latch -Cable:$Cable -Leap:$Leap -Hang:$Hang -Flank:$Flank -Kick:$Kick -MawClimb:$MawClimb -StriderClimb:$StriderClimb -Traverse:$Traverse -Pendulum:$Pendulum -Crossing:$Crossing -Circuit:$Circuit -Gait:$Gait -GiantGait:$GiantGait -GiantStrikes:$GiantStrikes -Duel:$Duel -Defence:$Defence -Orbit:$Orbit)
+    if ($mode -eq 'Crowd') {$flags+=@("-CrowdMass=$CrowdMass","-CrowdSeconds=$CrowdSeconds")}
     if ($WaterSight) {
         if ($Mode -ne 'Surge') { throw 'Use -WaterSight with Surge.' }
         $flags+='-WaterSight'
@@ -86,7 +89,7 @@ foreach ($mode in $Modes) {
     }
     if ($record) {
         $clip=if($mode -eq 'Titan' -and $Observe -ge 0){'Contact'}else{$mode}
-        & "$PSScriptRoot/Encode.ps1" -Mode $clip -Observe $Observe -Log $log -Folder "$Build/Meatbash/Saved/$mode" -Evidence $Evidence
+        & "$PSScriptRoot/Encode.ps1" -Mode $clip -Observe $Observe -CrowdSeconds $CrowdSeconds -Log $log -Folder "$Build/Meatbash/Saved/$mode" -Evidence $Evidence
         if ($Mode -eq 'Arrival' -and $Observe -eq 0 -and !$TuningFile) {
             & "$PSScriptRoot/CheckAsphalt.ps1" -Log $log -Video "$Evidence/Arrival.mp4"
             node "$PSScriptRoot/CheckGait.mjs" $log

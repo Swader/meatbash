@@ -10,7 +10,7 @@ const root=path.resolve(import.meta.dirname,'..')
 const version=/^(Continuity|Living|Windows)(\d+)([a-z]?)$/
 // Keep the existing repeatable routes with known Encode.ps1 durations.
 // Blocked is an unreproduced outcome, with no encoder mode of its own.
-const takeSeconds={Arrival:12,BellStreet:12,Breach:12,Collapse:32,Controls:12,Counter:12,
+const takeSeconds={Arrival:12,BellStreet:12,Breach:12,Collapse:32,Controls:12,Counter:12,Crowd:20,
   Cover:12,Flood:9,Forms:17,Glides:12,Masonry:9,Raid:28,Sidewalk:9,Surge:9,Titan:9,Wings:9,Wreck:9}
 const cooked=/^Meatbash\/Content\/Paks\/(Meatbash-Windows\.(ucas|utoc|pak)|global\.(ucas|utoc))$/
 const generated=/^(Engine\/(Binaries|Content|Extras|Plugins)\/|Meatbash\/Binaries\/Win64\/).+\.(exe|dll|html|pdb|ttf|tps|json)$/
@@ -145,7 +145,7 @@ export function collect(base,config,now=Date.now()){
         const mode=file==='BellStreet'?'Film':file
         const location=path.dirname(p)
         const route=rel(dir,location)
-        if(route&&!/^(Opening|Controls|Glide|Corner|Surge|Arrival|Counter|Breach|Cover|Latch|Climb|Cable|Wings|Shield|Crossing|Circuit|Gait|GiantGait|GiantStrikes|Duel|Defence|StriderClimb|MawClimb|Leap|Hang|Flank|Kick|Traverse|Pendulum|Wet|Dry)$/.test(route))continue
+        if(route&&!/^(Opening|Controls|Glide|Corner|Surge|Arrival|Counter|Breach|Cover|Latch|Climb|Cable|Wings|Shield|Crossing|Circuit|Gait|GiantGait|GiantStrikes|Duel|Defence|Crowd8|Crowd100|Crowd32000|StriderClimb|MawClimb|Leap|Hang|Flank|Kick|Traverse|Pendulum|Wet|Dry)$/.test(route))continue
         const log=[mode,'Package'+mode,mode+'Engine',file,'Package'+file].map(n=>path.join(location,n+'.log')).find(f=>fs.existsSync(f)&&fs.statSync(f).isFile())
         if(!log)continue
         let seconds=takeSeconds[file],variant
@@ -161,6 +161,12 @@ export function collect(base,config,now=Date.now()){
           const flags=line.toLowerCase().split(/\s+/).filter(a=>a.startsWith('-street'))
           // A custom tuning file can change in place. Keep those takes.
           if(!flags.includes('-street'+mode.toLowerCase())||flags.some(a=>a.startsWith('-streettuning')))continue
+          if(mode==='Crowd'){
+            const duration=Number(line.match(/(?:^|\s)-CrowdSeconds=(\d+)(?:\s|$)/i)?.[1])
+            const mass=line.match(/(?:^|\s)-CrowdMass=(8|100|32000)(?:\s|$)/i)?.[1]
+            if(!mass||route!=='Crowd'+mass||!Number.isInteger(duration)||duration<4||duration>120)continue
+            seconds=duration
+          }
           if(mode==='Controls'&&flags.includes('-streetcrossing'))seconds=17
           if(mode==='Controls'&&(flags.includes('-streetcircuit')||flags.includes('-streetgait')||flags.includes('-streetduel')))seconds=60
           if(mode==='Controls'&&flags.includes('-streetgiantgait'))seconds=20
