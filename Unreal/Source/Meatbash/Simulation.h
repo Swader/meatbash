@@ -4,6 +4,7 @@
 #include "Invasion.h"
 #include "Flood.h"
 #include "Rebar.h"
+#include "Crowd.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SphereComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -1104,6 +1105,7 @@ struct FPedestrian
     V Danger=V::ZeroVector,Route=V::ZeroVector;
     bool Hiding=false,Escaped=false;
     bool Down=false;
+    FCrowdMind Mind;
 };
 enum class ESpall : uint8 { Concrete, Brick, Glass };
 struct FReleaseArm;
@@ -1515,6 +1517,11 @@ struct FStreet
             if(FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit"))||FParse::Param(FCommandLine::Get(),TEXT("StreetGait"))) return 60;
         }
         if(GlideDeck.IsSet()) return 12;
+        if(CrowdRun) {
+            int32 Seconds=20;
+            FParse::Value(FCommandLine::Get(),TEXT("CrowdSeconds="),Seconds);
+            return FMath::Clamp(Seconds,4,120);
+        }
         if(FormsRun||(ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetCrossing")))) return 17;
         // Keep the pursuit through the second turn at street pace.
         if(RaidRun) return 28;
@@ -2821,6 +2828,17 @@ struct FStreet
     V EscapeRoute(FPedestrian& H,V P,bool Evacuating);
     void Evade(FPedestrian& H,V P,bool Watching,float Dt,bool Flooded);
     void Ragdoll(FPedestrian& H,V Kick);
+    // Crowd brains (Crowd.cpp). The test route -StreetCrowd films them.
+    bool CrowdRun=false;
+    TSharedPtr<struct FCrowdBrain> Brain;
+    void SeedCrowd();
+    void CrowdStep(float Dt);
+    FCrowdOrders Think(FPedestrian& H,int Id,V P,bool SeesHunter,bool Forced,float Dt);
+    void CrowdVoice(FPedestrian& H,ECrowdVoice Event,float Gain=1.f);
+    void CrowdRoute(FInputFrame& I,float Dt);
+    void SaveCrowd(FArchive& Ar);
+    bool LoadCrowd(FArchive& Ar,int64 PayloadEnd);
+    bool CheckCrowd();
     enum class EKick : uint8 {Incoming,Transferred};
     void Injure(FPedestrian& Human,V Force,TOptional<V> Contact={},EKick Delivery=EKick::Incoming);
     void Hurt(FCreature& G,float Amount,V Push,TOptional<V> At={},bool Solved=false);

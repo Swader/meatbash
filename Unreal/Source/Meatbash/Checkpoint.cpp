@@ -30,6 +30,8 @@ constexpr uint32 CheckpointVersion=0x4D42003A;
 constexpr uint32 HideCoatV1=0x48494401;
 // Bodies a creature fed on: index, flesh eaten, where it started, blood age.
 constexpr uint32 RemainsV1=0x52454D01;
+// Written by FStreet::SaveCrowd in Crowd.cpp with the same value.
+constexpr uint32 CrowdV1=0x43524401;
 struct FBodyState
 {
     V P,Velocity,Spin;
@@ -1686,6 +1688,8 @@ bool FStreet::Save()
     }
     // Street residue also precedes the hide coat.
     if(Filth) Filth->Save(Ar);
+    // Crowd temperaments, acts and reinforcements, also before the hide coat.
+    SaveCrowd(Ar);
     // Older readers stop after the scout. Keep the optional deposit
     // inside the same CRC and atomic save, one signed byte per vertex.
     if(Player.Fouled||Rival.Fouled||(Loan>0&&Scout.Fouled)) {
@@ -2095,6 +2099,10 @@ void FStreet::Load()
         }
         if(Tag==FResidue::SaveTag) {
             if(!Filth||!Filth->Load(Ar,PayloadEnd)||Ar.IsError()) {Reject();return;}
+            continue;
+        }
+        if(Tag==CrowdV1) {
+            if(!LoadCrowd(Ar,PayloadEnd)||Ar.IsError()) {Reject();return;}
             continue;
         }
         if(Tag==HideCoatV1) {

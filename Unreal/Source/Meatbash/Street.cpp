@@ -106,7 +106,8 @@ void AStreetPawn::BeginPlay()
     const bool RoofGlides=FParse::Param(FCommandLine::Get(),TEXT("StreetGlides"));
     S.WingsRun=RoofGlides||FParse::Param(FCommandLine::Get(),TEXT("StreetWings"));
     S.FormsRun=FParse::Param(FCommandLine::Get(),TEXT("StreetForms"));
-    S.Review=S.TitanRun||S.WreckRun||S.CounterRun||S.SidewalkRun||S.MasonryRun||S.WingsRun||S.FormsRun||S.RaidRun||S.CoverRun||S.SurgeRun||S.ArrivalRun||S.FinalRun||S.FloodRun||S.Breach||S.Demolition||FParse::Param(FCommandLine::Get(),TEXT("StreetFilm"));
+    S.CrowdRun=FParse::Param(FCommandLine::Get(),TEXT("StreetCrowd"));
+    S.Review=S.CrowdRun||S.TitanRun||S.WreckRun||S.CounterRun||S.SidewalkRun||S.MasonryRun||S.WingsRun||S.FormsRun||S.RaidRun||S.CoverRun||S.SurgeRun||S.ArrivalRun||S.FinalRun||S.FloodRun||S.Breach||S.Demolition||FParse::Param(FCommandLine::Get(),TEXT("StreetFilm"));
     S.Stress=FParse::Param(FCommandLine::Get(),TEXT("StreetStress"));
     S.Demolition|=S.Stress;
     S.ProfileRun=S.Stress||FParse::Param(FCommandLine::Get(),TEXT("StreetProfile"));
@@ -116,7 +117,7 @@ void AStreetPawn::BeginPlay()
     // A recorded fight can use the normal mouse camera. The two
     // views share the same inputs, impact checks and save isolation.
     const bool FreeCamera=(S.Breach||S.CoverRun||S.Demolition||S.CounterRun||S.MasonryRun)&&FParse::Param(FCommandLine::Get(),TEXT("StreetOrbit"));
-    S.Directed=S.Demo||(S.Review&&!S.TitanRun&&!FreeCamera)||(S.ProfileRun&&!S.TitanRun)||S.Trial;
+    S.Directed=S.Demo||(S.Review&&!S.TitanRun&&!S.CrowdRun&&!FreeCamera)||(S.ProfileRun&&!S.TitanRun)||S.Trial;
     // The remains route writes its own test checkpoint; the reload pass reads it back.
     S.ReadOnly=S.Directed||S.Review||S.ControlRun||(S.RemainsRun&&!FParse::Param(FCommandLine::Get(),TEXT("StreetRemainsReload")));
     auto* Mode=GetWorld()->GetAuthGameMode();
@@ -130,6 +131,13 @@ void AStreetPawn::BeginPlay()
     const bool GuardTest=S.ControlRun&&FParse::Param(FCommandLine::Get(),TEXT("StreetDefence"));
     const bool StreetFight=S.CounterRun||DuelTest||GuardTest;
     if(S.TitanRun||GiantStart) S.PlaySlot=7;
+    // The crowd take films one body size per run. A Colossus uses its own street.
+    float CrowdMass=0.f;
+    if(S.CrowdRun) {
+        CrowdMass=8.f;
+        FParse::Value(FCommandLine::Get(),TEXT("CrowdMass="),CrowdMass);
+        if(CrowdMass>=5000.f) S.PlaySlot=7;
+    }
     S.NewGame=UGameplayStatics::HasOption(Mode->OptionsString,TEXT("NewStreet"));
     if(S.Interactive()) {
         PrimaryActorTick.bTickEvenWhenPaused=S.MenuTest;
@@ -266,6 +274,7 @@ void AStreetPawn::BeginPlay()
         S.Hour=13.f;S.Rainfall=0;S.Wet=0;
         FParse::Value(FCommandLine::Get(),TEXT("StreetWingMass="),S.Player.Mass);
     }
+    if(S.CrowdRun&&S.PlaySlot!=7) {S.Player.Mass=CrowdMass;S.Hour=14.6f;S.Rainfall=0;}
     S.Spawn(S.Player,Start,S.PlaySlot==5?FMath::Clamp(WingForm,0,2):0);
     if(RoofGlides) S.Player.Facing=Dir(S.View.Vector());
     const bool Exposed=S.FinalRun||S.RaidRun;
@@ -274,7 +283,8 @@ void AStreetPawn::BeginPlay()
     // the test crosses the market instead of starting a duel there.
     const bool FarStart=Opening||(S.ControlRun&&(FParse::Param(FCommandLine::Get(),TEXT("StreetCircuit"))||
         FParse::Param(FCommandLine::Get(),TEXT("StreetGait"))));
-    S.Spawn(S.Rival,FarStart?V(3790,-221,113):Exposed?V(-393,0,51):Barricade?V(2050,0,105):StreetFight?Start+V(0,DuelTest?-1090:464,10):(S.FloodRun||S.WreckRun||S.RemainsRun||GiantStart)?V(-3560,117,105):V(767,154,100),3);
+    S.Spawn(S.Rival,FarStart?V(3790,-221,113):Exposed?V(-393,0,51):Barricade?V(2050,0,105):StreetFight?Start+V(0,DuelTest?-1090:464,10):(S.FloodRun||S.WreckRun||S.RemainsRun||GiantStart||S.CrowdRun)?V(-3560,117,105):V(767,154,100),3);
+    if(S.CrowdRun) S.Rival.Stun=1.e4f;
     if(S.RemainsRun) {S.Rival.Stun=1.e4f;S.Hour=15.2f;S.Rainfall=0;}
     if(S.SurgeRun||S.PlaySlot==2) {S.View.Yaw=180;S.Player.Facing=-V::ForwardVector;}
     if(S.FloodRun) {S.SideView=true;S.View.Yaw=142;S.Player.Facing=Dir(S.View.Vector());}
@@ -411,7 +421,7 @@ void FStreet::FBreakageCost::Report() const
 
 FString FStreet::ReviewFolder() const
 {
-    return FPaths::ProjectSavedDir()/(ControlRun?TEXT("Controls"):TitanRun?TEXT("Titan"):WreckRun?TEXT("Wreck"):CounterRun?TEXT("Counter"):SidewalkRun?TEXT("Sidewalk"):MasonryRun?TEXT("Masonry"):GlideDeck.IsSet()?TEXT("Glides"):WingsRun?TEXT("Wings"):FormsRun?TEXT("Forms"):SurgeRun?TEXT("Surge"):ArrivalRun?TEXT("Arrival"):FinalRun?TEXT("Finale"):RaidRun?TEXT("Raid"):FloodRun?TEXT("Flood"):Demolition?TEXT("Collapse"):Breach?TEXT("Breach"):CoverRun?TEXT("Cover"):Review?TEXT("Film"):TEXT("Preview"));
+    return FPaths::ProjectSavedDir()/(CrowdRun?TEXT("Crowd"):ControlRun?TEXT("Controls"):TitanRun?TEXT("Titan"):WreckRun?TEXT("Wreck"):CounterRun?TEXT("Counter"):SidewalkRun?TEXT("Sidewalk"):MasonryRun?TEXT("Masonry"):GlideDeck.IsSet()?TEXT("Glides"):WingsRun?TEXT("Wings"):FormsRun?TEXT("Forms"):SurgeRun?TEXT("Surge"):ArrivalRun?TEXT("Arrival"):FinalRun?TEXT("Finale"):RaidRun?TEXT("Raid"):FloodRun?TEXT("Flood"):Demolition?TEXT("Collapse"):Breach?TEXT("Breach"):CoverRun?TEXT("Cover"):Review?TEXT("Film"):TEXT("Preview"));
 }
 
 // A collision can be delivered at either side of the physics step.
@@ -1151,6 +1161,8 @@ void FStreet::Step(APlayerController* PC,float Dt)
             return;
         }
         OpeningTrial(I,Dt);
+    } else if(CrowdRun) {
+        CrowdRoute(I,Dt);
     } else if(TitanRun) {
         if(Frame%12==0) UE_LOG(LogTemp,Display,TEXT("District walk %.2f mass %.0f at %s"),Time,Player.Mass,*P.ToCompactString());
     } else if(WreckRun) {
@@ -1698,7 +1710,7 @@ void FStreet::Step(APlayerController* PC,float Dt)
         Scavenge(Dt);
         Traffic(Dt);
         People(Dt);
-        if(Stress) Cost.Crowd+=FPlatformTime::Seconds()-PeopleStart;
+        if(Stress||CrowdRun) Cost.Crowd+=FPlatformTime::Seconds()-PeopleStart;
     }
     const double LifeStart=FPlatformTime::Seconds();
     ShowGraft();
